@@ -55,7 +55,7 @@ extension SessionService {
     let image: AgentProtocol.Thread
     do {
       image = try await peer.thread(id: native)
-    } catch  where observer != nil && Self.reconnectDelay(for: error, attempt: 0) != nil {
+    } catch  where observer != nil && Self.outageWait(for: error) != nil {
       throw error
     } catch { throw Self.recoveryRefusal }
     guard image.threadID == native, !closing,
@@ -98,9 +98,15 @@ extension SessionService {
       _ = try db.protocolRecoveryFence(
         profile: profile.profile, threadId: threadId, admission: admission, expected: expected)
       try admission.requireAccount()
-      guard let source = peer as? any ProtocolRecoveryTransport,
-        let agent = try? await source.agent(id: selected), !closing, !Task.isCancelled, link.online()
-      else { throw Self.recoveryRefusal }
+      guard let source = peer as? any ProtocolRecoveryTransport else { throw Self.recoveryRefusal }
+      let agent: AgentProtocol.Agent
+      do {
+        agent = try await source.agent(id: selected)
+      } catch  where observer != nil && Self.outageWait(for: error) != nil {
+        // The prompt is there. An observer reads again for it, as after an outage of the thread's read.
+        throw error
+      } catch { throw Self.recoveryRefusal }
+      guard !closing, !Task.isCancelled, link.online() else { throw Self.recoveryRefusal }
       policy = AgentProtocol.PermissionPolicy(agent: agent, selected: selected)
     }
     let prompts = try Self.prompts(
@@ -394,19 +400,21 @@ extension SessionService {
   /// Only transient failures of passive reads qualify. Honor the server's minimum wait or
   /// give up if it exceeds our limit. Seven retries cover a short restart even without a hint.
   static func reconnectDelay(for error: any Error, attempt: Int) -> Duration? {
-    guard (0..<7).contains(attempt) else { return nil }
-    let floor = min(observeBackoff(attempt), .seconds(2))
-    let hint: Duration?
+    guard (0..<7).contains(attempt), let wait = outageWait(for: error) else { return nil }
+    let delay = max(min(observeBackoff(attempt), .seconds(2)), wait)
+    return delay <= .seconds(5) ? delay : nil
+  }
+
+  /// The least time the server asks for before another read, for a failure that passes; nil for a refusal.
+  static func outageWait(for error: any Error) -> Duration? {
     switch error {
-    case AgentProtocolTransportError.unavailable: return floor
-    case AgentProtocolTransportError.http(status: 503, let delay): hint = delay
+    case AgentProtocolTransportError.unavailable: .zero
+    case AgentProtocolTransportError.http(status: 503, let wait): wait ?? .zero
     case let failure as AgentProtocolRESTFailure
     where failure.status == 503 && failure.diagnostic == .storageUnavailable:
-      hint = failure.retryAfter
-    default: return nil
+      failure.retryAfter ?? .zero
+    default: nil
     }
-    let delay = max(floor, hint ?? .zero)
-    return delay <= .seconds(5) ? delay : nil
   }
 
   /// A subscribe refused as stale is read again and retried, at most this many times in all.

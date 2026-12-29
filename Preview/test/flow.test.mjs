@@ -6,11 +6,13 @@ import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import pg from 'pg'
+import { S3Client } from '@aws-sdk/client-s3'
 import { run } from '../worker.mjs'
 import { withLedger } from '../db.mjs'
 import { tick, validateGrant } from '../control.mjs'
 import { verifySource, tree } from '../seal.mjs'
 import { CheckFailed } from '../langsmith.mjs'
+import { reserve } from '../spend.mjs'
 
 const sample = fileURLToPath(new URL('../../Tests/Fixtures/deployments/hello-v2/', import.meta.url))
 const report = JSON.parse(await readFile(join(sample, 'report.json')))
@@ -27,6 +29,7 @@ const grant = {
   image: 'sha256:' + 'a'.repeat(64),
   expiresAt: '2099-01-01T00:00:00Z',
   maxSubmissions: 2,
+  spend: { maxCents: 100, submissionCents: 2, hourlyCents: 8, maxMinutes: 30 },
   baseline: report.stageSha256,
   editable: ['src/app/hello/index.ts'],
 }
@@ -66,10 +69,15 @@ function fixture(rotateOnIntent) {
         await before('create')
         actions.push('create')
         assert.ok(
-          jobs.some(
-            (j) =>
-              j.state === 'submitting' && j.receipt.name === r.name && j.receipt.intent === 'create',
-          ),
+          jobs
+            .flatMap((j) => [j, ...(j.receipt.rollbacks ?? [])])
+            .some(
+              (j) =>
+                j.state === 'submitting' &&
+                j.receipt.name === r.name &&
+                j.receipt.intent === 'create' &&
+                j.receipt.reservation.cents > 0,
+            ),
         )
         return randomUUID()
       },
@@ -94,6 +102,7 @@ function fixture(rotateOnIntent) {
   return {
     jobs,
     job,
+    db,
     services,
     actions,
     revoke: () => {
@@ -142,7 +151,12 @@ test('Failed candidate preserves the last ready deployment', async () => {
   f.jobs.push({
     generation: '2',
     state: 'ready',
-    receipt: { grant: grant.id, id: randomUUID(), workspace: grant.workspace },
+    receipt: {
+      grant: grant.id,
+      id: randomUUID(),
+      workspace: grant.workspace,
+      reservation: reserve(grant),
+    },
   })
   f.services.provider.verify = () => {
     throw new CheckFailed()
@@ -165,13 +179,15 @@ test('Reject expired consent, altered binding, cap exhaustion, staged extras and
       if (reason === 'extra') await writeFile(join(input.output, 'stage/.env'), 'forbidden')
       if (reason === 'revoke') f.revoke()
     }
-    assert.ok(['failed', 'superseded'].includes(await f.run()), reason)
+    assert.ok(['failed', 'superseded', 'budget-reached'].includes(await f.run()), reason)
     assert.deepEqual(f.actions, [])
   }
 })
 test('Only scoped agent source may change, even with a matching new digest', () => {
   for (const path of ['src/app/hello/index.ts', 'package.json', 'src/auth.ts']) {
-    const files = revision.files.map((f) => (f.path === path ? { ...f, sha256: '1'.repeat(64) } : f))
+    const files = revision.files.map((f) =>
+      f.path === path ? { ...f, sha256: '1'.repeat(64) } : f,
+    )
     const run = () => verifySource(approval, { files, tree_sha256: tree(files) })
     if (path === grant.editable[0]) run()
     else assert.throws(run)
@@ -183,7 +199,9 @@ test('Only scoped agent source may change, even with a matching new digest', () 
   for (const field of ['org', 'owner', 'project', 'workspace', 'id', 'expiresAt']) {
     assert.throws(() => validateGrant({ ...grant, [field]: [grant[field]] }, report, grant.image))
   }
-  assert.throws(() => validateGrant({ ...grant, modelTree: [report.treeSha256] }, report, grant.image))
+  assert.throws(() =>
+    validateGrant({ ...grant, modelTree: [report.treeSha256] }, report, grant.image),
+  )
 })
 test('An interrupted cleanup only observes the original server', async () => {
   const f = fixture()
@@ -314,6 +332,7 @@ test('A crash after upload intent cannot be mistaken for an ambiguous PATCH', as
     id: randomUUID(),
     name: 'b4-preview-' + 'a'.repeat(24),
     intent: 'upload',
+    reservation: reserve(grant),
   }
   enqueue(f)
   assert.equal(await f.run('reconcile'), 'superseded')
@@ -327,7 +346,13 @@ test('Reconciliation observes the active revision and leaves old resources for a
   const prior = {
     generation: '3',
     state: 'ready',
-    receipt: { grant: grant.id, workspace: grant.workspace, id: randomUUID(), revision: randomUUID() },
+    receipt: {
+      grant: grant.id,
+      workspace: grant.workspace,
+      id: randomUUID(),
+      revision: randomUUID(),
+      reservation: reserve(grant),
+    },
   }
   f.jobs.push(prior)
   f.services.provider.verify = () => {
@@ -358,7 +383,13 @@ test('An authorization change during cleanup preflight preserves both previews',
   const prior = {
     generation: '3',
     state: 'ready',
-    receipt: { grant: grant.id, workspace: grant.workspace, id: randomUUID(), revision: randomUUID() },
+    receipt: {
+      grant: grant.id,
+      workspace: grant.workspace,
+      id: randomUUID(),
+      revision: randomUUID(),
+      reservation: reserve(grant),
+    },
   }
   f.jobs.push(prior)
   f.services.provider.remove = (...args) => {
@@ -379,7 +410,10 @@ test('Budget inspects local receipts without control or model credentials, even 
     B4_PREVIEW_BUILD_IMAGE: grant.image,
     B4_PREVIEW_DATABASE_URL: 'postgresql://unused.local/fixture',
   }
-  await writeFile(env.B4_PREVIEW_GRANT, JSON.stringify({ ...grant, expiresAt: '2001-01-01T00:00:00Z' }))
+  await writeFile(
+    env.B4_PREVIEW_GRANT,
+    JSON.stringify({ ...grant, expiresAt: '2001-01-01T00:00:00Z' }),
+  )
   const r = { grant: grant.id, workspace: grant.workspace, name: 'private', id: randomUUID() }
   fakeDatabase(t, () => ({
     rows: [
@@ -397,6 +431,16 @@ test('Budget inspects local receipts without control or model credentials, even 
     outstandingServers: 2,
     maxActiveServers: 2,
     unconfirmed: 0,
+    spend: {
+      currency: 'USD',
+      basis: 'operator-estimate',
+      maxCents: 100,
+      reservedCents: 0,
+      remainingCents: null,
+      nextCents: 10,
+      unpriced: 2,
+      overdue: 0,
+    },
   })
   assert.equal((await run('status', undefined, env)).length, 2)
 })
@@ -444,7 +488,8 @@ function fakeDatabase(t, query) {
   t.mock.method(pg.Client.prototype, 'end', async () => {})
   t.mock.method(pg.Client.prototype, 'query', async (sql) => {
     if (sql.startsWith('SELECT pg_try_advisory_lock')) return { rows: [{ acquired: true }] }
-    if (sql.startsWith('SELECT set_config') || ['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return {}
+    if (sql.startsWith('SELECT set_config') || ['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql))
+      return {}
     return query(sql)
   })
 }
@@ -455,7 +500,8 @@ test('Hub may supersede the queue between list and claim without a stale write o
     if (sql.startsWith('SELECT generation,state')) return { rows: [f.job] }
     if (sql.includes('FROM b4projects.authorized_jobs')) return { rowCount: 1 }
     if (sql.includes('FROM b4projects.revisions')) return { rows: [revision] }
-    if (sql.includes('FROM b4projects.projects')) return { rows: [{ generation: '5' }], rowCount: 1 }
+    if (sql.includes('FROM b4projects.projects'))
+      return { rows: [{ generation: '5' }], rowCount: 1 }
     writes.push(sql)
     return { rowCount: 0 }
   })
@@ -479,7 +525,10 @@ test('No model secret needed to inspect or confirm removal of a tree-bound previ
     B4_PREVIEW_SEED: 'seed-'.repeat(8),
     LANGSMITH_API_KEY: 'control-'.repeat(6),
   }
-  await writeFile(env.B4_PREVIEW_GRANT, JSON.stringify({ ...grant, modelTree: revision.tree_sha256 }))
+  await writeFile(
+    env.B4_PREVIEW_GRANT,
+    JSON.stringify({ ...grant, modelTree: revision.tree_sha256 }),
+  )
   fakeDatabase(t, () => ({
     rows: [
       {
@@ -493,6 +542,43 @@ test('No model secret needed to inspect or confirm removal of a tree-bound previ
   assert.equal(await run('remove', '4', env), 'removed')
 })
 
+for (const unavailable of ['model key', 'bucket versioning check']) {
+  test(`An unavailable ${unavailable} leaves the same generation queued for retry`, async (t) => {
+    const f = fixture()
+    const dir = await mkdtemp(join(tmpdir(), 'preview-preflight-'))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const env = {
+      B4_PREVIEW_GRANT: join(dir, 'grant.json'),
+      B4_PREVIEW_REPORT: join(sample, 'report.json'),
+      B4_PREVIEW_BUILD_IMAGE: grant.image,
+      B4_PREVIEW_DATABASE_URL: 'postgresql://unused.local/fixture',
+      B4_PREVIEW_SEED: 'seed-'.repeat(8),
+      LANGSMITH_API_KEY: 'control-'.repeat(6),
+      B4_PREVIEW_BUCKET: 'fixture',
+      B4_PREVIEW_LOCAL_S3: 'http://127.0.0.1:5000',
+      AWS_REGION: 'us-east-1',
+    }
+    if (unavailable !== 'model key') env.OPENAI_API_KEY = 'model-'.repeat(6)
+    f.services.grant = { ...grant, modelTree: revision.tree_sha256 }
+    await writeFile(env.B4_PREVIEW_GRANT, JSON.stringify(f.services.grant))
+    fakeDatabase(t, (sql) => {
+      if (sql.startsWith('SELECT generation,state')) return { rows: f.jobs }
+      if (sql.includes('FROM b4projects.revisions')) return { rows: [revision] }
+      if (sql.includes('generation>$4')) return { rowCount: 0 }
+      return { rowCount: 1, rows: [{ generation: f.job.generation }] }
+    })
+    const storage = t.mock.method(S3Client.prototype, 'send', async () => {
+      throw Error('storage unavailable')
+    })
+    assert.equal(await run('work', undefined, env), 'dependencies-unavailable')
+    assert.equal(storage.mock.callCount(), unavailable === 'model key' ? 0 : 1)
+    assert.deepEqual(f.job, { generation: '4', state: 'queued', receipt: {} })
+    assert.equal((await f.run('budget')).submissions, 0)
+    assert.equal(await f.run(), 'ready')
+    assert.deepEqual(f.actions, ['create', 'publish', 'verify'])
+  })
+}
+
 test('At capacity a newer save does not strand an older server after a ready replacement', async () => {
   for (const blocked of ['revoked', 'other grant', 'unknown revision', 'same server', 'none']) {
     const f = fixture()
@@ -501,7 +587,13 @@ test('At capacity a newer save does not strand an older server after a ready rep
     const older = {
       generation: '3',
       state: 'ready',
-      receipt: { grant: grant.id, workspace: grant.workspace, id: randomUUID(), revision: randomUUID() },
+      receipt: {
+        grant: grant.id,
+        workspace: grant.workspace,
+        id: randomUUID(),
+        revision: randomUUID(),
+        reservation: reserve(grant),
+      },
     }
     f.jobs.push(older)
     enqueue(f)
@@ -521,4 +613,405 @@ test('At capacity a newer save does not strand an older server after a ready rep
       assert.deepEqual(f.actions, ['create', 'publish', 'verify'])
     }
   }
+})
+
+test('New work requires explicit whole-cent pricing. Legacy grants can still inspect and remove', async (t) => {
+  for (const key of Object.keys(grant.spend)) {
+    for (const value of [undefined, null, '5', 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const spend = { ...grant.spend, [key]: value }
+      assert.throws(() => validateGrant({ ...grant, spend }, report, grant.image))
+    }
+  }
+  const spend = { ...grant.spend, hourlyCents: Number.MAX_SAFE_INTEGER }
+  assert.throws(() => validateGrant({ ...grant, spend }, report, grant.image))
+  const dir = await mkdtemp(join(tmpdir(), 'preview-legacy-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const env = {
+    B4_PREVIEW_GRANT: join(dir, 'grant.json'),
+    B4_PREVIEW_REPORT: join(sample, 'report.json'),
+    B4_PREVIEW_BUILD_IMAGE: grant.image,
+    B4_PREVIEW_DATABASE_URL: 'postgresql://unused.local/fixture',
+    B4_PREVIEW_SEED: 'seed-'.repeat(8),
+    LANGSMITH_API_KEY: 'control-'.repeat(6),
+  }
+  const legacy = { ...grant, spend: undefined }
+  await writeFile(env.B4_PREVIEW_GRANT, JSON.stringify(legacy))
+  const receipt = { grant: grant.id, workspace: grant.workspace, id: randomUUID() }
+  fakeDatabase(t, () => ({ rows: [{ generation: '4', state: 'removed', receipt }] }))
+  await assert.rejects(run('work', undefined, env))
+  await assert.rejects(run('rollback', rollbackRequest(), env))
+  assert.equal((await run('budget', undefined, env)).spend.remainingCents, null)
+  assert.equal(await run('remove', '4', env), 'removed')
+  const f = fixture()
+  f.services.grant = legacy
+  assert.equal(await f.run(), 'spend-unavailable')
+  assert.equal(f.job.state, 'queued')
+  assert.deepEqual(f.actions, [])
+})
+
+test('Each attempted server reserves whole started hours in the first durable intent without refunds', async () => {
+  const f = fixture()
+  const spend = { maxCents: 35, hourlyCents: 8, submissionCents: 2, maxMinutes: 61 }
+  f.services.grant = { ...grant, spend }
+  const create = f.services.provider.create
+  let beforePost
+  f.services.provider.create = (r, before) =>
+    create(r, async (intent) => {
+      await before(intent)
+      beforePost = structuredClone(f.job.receipt)
+    })
+  assert.equal(await f.run(), 'ready')
+  assert.equal(beforePost.intent, 'create')
+  assert.equal(beforePost.reservation.cents, 18)
+  assert.deepEqual(beforePost.reservation, f.job.receipt.reservation)
+  assert.equal(await f.run('remove', '4'), 'removed')
+  assert.equal((await f.run('budget')).spend.remainingCents, 17)
+  enqueue(f)
+  let builds = 0
+  f.services.build = () => builds++
+  assert.equal(await f.run(), 'budget-reached')
+  assert.equal(f.jobs[0].state, 'queued')
+  assert.equal(builds, 0)
+  assert.deepEqual(f.actions, ['create', 'publish', 'verify', 'remove'])
+  f.services.grant = { ...grant, spend, workspace: randomUUID() }
+  assert.equal(await f.run(), 'spend-unavailable')
+  f.services.grant = { ...grant, spend: { ...spend, hourlyCents: 1 } }
+  assert.equal(await f.run(), 'spend-unavailable')
+  assert.equal((await f.run('budget')).spend.reservedCents, 18)
+  delete f.job.receipt.reservation
+  assert.equal(await f.run(), 'spend-unavailable')
+  assert.equal((await f.run('budget')).spend.unpriced, 1)
+})
+
+test('A known server retires at the earlier deadline, even after pause. Lost DELETE only observes', async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  for (const duration of [60_000, 3_600_000]) {
+    const f = fixture()
+    f.services.grant = { ...grant, expiresAt: new Date(now + duration).toISOString() }
+    assert.equal(await f.run(), 'ready')
+    const end = now + Math.min(duration, grant.spend.maxMinutes * 60_000)
+    assert.equal((await f.run('status'))[0].retireAt, new Date(end).toISOString())
+    f.revoke()
+    now = end - 1
+    assert.equal(await f.run(), 'idle')
+    now++
+    assert.equal((await f.run('budget')).spend.overdue, 1)
+    assert.equal(await f.run('reconcile'), 'idle')
+    const remove = f.services.provider.remove
+    f.services.provider.remove = async (...args) => {
+      await remove(...args)
+      throw Error('lost')
+    }
+    assert.equal(await f.run(), 'unconfirmed')
+    assert.equal(f.job.state, 'removing')
+    f.services.provider.remove = remove
+    assert.equal(await f.run(), 'removed')
+    assert.equal((await f.run('budget')).spend.overdue, 0)
+    assert.deepEqual(f.actions, ['create', 'publish', 'verify', 'remove', 'lookup'])
+  }
+})
+
+test('Deadline during upload permits exact cleanup, never a late publication', async (t) => {
+  const f = fixture()
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  f.services.provider.publish = async (r, archive, before) => {
+    await before('upload')
+    now = Date.parse(r.reservation.retireAt)
+    await before('publish')
+    f.actions.push('publish')
+    return randomUUID()
+  }
+  assert.equal(await f.run(), 'removed')
+  assert.deepEqual(f.actions, ['create', 'remove'])
+  assert.equal((await f.run('budget')).spend.reservedCents, 10)
+})
+
+test('Overdue ambiguous creates and patches consume budget and never trigger a guessed deletion', async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  for (const method of ['create', 'publish']) {
+    const f = fixture()
+    f.services.provider[method] = async (...args) => {
+      await args.at(-1)(method)
+      f.actions.push(method)
+      throw Error('lost')
+    }
+    assert.equal(await f.run(), 'unconfirmed')
+    now = Date.parse(f.job.receipt.reservation.retireAt)
+    enqueue(f)
+    assert.equal(await f.run(), 'unconfirmed')
+    const { spend } = await f.run('budget')
+    assert.equal(spend.reservedCents, 10)
+    assert.equal(spend.overdue, 1)
+    assert.deepEqual(f.actions, method === 'create' ? ['create'] : ['create', 'publish'])
+  }
+})
+
+function rollbackRequest() {
+  return { head: '5', sourceGeneration: '4', tree: revision.tree_sha256, requestId: randomUUID() }
+}
+
+async function rollbackFixture() {
+  const f = fixture()
+  f.services.grant = { ...grant, maxSubmissions: 8 }
+  assert.equal(await f.run(), 'ready')
+  enqueue(f)
+  assert.equal(await f.run(), 'ready')
+  assert.equal(f.job.state, 'removed')
+  f.actions.length = 0
+  f.db.revision = (generation) => {
+    assert.equal(generation, '4')
+    return revision
+  }
+  f.request = rollbackRequest()
+  f.head = f.jobs[0]
+  return f
+}
+
+test('Explicit rollback rebuilds the named revision, verifies a fresh server and preserves source history', async () => {
+  const f = await rollbackFixture()
+  const original = structuredClone(f.job)
+  const replaced = f.head.receipt.id
+  const remove = f.services.provider.remove
+  const removed = []
+  f.services.provider.remove = async (...args) => {
+    removed.push(args[0].id)
+    await remove(...args)
+  }
+  assert.equal(await f.run('rollback', f.request), 'ready')
+  const [current, head] = await f.run('status')
+  assert.equal(current.requestId, f.request.requestId)
+  assert.equal(current.sourceGeneration, '4')
+  assert.equal(current.generation, '5')
+  assert.equal(current.stage, original.receipt.stage)
+  assert.equal(current.reservedCents, 10)
+  assert.notEqual(current.server, original.receipt.id)
+  assert.notEqual(current.server, replaced)
+  assert.equal(current.assistants, 1)
+  assert.equal(head.server, replaced)
+  assert.equal(head.state, 'removed')
+  assert.deepEqual(removed, [replaced])
+  assert.deepEqual(f.job, original)
+  assert.equal(await f.run('rollback', f.request), 'ready')
+  assert.equal(await f.run('remove', '5'), 'removed')
+  assert.equal(await f.run(), 'idle')
+  assert.deepEqual(f.actions, ['create', 'publish', 'verify', 'remove'])
+  assert.equal((await f.run('budget')).spend.reservedCents, 30)
+  assert.equal(await f.run('remove', current.requestId), 'removed')
+  assert.equal(await f.run('rollback', f.request), 'removed')
+  assert.equal((await f.run('budget')).outstandingServers, 0)
+  assert.deepEqual(removed, [replaced, current.server])
+})
+
+test('An unavailable dependency leaves the rollback request retryable', async () => {
+  const f = await rollbackFixture()
+  f.services.prepare = async () => {
+    throw Error('storage unavailable')
+  }
+  assert.equal(await f.run('rollback', f.request), 'dependencies-unavailable')
+  assert.equal(f.head.receipt.rollbacks, undefined)
+  assert.deepEqual(f.actions, [])
+  f.services.prepare = async () => ({ publisher: f.services.provider, store: f.services.store })
+  assert.equal(await f.run('rollback', f.request), 'ready')
+  assert.deepEqual(f.actions, ['create', 'publish', 'verify', 'remove'])
+})
+
+test('Rollback rejects unverified backups, substituted requests and stale authority before submission', async () => {
+  const f = await rollbackFixture()
+  for (const mutation of [
+    { head: '05' },
+    { head: '6' },
+    { head: '9223372036854775808' },
+    { sourceGeneration: '5' },
+    { sourceGeneration: '3' },
+    { sourceGeneration: 4 },
+    { tree: [f.request.tree] },
+    { tree: 'a'.repeat(64) },
+    { requestId: 'not-a-uuid' },
+  ])
+    await assert.rejects(f.run('rollback', { ...f.request, ...mutation }))
+  const prior = f.job.receipt
+  for (const extra of [{ workspace: randomUUID() }, { assistants: [] }, { revision: undefined }]) {
+    f.job.receipt = { ...prior, ...extra }
+    await assert.rejects(f.run('rollback', f.request))
+  }
+  f.job.receipt = prior
+  f.services.grant = { ...f.services.grant, maxActiveServers: 1 }
+  assert.equal(await f.run('rollback', f.request), 'capacity-reached')
+  f.services.grant = { ...f.services.grant, maxActiveServers: 2, maxSubmissions: 2 }
+  assert.equal(await f.run('rollback', f.request), 'budget-reached')
+  f.revoke()
+  assert.equal(await f.run('rollback', f.request), 'failed')
+  assert.equal(f.head.state, 'ready')
+  assert.deepEqual(f.actions, [])
+})
+
+test('Rollback checks source, stage, model binding and head again before any provider write', async () => {
+  for (const failure of ['tree', 'stage', 'model', 'handoff']) {
+    const f = await rollbackFixture()
+    if (failure === 'tree') f.db.revision = () => ({ ...revision, tree_sha256: 'a'.repeat(64) })
+    if (failure === 'stage') f.job.receipt.stage = 'a'.repeat(64)
+    if (failure === 'model') f.services.grant = { ...f.services.grant, modelTree: 'a'.repeat(64) }
+    if (failure === 'handoff') {
+      const build = f.services.build
+      f.services.build = async (args) => {
+        await build(args)
+        f.revoke()
+      }
+    }
+    assert.equal(await f.run('rollback', f.request), 'failed')
+    assert.equal(f.head.state, 'ready')
+    assert.equal((await f.run('budget')).spend.reservedCents, 20)
+    assert.deepEqual(f.actions, [])
+  }
+})
+
+test('Failed rollback keeps the good preview. Cleanup by request cannot remove its parent', async () => {
+  const f = await rollbackFixture()
+  f.services.provider.verify = () => {
+    f.actions.push('verify')
+    throw new CheckFailed()
+  }
+  assert.equal(await f.run('rollback', f.request), 'failed')
+  assert.equal(await f.run('rollback', f.request), 'failed')
+  assert.equal(await f.run(), 'idle')
+  assert.deepEqual(f.actions, ['create', 'publish', 'verify'])
+  const [failed, ready] = await f.run('status')
+  assert.equal(failed.state, 'failed')
+  assert.equal(ready.state, 'ready')
+  assert.equal(await f.run('remove', f.request.requestId), 'removed')
+  assert.equal(f.head.state, 'ready')
+  assert.equal((await f.run('budget')).spend.reservedCents, 30)
+})
+
+test('A lost rollback mutation fences future work and cannot be replayed under another request', async () => {
+  const f = await rollbackFixture()
+  f.services.provider.publish = async (r, archive, before) => {
+    await before('publish')
+    f.actions.push('publish')
+    throw Error('lost response')
+  }
+  assert.equal(await f.run('rollback', f.request), 'unconfirmed')
+  assert.equal(await f.run('rollback', f.request), 'unconfirmed')
+  await assert.rejects(f.run('rollback', { ...f.request, tree: 'a'.repeat(64) }))
+  assert.equal(await f.run('rollback', rollbackRequest()), 'unconfirmed')
+  assert.equal(await f.run('reconcile'), 'unconfirmed')
+  assert.equal(await f.run(), 'unconfirmed')
+  assert.deepEqual(f.actions, ['create', 'publish'])
+  assert.equal(f.head.state, 'ready')
+  assert.equal((await f.run('budget')).outstandingServers, 2)
+})
+
+test('Rollback verification resumes by observation. A later work tick completes only the old teardown', async () => {
+  const f = await rollbackFixture()
+  const verify = f.services.provider.verify
+  f.services.provider.verify = () => {
+    throw Error('lost observation')
+  }
+  assert.equal(await f.run('rollback', f.request), 'unconfirmed')
+  f.services.provider.verify = verify
+  assert.equal(await f.run('reconcile'), 'ready')
+  assert.equal(f.head.state, 'ready')
+  assert.deepEqual(f.actions, ['create', 'publish', 'verify'])
+  assert.equal(await f.run(), 'idle')
+  assert.equal(f.head.state, 'removed')
+  assert.equal(await f.run('rollback', f.request), 'ready')
+  assert.deepEqual(f.actions, ['create', 'publish', 'verify', 'remove'])
+  f.jobs.unshift({ generation: '6', state: 'queued', receipt: {} })
+  f.db.revision = () => revision
+  assert.equal(await f.run(), 'ready')
+  assert.equal((await f.run('budget')).outstandingServers, 1)
+  assert.equal(await f.run('rollback', f.request), 'removed')
+})
+
+test('A partial assistant check cannot authorize retirement during rollback', async () => {
+  const f = await rollbackFixture()
+  f.services.provider.verify = () => []
+  assert.equal(await f.run('rollback', f.request), 'unconfirmed')
+  assert.equal(f.head.state, 'ready')
+  assert.deepEqual(f.actions, ['create', 'publish'])
+})
+
+test('Expired rollback and parent both get cleanup even when one delete is uncertain', async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const f = await rollbackFixture()
+  f.services.provider.verify = () => {
+    throw new CheckFailed()
+  }
+  assert.equal(await f.run('rollback', f.request), 'failed')
+  const [failed, ready] = await f.run('status')
+  const remove = f.services.provider.remove
+  const deletions = []
+  f.services.provider.remove = async (r, retry, before) => {
+    await remove(r, retry, before)
+    if (!retry) deletions.push(r.id)
+    if (r.id === failed.server) throw Error('unknown')
+  }
+  now = Date.parse(failed.retireAt)
+  assert.equal(await f.run(), 'unconfirmed')
+  assert.equal(await f.run(), 'unconfirmed')
+  assert.equal((await f.run('budget')).spend.overdue, 1)
+  assert.deepEqual(deletions, [failed.server, ready.server])
+  assert.equal(f.actions.at(-1), 'lookup')
+})
+
+test('Work retires an expired model-bound grant without storage or model credentials', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'preview-expiry-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const env = {
+    B4_PREVIEW_GRANT: join(dir, 'grant.json'),
+    B4_PREVIEW_REPORT: join(sample, 'report.json'),
+    B4_PREVIEW_BUILD_IMAGE: grant.image,
+    B4_PREVIEW_DATABASE_URL: 'postgresql://unused.local/fixture',
+    B4_PREVIEW_SEED: 'seed-'.repeat(8),
+    LANGSMITH_API_KEY: 'control-'.repeat(6),
+  }
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const bound = {
+    ...grant,
+    modelTree: revision.tree_sha256,
+    expiresAt: new Date(now + 1).toISOString(),
+  }
+  await writeFile(env.B4_PREVIEW_GRANT, JSON.stringify(bound))
+  const receipt = {
+    grant: grant.id,
+    workspace: grant.workspace,
+    id: randomUUID(),
+    revision: randomUUID(),
+    name: 'b4-preview-' + 'a'.repeat(24),
+    reservation: reserve(bound),
+  }
+  now++
+  fakeDatabase(t, () => ({ rows: [{ generation: '4', state: 'ready', receipt }], rowCount: 1 }))
+  const calls = []
+  let deleted = false
+  t.mock.method(globalThis, 'fetch', async (target, { method }) => {
+    calls.push(method)
+    if (target.includes('?name=')) return Response.json({ resources: [] })
+    assert.equal(
+      target.split('?')[0],
+      'https://api.host.langchain.com/v2/deployments/' + receipt.id,
+    )
+    if (method === 'DELETE') {
+      deleted = true
+      return new Response(null, { status: 204 })
+    }
+    if (deleted) return new Response(null, { status: 404 })
+    return Response.json({
+      id: receipt.id,
+      name: receipt.name,
+      tenant_id: grant.workspace,
+      shareable: false,
+      source: 'internal_source',
+      deployment_tier: 'SERVERLESS_S',
+      latest_revision_id: receipt.revision,
+      active_revision_id: receipt.revision,
+    })
+  })
+  assert.equal(await run('work', undefined, env), 'removed')
+  assert.deepEqual(calls, ['GET', 'DELETE', 'GET', 'GET'])
 })

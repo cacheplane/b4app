@@ -12,6 +12,17 @@ commands remain local to the coordinator. A phone cannot request a restore.
 The [rehearsal](verification/2026-12-28-project-recovery.md) covers the
 supported versions and local fixture.
 
+## Local private project beta (2026-12-28)
+
+Use the new [companion schema or one-time upgrade](../Preview/hub/README.md)
+for transfers. Legacy Macs can continue writing an untransferred project.
+After a claim every write requires a writer generation. The account and
+phone protocols retain their existing versions. Workspace enrollment uses
+the Mac coordinator's secure prompts and US read endpoints. The legacy
+configure command remains available. The worker requires an estimated
+`spend` policy for new submissions. Legacy grants still support inspection,
+reconciliation and removal. See [local coverage](verification/2026-12-28-private-beta-projects.md).
+
 ## Project sync pilot (2026-12-28)
 
 The opt-in Mac coordinator and CLI use [project routes](../Preview/hub/API.md)

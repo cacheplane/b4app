@@ -7,7 +7,9 @@ struct ProjectSyncCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "project-sync",
     abstract: "Back up one trusted B4 project to the signed-in Hub and optionally request private previews.",
-    subcommands: [Start.self, Status.self, Stop.self, Backups.self, History.self, Restore.self])
+    subcommands: [
+      Start.self, Status.self, Stop.self, Backups.self, History.self, Restore.self, Writer.self, Handoff.self,
+    ])
 
   struct Start: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -128,6 +130,77 @@ struct ProjectSyncCommand: AsyncParsableCommand {
     func run() async throws {
       await request(ProjectSyncHistory.self, .init(id: id, before: before), json: global.json, render: render)
     }
+  }
+
+  struct Writer: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Check which Mac can save and get the handoff base.")
+    @OptionGroup var global: GlobalOptions
+    @Argument(help: "Project UUID.", transform: ProjectSyncCommand.projectID) var id: UUID
+    func run() async throws {
+      await request(
+        ProjectSyncWriter.self, .init(id: id), json: global.json, render: ProjectSyncCommand.describeWriter)
+    }
+  }
+
+  struct Handoff: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Release or claim a paused project after Mac owner approval.",
+      discussion:
+        "Use the head generation from project-sync writer. For claim, restore the exact latest saved snapshot first. Start sync separately after claiming."
+    )
+    @OptionGroup var global: GlobalOptions
+    @Argument(help: "Project UUID.", transform: ProjectSyncCommand.projectID) var id: UUID
+    @Argument(
+      help: "release or claim",
+      transform: { raw in
+        guard let action = ProjectSyncHandoff.Action(rawValue: raw) else {
+          throw ValidationError("Use release or claim.")
+        }
+        return action
+      }) var action: ProjectSyncHandoff.Action
+    @Option(help: "Current writer head.") var generation: Int
+    @Option(help: "Full source tree SHA-256.") var tree: String
+    @Option(help: "Matching local folder, for claim only.") var project: String?
+    mutating func validate() throws {
+      guard generation > 0, tree.wholeMatch(of: /[0-9a-f]{64}/) != nil,
+        (action == .claim) == (project != nil)
+      else {
+        throw ValidationError("Use the head and tree from writer. Supply --project for claim only.")
+      }
+      if let project {
+        guard !project.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          project.rangeOfCharacter(from: .controlCharacters) == nil
+        else { throw ValidationError("Choose the restored folder.") }
+      }
+    }
+    var params: ProjectSyncHandoff.Params {
+      .init(
+        id: id, action: action, generation: generation, treeSha256: tree,
+        project: project.map {
+          DeploymentPack.localPath(
+            URL(filePath: ($0 as NSString).expandingTildeInPath, directoryHint: .isDirectory).path)
+        })
+    }
+    func run() async throws {
+      await request(
+        ProjectSyncHandoff.self, params, json: global.json, render: ProjectSyncCommand.describeWriter)
+    }
+  }
+
+  static func describeWriter(_ result: ProjectWriter) -> String {
+    let summary: String =
+      switch result.state {
+      case .current: "This Mac can save."
+      case .active: "Another Mac can save. Stop sync there and release the project first."
+      case .released, .revoked: "Ready to claim. Restore the saved generation on this Mac first."
+      }
+    return """
+      \(summary)
+        head      \(result.generation)
+        saved     \(result.savedGeneration)
+        tree      \(result.treeSha256)
+      """
   }
 
   struct Restore: AsyncParsableCommand {

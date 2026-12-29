@@ -166,13 +166,14 @@
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.listPresence) private var presence
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.listCatchUp) private var catchUp
     /// Whether changes animate: off until the connected model's threads have been drawn once.
     @State private var animates = false
     /// Noted in the pass that draws a change, so a card never takes a new height while the rows move.
     @State private var listMotion = ListMotion()
 
     func body(content: Content) -> some View {
-      let catchesUp = listMotion.catchesUp(chosen, after: presence)
+      let catchesUp = listMotion.catchesUp(chosen, after: presence, within: catchUp)
       // A background brief can replace the short fallback while iOS takes its snapshot.
       // Read the phase in this pass, before SidebarView's onChange records it in presence.
       let animated = scenePhase == .active && animates && !reduceMotion && !catchesUp

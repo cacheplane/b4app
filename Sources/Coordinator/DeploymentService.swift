@@ -13,6 +13,10 @@ actor DeploymentService {
   private let account: String
   private let cloud: any DeploymentCloud
   private let approve: Approval
+  private let connection: LangSmithConnection
+  private var changingProfile = false
+  private var disconnecting: UUID?
+  private static let busy = WorkspaceError(.workRunning, "Finish the current workspace operation.")
   private let pollInterval: Duration
   private var workers: [UUID: Task<Void, Never>] = [:]
   private var confirming = Set<UUID>()
@@ -27,6 +31,7 @@ actor DeploymentService {
   init(
     database: WorkspaceDatabase, secrets: any SecretStore, gate: ScopeGate, account: String,
     cloud: any DeploymentCloud = LangSmithCloud(),
+    connection: LangSmithConnection = LangSmithConnection(),
     approve: @escaping Approval = DeploymentService.confirmOwner,
     environment: [String: String] = [:], buildProject: DeploymentProject.Build? = nil,
     pollInterval: Duration = .seconds(5)
@@ -36,6 +41,7 @@ actor DeploymentService {
     self.gate = gate
     self.account = account
     self.cloud = cloud
+    self.connection = connection
     self.approve = approve
     self.pollInterval = pollInterval
     let packager = DeploymentPackager(environment: environment)
@@ -104,14 +110,112 @@ actor DeploymentService {
 
   func list() throws -> DeploymentListing {
     try checkOpen()
-    return .init(receipts: try database.deployments().map(\.receipt))
+    return try .init(
+      receipts: database.deployments().map(\.receipt), workspaceIDs: database.deploymentWorkspaces())
   }
 
   private func ref(_ version: UUID, _ purpose: String) -> SecretRef {
     SecretRef(rawValue: "secret:deploy/\(account)/\(version.uuidString)/\(purpose)")!
   }
 
+  /// Serialize profile changes across the native prompts, Keychain waits and provider reads.
+  /// A late connection attempt must never revive a disconnected binding.
+  private func beginProfileChange() throws {
+    try checkOpen()
+    guard !changingProfile else { throw Self.busy }
+    changingProfile = true
+  }
+
+  func connect(_ params: DeploymentConnect.Params) async throws -> DeploymentConfigured {
+    try beginProfileChange()
+    defer { changingProfile = false }
+    guard let control = await connection.prompt(.discover, gate) else { throw LangSmithConnection.canceled }
+    let choices = try await connection.discover(
+      key: control.value, workspace: params.workspaceID, authorize: checkOpen)
+    try checkOpen()
+    guard let model = await connection.prompt(.select(choices), gate) else {
+      throw LangSmithConnection.canceled
+    }
+    guard let workspace = model.selection, choices.contains(where: { $0.id == workspace }),
+      model.value.hasPrefix("sk-"), LangSmithCloud.validCredential(model.value)
+    else { throw LangSmithConnection.rejected }
+    try await connection.check(key: control.value, workspace: workspace, authorize: checkOpen)
+    try checkOpen()
+    let action = try database.deploymentCredentials(workspaceID: workspace) == nil ? "Save" : "Replace"
+    guard
+      await approve(
+        "\(action) LangSmith and OpenAI keys on this Mac for B4 account \(account), US workspace \(workspace). Pending plans need a new review. No deployment will start."
+      )
+    else { throw LangSmithConnection.canceled }
+    return try await store(.init(workspaceID: workspace, apiKey: control.value, modelKey: model.value))
+  }
+
+  /// Both local bindings must be present. Only the control credential leaves the Mac.
+  func verify(_ params: DeploymentVerify.Params) async throws -> DeploymentConfigured {
+    // A read may migrate a legacy item. Do not let it recreate a key after a rotation or disconnect.
+    try beginProfileChange()
+    defer { changingProfile = false }
+    let workspace = params.workspaceID
+    guard let version = try database.deploymentCredentials(workspaceID: workspace) else {
+      throw WorkspaceError(.notFound, "No saved workspace.")
+    }
+    func authorize() throws {
+      try checkOpen()
+      guard disconnecting != workspace, try database.deploymentCredentials(workspaceID: workspace) == version
+      else { throw Self.changed }
+    }
+    try authorize()
+    let key = try await credential(version, "control")
+    let model = try await credential(version, "model")
+    guard key != model, LangSmithCloud.validCredential(model) else { throw Self.missing }
+    _ = try await connection.discover(key: key, workspace: workspace, authorize: authorize)
+    try await connection.check(key: key, workspace: workspace, authorize: authorize)
+    try authorize()
+    return params
+  }
+
+  func disconnect(_ params: DeploymentDisconnect.Params) async throws -> DeploymentConfigured {
+    try beginProfileChange()
+    defer { changingProfile = false; disconnecting = nil }
+    let workspace = params.workspaceID
+    guard let version = try database.deploymentCredentials(workspaceID: workspace) else {
+      throw WorkspaceError(.notFound, "No saved workspace.")
+    }
+    guard
+      await approve(
+        "Remove both local keys for B4 account \(account), US workspace \(workspace)? Existing deployments stay online and may incur charges. Reconnect to manage them."
+      )
+    else { throw LangSmithConnection.canceled }
+    try checkOpen()
+    guard try database.deploymentCredentials(workspaceID: workspace) == version else { throw Self.changed }
+    guard
+      try !database.deployments().contains(where: {
+        let id = $0.receipt.id
+        return $0.receipt.workspaceID == workspace && (workers[id] != nil || confirming.contains(id))
+      })
+    else { throw Self.busy }
+    disconnecting = workspace
+    // Keep the version reachable for a retry if Keychain is locked or the process stops here.
+    // Removing the control key first prevents a partial disconnect from authorizing a new job.
+    do {
+      try await secrets.removeAllCopies(ref(version, "control"))
+      try await secrets.removeAllCopies(ref(version, "model"))
+    } catch {
+      throw WorkspaceError(.internalError, "Unlock Keychain and retry disconnecting.")
+    }
+    try checkOpen()
+    guard try database.removeDeploymentCredentials(workspaceID: workspace, version: version)
+    else { throw Self.changed }
+    return params
+  }
+
   func configure(_ params: DeploymentConfigure.Params) async throws -> DeploymentConfigured {
+    try beginProfileChange()
+    defer { changingProfile = false }
+    return try await store(params)
+  }
+
+  private func store(_ params: DeploymentConfigure.Params) async throws -> DeploymentConfigured {
     try checkOpen()
     guard params.apiKey != params.modelKey,
       [params.apiKey, params.modelKey].allSatisfy({ value in
@@ -249,6 +353,7 @@ actor DeploymentService {
 
   private func currentVersion(_ receipt: DeploymentReceipt) throws -> UUID {
     try checkOpen()
+    guard disconnecting != receipt.workspaceID else { throw Self.busy }
     guard let version = try database.deploymentCredentials(workspaceID: receipt.workspaceID) else {
       throw Self.missing
     }

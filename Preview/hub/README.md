@@ -3,7 +3,7 @@
 An opt-in Rust service for the local Hub. It authenticates existing Hub Mac
 registrations and commits immutable project revisions to an isolated schema.
 The service has no LangSmith credentials or AWS credentials. The Swift client
-uses [seven authenticated routes](API.md). The preview worker consumes the
+uses the [authenticated project routes](API.md). The preview worker consumes the
 transactional queue through a separate database role.
 
 ## Run against a dedicated development Hub
@@ -22,6 +22,22 @@ so the owner password stays out of process arguments.
 ```sh
 psql -X -v ON_ERROR_STOP=1 -f Preview/hub/schema.sql
 ```
+
+**Upgrading a previous local pilot.** If this database already has the
+original project schema without `projects.writer_generation`, stop every
+companion instance and worker, back up the database, then run the one-time
+[writer upgrade](upgrade-writer.sql) as its owner instead of installing
+`schema.sql`. A fresh install includes these changes.
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -f Preview/hub/upgrade-writer.sql
+```
+
+Run only the updated companion after upgrading. Existing projects keep
+their writers, revisions, receipts and pending work. Older Macs can keep
+saving until the first [writer handoff](API.md#move-the-writer). After a
+claim, every save and pause must carry the new writer generation. Downgrading
+to the old companion could bypass that check.
 
 Run the [storage service](../storage.mjs) with a dedicated versioned bucket.
 Configure the companion's process environment separately.
@@ -91,8 +107,8 @@ Use the bare origin without a path. The Mac lists backups at
 `/v1/projects/backups` and uses `/v1/projects/{id}/` for each project's
 [operations](API.md). Caddy forwards both paths, authorization and
 `B4-Protocol` to port 8081 without redirects or prefix stripping. It caps
-project requests at 15 MiB. The companion also enforces 2 MiB for plan and
-pause. Other paths go to the Hub on port 8080, including enrollment,
+project requests at 15 MiB. The companion also enforces 2 MiB for plan,
+pause, release and claim. Other paths go to the Hub on port 8080, including enrollment,
 readiness and the WebSocket upgrade at
 `ws://127.0.0.1:8083/v1/devices/self/link`. The proxy has no route to
 storage. Keep access and body logging disabled.
@@ -118,7 +134,8 @@ cargo +1.93.1 test --manifest-path Preview/hub/Cargo.toml --locked
 This helper uses a fresh database in the local test cluster, migrates the
 Hub, applies the project schema and creates a worker role. It enrolls two
 synthetic Macs for one owner so the second Mac can read the first Mac's
-history and download a copy. It serves only the project routes.
+history, download a copy and separately claim a released project. It serves
+only the project routes.
 It expects the separately started storage service on IPv4 loopback.
 Set the storage URL to http://127.0.0.1 with that service's port, set
 the storage token and the optional restore token, and use a fresh private
@@ -146,11 +163,13 @@ run `./Hub/scripts/test-db.sh --stop`.
 
 Project revision metadata and receipts live outside the ordinary Hub change
 feed. Revoking a lost Mac preserves backups for the owner's other Macs.
-Deleting the writer's device row, including through account deletion,
+Deleting the bound device row, including through account deletion,
 removes that project's metadata and prevents further downloads. Versioned
-objects and external LangSmith resources remain. Before discarding a pilot,
+objects and external LangSmith resources remain. A release keeps the old
+binding for deletion until a claim moves it. Recover the project before
+deleting a revoked Mac's row. Before discarding a pilot,
 stop writers and workers, reconcile and remove outstanding preview servers
 and tracing resources, and clear all versions of that project's objects
 under the chosen retention policy.
 Production rollout still needs scoped object retention and deletion,
-quota enforcement across requests, hosted restore drills and writer handoff.
+quota enforcement across requests and hosted restore and handoff drills.

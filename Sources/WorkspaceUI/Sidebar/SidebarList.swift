@@ -379,9 +379,12 @@ final class AnswerHoldBox {
   @ObservationIgnored private var cards: Set<ObjectIdentifier> = []
   /// Observed, so the list is drawn again with live answers once the last one has ended.
   private(set) var areOwed = false
+  /// How many growths any list has ever owed, for the layout harness: a height that is taken at once owes none,
+  /// which the frames of a slow app do not show.
+  static private(set) var total = 0
 
   func add(_ card: ObjectIdentifier) {
-    cards.insert(card)
+    if cards.insert(card).inserted { Self.total += 1 }
     if !areOwed { areOwed = true }
   }
 

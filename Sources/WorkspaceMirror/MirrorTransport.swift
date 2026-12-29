@@ -160,9 +160,10 @@ public final class MirrorTransport: LocalThreadTransport {
       .serverRemove:
       return "Running local servers is done on the Mac."
     case .projectSyncStart, .projectSyncStop, .projectSyncStatus, .projectSyncHistory, .projectSyncRestore,
-      .projectSyncBackups:
+      .projectSyncBackups, .projectSyncWriter, .projectSyncHandoff:
       return "Manage project sync on the Mac."
-    case .deploymentPack, .deploymentInspect, .deploymentPrepare, .deploymentConfigure, .deploymentSubmit,
+    case .deploymentConnect, .deploymentVerify, .deploymentDisconnect,
+      .deploymentPack, .deploymentInspect, .deploymentPrepare, .deploymentConfigure, .deploymentSubmit,
       .deploymentStatus,
       .deploymentList, .deploymentReconcile, .deploymentCleanup:
       return "Review and manage deployments on the Mac."

@@ -99,6 +99,7 @@
 
     private var history: some View {
       VStack(alignment: .leading, spacing: LLA.Space.m) {
+        LangSmithWorkspaceControls(session: session)
         Text(
           "Reviews and deployment receipts for this account on this Mac. Choose one to check its progress or recover an interrupted deployment."
         )
@@ -249,7 +250,7 @@
         Text(
           "Use 3–28 lowercase letters, numbers or hyphens. Start with a letter and end with a letter or number. Your Mac adds a unique suffix."
         ).llaCaption()
-        DeploymentSetupHelp(workspace: UUID(uuidString: session.workspace))
+        LangSmithWorkspaceControls(session: session)
       }
     }
 
@@ -272,12 +273,86 @@
     }
   }
 
+  private struct LangSmithWorkspaceControls: View {
+    @Bindable var session: DeploymentSession
+    @State private var disconnecting: UUID?
+
+    var body: some View {
+      LLACard(fill: .surface) {
+        VStack(alignment: .leading, spacing: LLA.Space.s) {
+          HStack(spacing: LLA.Space.s) {
+            Text("LangSmith US").font(LLAFont.bodyStrong)
+            Spacer()
+            Button("Connect workspace…") { Task { await session.connectWorkspace() } }
+              .buttonStyle(.llaOutline)
+              .accessibilityIdentifier("langsmith-connect")
+          }
+          if session.workspaces.isEmpty {
+            Text(
+              "Use a dedicated LangSmith key. Choose a workspace and enter your OpenAI key in secure Mac prompts. B4 saves both keys in Keychain for this account."
+            ).llaSmallMuted()
+          } else {
+            Picker(
+              "Saved workspace",
+              selection: Binding<UUID?>(
+                get: { session.savedWorkspace },
+                set: { if let id = $0 { session.workspace = id.uuidString } }
+              )
+            ) {
+              if session.savedWorkspace == nil {
+                Text("Choose a workspace").tag(nil as UUID?)
+              }
+              ForEach(session.workspaces, id: \.self) { id in
+                Text(verbatim: id.uuidString).tag(Optional(id))
+              }
+            }
+            .font(LLAFont.codeSmall)
+            .accessibilityIdentifier("langsmith-workspace")
+            if let id = session.savedWorkspace {
+              HStack(spacing: LLA.Space.m) {
+                Button("Check access") { Task { await session.verifyWorkspace() } }
+                  .buttonStyle(.llaOutline)
+                Button("Replace keys…") { Task { await session.connectWorkspace(id) } }
+                  .buttonStyle(.llaLink)
+                Spacer()
+                Button("Disconnect…") { disconnecting = id }.buttonStyle(.llaLink)
+              }
+              if session.checkedWorkspace == id {
+                Text("Deployment read access confirmed. Writes and model access remain untested.")
+                  .llaSmallMuted()
+              }
+            }
+          }
+          if session.request == .deploymentConnect {
+            Text("Follow the secure prompts on this Mac, then approve saving your keys.").llaCaption()
+          } else {
+            Text("Connecting checks read access only. Deployment needs a separate review.").llaCaption()
+          }
+        }
+      }
+      .disabled(session.working)
+      .alert(
+        "Disconnect this workspace?",
+        isPresented: Binding(
+          get: { disconnecting != nil }, set: { if !$0 { disconnecting = nil } }),
+        presenting: disconnecting
+      ) { id in
+        Button("Disconnect", role: .destructive) { Task { await session.disconnectWorkspace(id) } }
+        Button("Cancel", role: .cancel) {}
+      } message: { id in
+        Text(
+          "This removes both local keys for \(id.uuidString). Existing deployments stay online and may incur charges. Reconnect to manage them. Revoke the original keys at their providers."
+        )
+      }
+    }
+  }
+
   struct DeploymentSetupHelp: View {
     let workspace: UUID?
     var body: some View {
       VStack(alignment: .leading, spacing: LLA.Space.xs) {
-        Text("Set up keys in Terminal using the hidden prompts, then create a new plan.").llaSmallMuted()
-        Text(verbatim: "agent-workspace deploy configure --workspace \(workspace?.uuidString ?? "<UUID>")")
+        Text("Choose New plan, connect this workspace, then review the package again.").llaSmallMuted()
+        Text(verbatim: "agent-workspace deploy connect --workspace \(workspace?.uuidString ?? "<UUID>")")
           .font(LLAFont.codeSmall).textSelection(.enabled)
       }
     }
