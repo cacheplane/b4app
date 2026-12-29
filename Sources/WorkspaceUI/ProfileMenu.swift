@@ -113,6 +113,16 @@ extension WorkspaceModel {
     case .unavailable: return "Coordinator unavailable"
     }
   }
+
+  /// The connection whose allowance runs out first, on the Mac while its coordinator answers: a link in trouble
+  /// is what its owner needs to hear of first.
+  func usageWarning(now: Date) -> UsagePace.Warning? {
+    guard link == .ready, !relaysThroughHub else { return nil }
+    return UsagePace.soonest(connections, usage: usage, now: now)
+  }
+
+  /// The words under the account name on the Mac.
+  func profileLine(now: Date) -> String { usageWarning(now: now)?.full ?? linkStatusText }
 }
 
 /// The account's notices (the coordinator is unreachable, the host's note, a failed log-out, a version
@@ -428,7 +438,31 @@ struct ProfileLogOutAlerts: ViewModifier {
     /// What the chevrons' image leaves empty after their ink, to a quarter of a point.
     private static let chevronBearing: CGFloat = 1.5
 
+    /// Read again each minute, since a usage warning counts down and then goes.
     private var profileButton: some View {
+      TimelineView(.everyMinute) { context in profileButton(now: context.date) }
+    }
+
+    @ViewBuilder private func line(now: Date) -> some View {
+      if let warning = model.usageWarning(now: now) {
+        if typeSize.isAccessibilitySize {
+          Text(warning.full).lineLimit(2)
+        } else {
+          ViewThatFits(in: .horizontal) {
+            Text(warning.full).lineLimit(1)
+            Text(warning.short).lineLimit(1)
+            HStack(spacing: 0) {
+              Text(warning.name).lineLimit(1)
+              Text(warning.rest).lineLimit(1).fixedSize()
+            }
+          }
+        }
+      } else {
+        Text(model.linkStatusText).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+      }
+    }
+
+    private func profileButton(now: Date) -> some View {
       Button {
         setMenu(open: !model.showProfileMenu)
       } label: {
@@ -437,9 +471,7 @@ struct ProfileLogOutAlerts: ViewModifier {
           VStack(alignment: .leading, spacing: 1) {
             Text(model.account?.name ?? "Not signed in")
               .font(LLAFont.rowStrong).foregroundStyle(LLA.Color.ink).lineLimit(1)
-            Text(model.linkStatusText)
-              .font(LLAFont.caption).foregroundStyle(LLA.Color.muted)
-              .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+            line(now: now).font(LLAFont.caption).foregroundStyle(LLA.Color.muted)
           }
           Spacer(minLength: LLA.Space.xs)
           GlyphImage(.opensProfileMenu, role: .indicator).foregroundStyle(LLA.Color.muted)
@@ -457,7 +489,7 @@ struct ProfileLogOutAlerts: ViewModifier {
       .buttonStyle(.plain)
       .onHover { hovering = $0 }
       .accessibilityLabel(model.account?.name ?? "Not signed in")
-      .accessibilityValue(model.linkStatusText)
+      .accessibilityValue(model.profileLine(now: now))
       .accessibilityHint("Opens the profile menu")
       .accessibilityIdentifier("profile-button")
     }

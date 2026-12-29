@@ -58,9 +58,9 @@ struct UsagePace: Equatable, Sendable {
 
     var full: String { "\(name) runs out \(when)" }
     /// For a sidebar too narrow for `full`.
-    var short: String {
-      when.hasPrefix("in ") ? "\(name): \(when.dropFirst(3)) left" : "\(name): until \(when)"
-    }
+    var short: String { name + rest }
+    /// `short` after the name, which is what gives way when even that is too long.
+    var rest: String { when.hasPrefix("in ") ? ": \(when.dropFirst(3)) left" : ": until \(when)" }
   }
 
   static func soonest(
