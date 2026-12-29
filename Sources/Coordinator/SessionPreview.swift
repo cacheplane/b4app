@@ -11,15 +11,10 @@ extension SessionService {
     guard SessionPreviewBudget.validID(native), directory.hasPrefix("/"), directory.utf8.count <= 4096,
       directory.rangeOfCharacter(from: .controlCharacters) == nil
     else { throw SessionPreviewBudget.changed }
-    previewRequests += 1
-    let request = previewRequests
-    if preview != nil {
-      _ = try previewConnection(params)
-      await stopPreview()
-      // A later request waited for the same one, and is the one wanted now.
-      guard request == previewRequests else { return .unavailable }
-    }
     let initial = try previewConnection(params)
+    // The owner has gone on to this session. Closing the older one's socket did not end its read, so it is
+    // stopped here, and the sheet asks again in a moment.
+    if let older = preview?.worker { Task { await older.stop() } }
     guard preview == nil, scans[id] == nil, scans.count < 2 else {
       throw WorkspaceError(
         .endpointUnavailable, "Another read is still finishing.", details: ["reason": "preview_busy"])
@@ -41,7 +36,7 @@ extension SessionService {
       return pair
     }
     preview = (id, worker)
-    defer { if preview?.worker === worker { preview = nil } }
+    defer { preview = nil }
     let result: ThreadPreview.Result
     do {
       result = try await worker.read()
@@ -67,14 +62,6 @@ extension SessionService {
       let checked = try? JSONCoding.decoder.decode(ThreadPreview.Result.self, from: bytes)
     else { return .unavailable }
     return checked
-  }
-
-  /// Stops the preview being read, if one is. Its owner has gone on to another session or to the list again:
-  /// closing its socket does not end it, and until it ends by its own limit no other can be read.
-  func stopPreview() async {
-    guard let worker = preview?.worker else { return }
-    await worker.stop()
-    if preview?.worker === worker { preview = nil }
   }
 
   private func previewConnection(_ params: ThreadPreview.Params) throws -> Connection {

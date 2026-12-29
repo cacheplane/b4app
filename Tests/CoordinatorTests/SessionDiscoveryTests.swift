@@ -128,7 +128,7 @@ import WorkspaceProtocol
   }
 
   /// Claude's account is asked for twice around a read, 2.2 s each time here, so its preview is still being read
-  /// when the owner has moved on.
+  /// when the owner has moved on. Left alone it would end with the session's words.
   @Test(arguments: ["preview", "list"])
   func movingOnStopsThePreviewBeingRead(_ next: String) async throws {
     let slow = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -136,38 +136,57 @@ import WorkspaceProtocol
     let h = try await Harness.start(extraEnvironment: ["FAKE_CLAUDE_SLOW_AUTH_FILE": slow.path])
     let side = try await UnixSocketTransport.client(path: h.coordinator.paths.socketPath)
     do {
-      let claude = try await h.addClaude()
-      let codex = try await h.addCodex()
+      let (claude, codex) = (try await h.addClaude(), try await h.addCodex())
       try FileManager.default.createDirectory(atPath: h.workDir, withIntermediateDirectories: true)
       let cwd = SessionService.canonicalDirectory(h.workDir)
-      func params(_ c: Connection) throws -> ThreadPreview.Params {
-        .init(
-          connectionId: c.id, nativeSessionId: "external_1", workingDirectory: cwd,
-          expectedAccountId: h.coordinator.scope.account.id, expectedProfileRevision: c.profileRevision,
-          expectedNativeScope: try #require(c.nativeScope))
+      let id = "external_1"
+      let dir = URL(fileURLWithPath: h.workDir).deletingLastPathComponent()
+        .appendingPathComponent("claude-environments/project")
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      let row: JSONValue = [
+        "type": "user", "uuid": "u1", "sessionId": .string(id), "cwd": .string(cwd),
+        "message": ["role": "user", "content": "Left behind"],
+      ]
+      try (JSONCoding.encoder.encode(row) + Data([10])).write(to: dir.appendingPathComponent(id + ".jsonl"))
+      let account = h.coordinator.scope.account.id
+      func preview(_ c: Connection, with client: WorkspaceClient) async throws -> ThreadPreview.Result {
+        try await client.request(
+          ThreadPreview.self,
+          .init(
+            connectionId: c.id, nativeSessionId: id, workingDirectory: cwd, expectedAccountId: account,
+            expectedProfileRevision: c.profileRevision, expectedNativeScope: try #require(c.nativeScope)))
       }
       let sessions = h.coordinator.scope.sessions
-      let (older, newer) = (try params(claude), try params(codex))
       try Data().write(to: slow)
-      let left = Task { try await side.request(ThreadPreview.self, older) }
+      let left = Task { try await preview(claude, with: side) }
       let deadline = ContinuousClock.now + .seconds(10)
       while await sessions.preview == nil {
         try #require(ContinuousClock.now < deadline)
         try await Task.sleep(for: .milliseconds(10))
       }
+      // One that is refused stops nothing.
+      var changed = codex
+      changed.profileRevision += 1
+      await #expect(throws: SessionPreviewBudget.changed) { try await preview(changed, with: h.client) }
+      #expect(await sessions.preview != nil)
+      let busy = await #expect(throws: WorkspaceError.self) {
+        if next == "preview" {
+          _ = try await preview(codex, with: h.client)
+        } else {
+          _ = try await h.client.request(ThreadDiscover.self, .init(connectionId: claude.id))
+        }
+      }
+      #expect(busy?.details?["reason"] == (next == "preview" ? "preview_busy" : "discovery_busy"))
+      #expect(try await left.value == .unavailable)
+      try FileManager.default.removeItem(at: slow)
+      // Asked again, as the sheet does.
       if next == "preview" {
         #expect(
-          try await h.client.request(ThreadPreview.self, newer)
-            == PreviewText.pair("earlier question", "earlier answer"))
+          try await preview(codex, with: h.client) == PreviewText.pair("earlier question", "earlier answer"))
       } else {
-        // The list of the same connection, read again.
-        try FileManager.default.removeItem(at: slow)
-        #expect(
-          try await h.client.request(ThreadDiscover.self, .init(connectionId: claude.id)).connectionId
-            == claude.id)
+        let page = try await h.client.request(ThreadDiscover.self, .init(connectionId: claude.id))
+        #expect(page.items.map(\.nativeSessionId) == [id])
       }
-      #expect(try await left.value == .unavailable)
-      #expect(await sessions.preview == nil)
     } catch {
       await side.close()
       await h.stop()

@@ -78,7 +78,8 @@
       return page
     }
 
-    /// Asks a busy coordinator again until `limit` is over: what holds it ends within a limit of its own.
+    /// Asks a busy coordinator again until `limit` is over. It stops a preview that was left as soon as it is
+    /// asked for the next one, and any other read ends within a limit of its own.
     func retryCapacity<T>(for limit: Duration, _ read: () async throws -> T) async throws -> T {
       let deadline = ContinuousClock.now + limit
       while true {

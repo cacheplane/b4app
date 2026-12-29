@@ -77,8 +77,6 @@ actor SessionScan<Value: Sendable> {
 extension SessionService {
   /// Use one disposable reader per scan, with no event pump or interaction with live sessions.
   public func threadDiscover(_ params: ThreadDiscover.Params) async throws -> ThreadDiscover.Result {
-    // The sheet leaves a session before it lists its connection again.
-    if preview?.id == params.connectionId { await stopPreview() }
     let connection = try importConnection(id: params.connectionId)
     guard connection.status != .incompatible else {
       throw WorkspaceError(
@@ -86,6 +84,8 @@ extension SessionService {
     }
     let scope = try importScope(connection)
     let id = connection.id
+    // The sheet leaves a session before it lists its connection again, so nobody waits for this preview.
+    if let preview, preview.id == id { Task { await preview.worker.stop() } }
     guard scans[id] == nil, preview?.id != id, scans.count + (preview == nil ? 0 : 1) < 2 else {
       throw WorkspaceError(
         .endpointUnavailable, "Session discovery is already running. Try again shortly.",
