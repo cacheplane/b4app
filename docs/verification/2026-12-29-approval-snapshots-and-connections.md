@@ -92,3 +92,12 @@ a timely sample of the opening. It creates at most three fixtures to
 obtain that precondition and fails with the traces if none qualify.
 A missing opening fails and the first answer is always judged. All
 three focused tests passed and the ten-suite group passed in 115.2 s.
+
+Hosted 22350bb0 passed the reversal, but a sidebar fixture could still
+start during the opening. New sidebar windows now wait while one of
+the three card tests records. Already open windows can finish. Closing
+the card releases the wait, including on a thrown error. These changes
+are confined to the test harness. All 42 sidebar, grid and motion tests
+passed together. The ten-suite run passed the three motion checks but
+missed the scroll position in a separate transcript reveal case. An
+unchanged repeat passed all ten suites in 109.7 seconds.

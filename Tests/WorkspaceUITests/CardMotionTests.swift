@@ -166,14 +166,15 @@
     }
 
     // A single sleep may resume after another window has kept the main actor busy for the
-    // entire animation. Require the same 300 ms of settling with the card alone and the sampler
+    // entire animation. Require the same 300 ms of settling with the sampler
     // keeping up, before sending the event. Once sent, judge the first recording.
     private func prepareToFollow(_ screen: HostedScreen) async throws {
+      screen.beginRecording()
       var start = ContinuousClock.now
       var previous = start
       try await screen.until("the card ready for frame sampling") {
         let now = ContinuousClock.now
-        if !screen.isOnlyOpenScreen || now - previous > .milliseconds(80) { start = now }
+        if now - previous > .milliseconds(80) { start = now }
         previous = now
         return now - start >= .milliseconds(300)
       }
