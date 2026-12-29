@@ -115,6 +115,7 @@ struct ConnectionCardView: View {
   @Bindable var model: WorkspaceModel
   let connection: Connection
   let edit: () -> Void
+  let remove: () -> Void
   @Environment(\.dynamicTypeSize) private var typeSize
   @ScaledMetric(relativeTo: .body) private var markSlot: CGFloat = 24
 
@@ -155,7 +156,9 @@ struct ConnectionCardView: View {
       LLAStatusIcon(
         status: status,
         detail: ConnectionSummary.reason(connection, blocked: blocked))
-      if WorkspaceDevice.managesWorkspace && connection.kind != .b4 { menu }
+      if WorkspaceDevice.managesWorkspace && (connection.kind != .b4 || connection.canRemoveIndividually) {
+        menu
+      }
     }
     let mark = RuntimeMark(kind: connection.kind, height: 16).frame(width: markSlot, height: markSlot)
     if typeSize.isAccessibilitySize {
@@ -179,14 +182,18 @@ struct ConnectionCardView: View {
 
   private var menu: some View {
     Menu {
-      if connection.kind != .agentProtocol {
+      if connection.kind != .agentProtocol && connection.kind != .b4 {
         Button("Check") { Task { await model.checkConnection(id: connection.id) } }
       }
-      Button("Edit…", action: edit)
+      if connection.kind != .b4 { Button("Edit…", action: edit) }
       if connection.kind == .codex || connection.kind == .claude, connection.authStatus != .authenticated {
         Button(connection.kind == .codex ? "Sign in with ChatGPT…" : "Sign in to Claude…") {
           Task { await model.login(connectionId: connection.id) }
         }
+      }
+      if connection.canRemoveIndividually {
+        Divider()
+        Button("Remove…", role: .destructive, action: remove)
       }
     } label: {
       GlyphImage(.more, role: .control)
