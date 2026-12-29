@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>b4app: five more ideas from Polaris</title>
+<style>
+@font-face{font-family:HK;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-Regular.ttf);font-weight:400}
+@font-face{font-family:HK;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-Medium.ttf);font-weight:500}
+@font-face{font-family:HK;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-SemiBold.ttf);font-weight:600}
+@font-face{font-family:JB;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/JetBrainsMono-Variable.ttf);font-weight:100 800}
+*{box-sizing:border-box;margin:0;padding:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:inherit}
+:focus-visible{outline:2px solid #7f98e0;outline-offset:2px}
+body{font:14px/1.5 HK,system-ui,sans-serif;background:#26272b;color:#d3d5db;padding:0 28px 60px}
+header{position:sticky;top:0;z-index:9;background:#26272b;display:flex;gap:18px;align-items:center;padding:14px 0;border-bottom:1px solid #3a3b41}
+header h1{font-size:17px;font-weight:600;color:#fff}
+.seg{display:flex;gap:2px;background:#1a1b1e;border-radius:9px;padding:3px;margin-left:auto}
+.seg button{padding:5px 13px;border-radius:7px;color:#a9abb2}.seg button[aria-pressed=true]{background:#43454c;color:#fff}
+section{display:grid;grid-template-columns:290px minmax(0,1fr);gap:36px;padding:34px 0;border-bottom:1px solid #3a3b41}
+section h2{font-size:21px;line-height:1.25;font-weight:600;color:#fff;margin-bottom:10px;text-wrap:balance}
+section .why{margin-bottom:12px}
+section dl{font-size:13px;color:#a9abb2}section dt{color:#fff;font-weight:500;margin-top:8px}
+.like{margin-top:16px;border-radius:99px;padding:7px 16px;font-weight:600;background:#3a3c43;color:#fff}
+.like[aria-pressed=true]{background:#b4ce37;color:#0d0d0d}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.pair.wide{grid-template-columns:2fr 3fr}
+figure{min-width:0}figcaption{font-size:12.5px;color:#a9abb2;margin-bottom:7px}
+.scr{--bg:#0d0d0d;--side:#161617;--raise:#202022;--ink:#ececec;--mut:#9c9c9c;--rule:#2a2a2d;--on:#0d0d0d;--blue:#3f66f6;--blueh:#c4d4ff;--red:#e07a6a;--lime:#b4ce37;--todo:#3b3b40;--arc:226 226 230;
+ background:var(--bg);color:var(--ink);border-radius:14px;box-shadow:0 0 0 1px rgb(255 255 255/.12);position:relative;overflow:hidden}
+[data-mode=light] .scr{--bg:#fff;--side:#f7f7f8;--raise:#ececee;--ink:#0d0d0d;--mut:#5d5d5d;--rule:#e4e4e7;--on:#fff;--blue:#1746cf;--blueh:#6f93ff;--red:#962e1f;--lime:#8ea51c;--todo:#d5d5da;--arc:150 150 156}
+.m{color:var(--mut)}.mono{font-family:JB;font-size:12.5px}
+
+/* pace */
+.pad{padding:22px}
+.ub{background:var(--side);border-radius:16px;box-shadow:inset 0 0 0 1px var(--rule);padding:18px}
+.ub h4{font-weight:600;font-size:15px}.meters{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:14px;font-size:12.5px}
+.mt{display:flex;justify-content:space-between}
+.bar{height:4px;border-radius:4px;background:var(--raise);margin:6px 0 7px;position:relative}
+.bar i{position:absolute;inset:0 auto 0 0;border-radius:4px;background:var(--ink)}
+.bar b{position:absolute;top:-4px;height:12px;width:2px;border-radius:2px;background:var(--ink);box-shadow:0 0 0 2px var(--side)}
+.foot{display:flex;gap:10px;align-items:center;background:var(--side);border-radius:12px;padding:10px 12px;margin-top:14px;width:246px;line-height:1.3;font-size:13px;box-shadow:inset 0 0 0 1px var(--rule)}
+.foot i{flex:none;width:28px;height:28px;border-radius:50%;background:var(--ink);color:var(--on);font:600 10.5px/28px HK;text-align:center}
+.foot b{font-weight:600;display:block}.foot span span{font-size:12px}
+
+/* thread map */
+.tw{height:370px}
+.scrl{position:absolute;inset:0;overflow-y:auto;scrollbar-width:none;padding:22px 64px 22px 26px;font-size:13.5px}
+.scrl::-webkit-scrollbar{display:none}
+.ex{padding-bottom:26px}.ex p{margin-top:10px;max-width:52ch}
+.you{width:fit-content;max-width:80%;margin-left:auto;background:var(--raise);border-radius:14px;padding:7px 13px}
+.map{position:absolute;right:12px;top:26px;bottom:26px;width:26px;display:flex;flex-direction:column;gap:5px}
+.map button{position:relative;width:26px;display:flex;justify-content:center;min-height:14px}
+.map button::before{content:"";width:3px;border-radius:3px;background:var(--todo);height:100%;transition:background .2s,width .2s}
+.map button:hover::before{width:5px;background:var(--mut)}.map button.on::before{background:var(--ink)}
+.map button.f::before{background:var(--red)}.map button.w::before{background:var(--blue)}
+.map button.on.f::before,.map button.on.w::before{width:5px}
+.map span{position:absolute;right:28px;top:50%;translate:0 -50%;background:var(--raise);color:var(--ink);box-shadow:0 0 0 1px var(--rule),0 6px 18px rgb(0 0 0/.25);border-radius:8px;padding:5px 10px;font-size:12.5px;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .12s}
+.map button:hover span,.map button:focus-visible span{opacity:1}
+
+/* plan strip */
+.list{background:var(--side);padding:14px 16px;font-size:13.5px;font-weight:500}
+.r{height:34px;display:flex;align-items:center;gap:12px}.r span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.r .e{margin-left:auto;flex:none;display:flex;gap:3px;align-items:center}
+.sg{width:9px;height:4px;border-radius:2px;background:var(--todo)}.sg.d{background:var(--mut)}.sg.c{background:var(--lime)}
+.big .sg{flex:1;width:auto;height:5px}
+
+/* horizon */
+.nt{height:330px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 34px;isolation:isolate}
+.nt h3{font-size:25px;letter-spacing:-.02em;font-weight:600;margin-bottom:16px}
+.fld{width:100%;height:46px;border-radius:23px;background:var(--side);box-shadow:inset 0 0 0 1px var(--rule);display:flex;align-items:center;padding:0 7px 0 18px}
+.fld input{flex:1;min-width:0;background:none;border:0;outline:0;font:15px HK;color:var(--ink)}.fld input::placeholder{color:var(--mut)}
+.go{width:32px;height:32px;border-radius:50%;background:var(--raise);display:grid;place-items:center;color:var(--mut)}
+.pk{display:flex;gap:18px;font-size:12.5px;margin-top:12px;color:var(--mut)}
+.arc{position:absolute;z-index:-1;left:50%;top:74%;width:210%;aspect-ratio:2.7;translate:-50% 0;border-radius:50%;transition:opacity 1.1s,transform 1.1s;
+ background:linear-gradient(rgb(var(--arc)/.2),transparent 24%);box-shadow:inset 0 1.5px 0 rgb(var(--arc)/.75),0 -3px 22px rgb(var(--arc)/.24),0 -30px 110px rgb(var(--arc)/.17);
+ -webkit-mask:linear-gradient(90deg,transparent 22%,#000 45%,#000 55%,transparent 78%);mask:linear-gradient(90deg,transparent 22%,#000 45%,#000 55%,transparent 78%)}
+.arc::before{content:"";position:absolute;inset:0;border-radius:50%;box-shadow:0 -4px 30px rgb(var(--arc)/.3)}
+.typing .arc{opacity:0;transform:translateY(26px)}
+
+/* time in steps */
+.ln{display:flex;gap:9px;align-items:center;font-weight:500}
+.st{display:grid;grid-template-columns:18px minmax(0,1fr);align-items:center;min-height:32px;gap:4px;color:var(--mut);font-size:13.5px}
+.st.t{grid-template-columns:18px minmax(0,1.1fr) minmax(0,1.3fr) 40px;column-gap:8px}
+.st.top{color:var(--ink)}
+.tr{height:6px;position:relative;border-radius:4px;background:linear-gradient(var(--rule),var(--rule)) center/100% 1px no-repeat}
+.tr i{position:absolute;top:0;bottom:0;border-radius:4px;background:var(--mut)}.st.top .tr i{background:var(--ink)}
+.st .n{text-align:right;font:12px JB}
+@media(max-width:1050px){section{grid-template-columns:1fr;gap:20px}}
+@media(max-width:700px){.pair,.pair.wide{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:no-preference){.sg.c{animation:b 1.8s ease-in-out infinite}@keyframes b{50%{opacity:.4}}.spin{animation:s 1.3s linear infinite;transform-origin:50% 50%}@keyframes s{to{transform:rotate(360deg)}}}
+</style>
+</head>
+<body data-mode="dark">
+<header><h1>Five more ideas from Polaris</h1><span>Mark any you like.</span>
+<div class="seg" id="mode"><button data-k="dark" aria-pressed="true">Dark</button><button data-k="light" aria-pressed="false">Light</button></div></header>
+
+<section><div><h2>1. Thread map</h2>
+<p class="why">A long thread gets a slim map at its edge, one mark for each message you sent. The one on screen is bright, a failure is red, and one that waits is blue. Point to read the message; click to go there.</p>
+<dl><dt>In Polaris</dt><dd>The marks down the side of the docs page.</dd><dt>Needs</dt><dd>Nothing new. It draws what the thread already holds.</dd></dl>
+<button class="like" data-choice="1 thread map" aria-pressed="false">I like this</button></div>
+<div class="pair wide"><figure><figcaption>Today</figcaption><div class="scr tw"><div class="scrl" data-t></div></div></figure>
+<figure><figcaption>With the map: scroll, point and click</figcaption><div class="scr tw"><div class="scrl" data-t id="live" tabindex="0" aria-label="Sample thread"></div><nav class="map" id="map" aria-label="Thread map"></nav></div></figure></div></section>
+
+<section><div><h2>2. Usage against the clock</h2>
+<p class="why">62% used means little by itself. A small mark shows how much of the time has gone, and words appear only when you would run out early. The line by your name says so too, before a turn fails.</p>
+<dl><dt>In Polaris</dt><dd>Every number sits beside its target.</dd><dt>Needs</dt><dd>Nothing new. The limit&rsquo;s length and reset time are already read.</dd></dl>
+<button class="like" data-choice="2 usage pace" aria-pressed="false">I like this</button></div>
+<div class="pair"><figure><figcaption>Today</figcaption><div class="scr pad"><div class="ub"><h4>Codex</h4><div class="meters">
+<div><div class="mt"><span>5-hour</span><span>62%</span></div><div class="bar"><i style="width:62%"></i></div><span class="m">Resets in 2h 14m</span></div>
+<div><div class="mt"><span>Weekly</span><span>31%</span></div><div class="bar"><i style="width:31%"></i></div><span class="m">Resets Thu 10:20 AM</span></div></div></div>
+<div class="foot"><i>BL</i><span><b>Brian Love</b><span class="m">Coordinator connected</span></span></div></div></figure>
+<figure><figcaption>With the pace</figcaption><div class="scr pad"><div class="ub"><h4>Codex</h4><div class="meters">
+<div><div class="mt"><span>5-hour</span><span>62%</span></div><div class="bar"><i style="width:62%"></i><b style="left:55%"></b></div><span>Runs out in about 1h 40m</span><br><span class="m">Resets in 2h 14m</span></div>
+<div><div class="mt"><span>Weekly</span><span>31%</span></div><div class="bar"><i style="width:31%"></i><b style="left:64%"></b></div><span class="m">Resets Thu 10:20 AM</span></div></div></div>
+<div class="foot"><i>BL</i><span><b>Brian Love</b><span>Codex runs out in about 1h 40m</span></span></div></div></figure></div></section>
+
+<section><div><h2>3. Progress in the list</h2>
+<p class="why">A working thread with a plan shows its steps in place of the spinner: done, now, still to come. You can tell nearly finished from just started without opening it.</p>
+<dl><dt>In Polaris</dt><dd>The strip of small bars on each objective.</dd><dt>Needs</dt><dd>No new data. Plans already reach both the Mac and the iPhone; the list has to start reading them.</dd></dl>
+<button class="like" data-choice="3 list progress" aria-pressed="false">I like this</button></div>
+<div class="pair"><figure><figcaption>Today</figcaption><div class="scr list" data-l="0"></div></figure><figure><figcaption>With steps</figcaption><div class="scr list" data-l="1"></div></figure></div></section>
+
+<section><div><h2>4. Where the time went</h2>
+<p class="why">Open a finished turn&rsquo;s line and each step shows when it ran and for how long. The longest stands out, so a slow test run is plain to see.</p>
+<dl><dt>In Polaris</dt><dd>The measurements table, with the chart beside it.</dd><dt>Needs</dt><dd>No new data for turns recorded since this week. Older ones keep today&rsquo;s list.</dd></dl>
+<button class="like" data-choice="4 step times" aria-pressed="false">I like this</button></div>
+<div class="pair"><figure><figcaption>Today, opened</figcaption><div class="scr pad" data-s="0"></div></figure><figure><figcaption>With times</figcaption><div class="scr pad" data-s="1"></div></figure></div></section>
+
+<section style="border:0"><div><h2>5. A horizon for a new thread</h2>
+<p class="why">The one screen with nothing to read gets the mood: a pale line of light under the field that sinks away as you type. It stays neutral, so blue and red keep their meaning.</p>
+<dl><dt>In Polaris</dt><dd>The planet&rsquo;s edge on the moodboard and website.</dd><dt>Needs</dt><dd>Nothing new, but it bends the lit edge&rsquo;s rule that nothing glows when nothing waits.</dd></dl>
+<button class="like" data-choice="5 horizon" aria-pressed="false">I like this</button></div>
+<div class="pair"><figure><figcaption>Today</figcaption><div class="scr nt" data-n="0"></div></figure><figure><figcaption>With the horizon: type to see it go</figcaption><div class="scr nt" data-n="1"></div></figure></div></section>
+
+<script>
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
+const v=b=>`<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">${b}</svg>`;
+const ring=v('<circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-opacity=".28" stroke-width="1.6"/><path class="spin" d="M7 2a5 5 0 015 5" fill="none" stroke="var(--lime)" stroke-width="1.8" stroke-linecap="round"/>');
+const tick=v('<path d="M3 7.400l2.700 2.700L11 4.500" fill="none" stroke="currentColor" stroke-width="1.500" stroke-linecap="round" stroke-linejoin="round"/>');
+const done=v('<circle cx="7" cy="7" r="5.300" fill="none" stroke="currentColor" stroke-width="1.300"/><path d="M4.700 7.200l1.600 1.600 3-3.200" fill="none" stroke="currentColor" stroke-width="1.300" stroke-linecap="round"/>');
+
+const T=[["Sync feels slow. Can you find out why?",["Each push reads the whole change table, because it has no index on the thread and its sequence.","A push with 40 changes scans about 210,000 rows, which matches the 2.1 seconds you see."]],
+["Add the index and run the sync tests",["The index is in, and all 48 sync tests pass. A push now takes 40 ms."]],
+["Does the phone need the same fix?",["No. The phone keeps its own small copy, and its slowest read is under 3 ms.","It does open the store twice at launch, which costs about 120 ms. That is a separate fix, and a small one."]],
+["Fix that too",["The turn failed: usage limit reached."],"f"],
+["Try again now",["The phone now opens its store once. Launch is about 110 ms faster in the Simulator.","I have not timed it on a real phone."]],
+["Write the release note",["\u201CSync is much faster on large workspaces, and the iPhone app opens sooner.\u201D"]],
+["Open a pull request",["It is ready to push. The branch has two commits, one for each fix.","Push the branch and open the pull request?"],"w"]];
+for(const el of $$('[data-t]'))el.innerHTML=T.map(([q,a])=>`<div class="ex"><div class="you">${q}</div>${a.map(p=>`<p>${p}</p>`).join('')}</div>`).join('');
+const live=$('#live'),map=$('#map'),ex=$$('.ex',live);
+map.innerHTML=T.map(([q,,k],i)=>`<button class="${k||''}" style="flex:${ex[i].offsetHeight} 1 0" aria-label="Go to: ${q}"><span>${q}</span></button>`).join('');
+const marks=$$('button',map),smooth=matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth';
+const sync=()=>{const t=live.scrollTop,h=live.clientHeight;marks.forEach((m,i)=>{const a=ex[i].offsetTop,b=a+ex[i].offsetHeight-26;m.classList.toggle('on',Math.min(b,t+h)-Math.max(a,t)>Math.min(b-a,h)*.6)})};
+live.onscroll=sync;marks.forEach((m,i)=>m.onclick=()=>live.scrollTo({top:ex[i].offsetTop-22,behavior:smooth}));live.scrollTop=230;sync();$$('[data-t]')[0].scrollTop=230;
+
+const L=[["Speed up sync",3,5],["Pricing page research",1,4],["Flaky test triage",0,0],["Release checklist",6,7],["Hub retention question",-1]];
+for(const el of $$('[data-l]'))el.innerHTML=L.map(([t,d,n])=>`<div class="r"><span>${t}</span><span class="e">${d<0?done:el.dataset.l==='1'&&n?Array.from({length:n},(_,i)=>`<i class="sg ${i<d?'d':i===d?'c':''}"></i>`).join(''):ring}</span></div>`).join('');
+
+const P=[["Find the slow query",38],["Add an index",12],["Run the sync tests",65,1],["Compare the timings",15]];let at=0;
+const rows=P.map(([t,s,top])=>{const a=at/130*100;at+=s;return[t,s,top,a]});
+for(const el of $$('[data-s]')){const w=el.dataset.s==='1';el.innerHTML=`<p style="margin-bottom:14px">Sync is fast again: 40 ms, down from 2.1 s.</p><div class="ln" style="margin-bottom:6px">${tick}4 steps · 1 message · 2m 10s</div>`+
+ rows.map(([t,s,top,a])=>w?`<div class="st t ${top?'top':''}">${tick}<span>${t}</span><span class="tr"><i style="left:${a}%;width:${s/130*100}%"></i></span><span class="n">${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}</span></div>`:`<div class="st">${tick}<span>${t}</span></div>`).join('')}
+
+for(const el of $$('[data-n]')){el.innerHTML=(el.dataset.n==='1'?'<div class="arc"></div>':'')+`<h3>Let\u2019s get started</h3><div class="fld"><input placeholder="Message Codex" aria-label="Sample message"><span class="go">${v('<path d="M7 11.500v-9M3.300 6L7 2.400 10.700 6" fill="none" stroke="currentColor" stroke-width="1.500" stroke-linecap="round" stroke-linejoin="round"/>')}</span></div><div class="pk"><span>b4app</span><span>Codex</span><span>Default model</span><span>Permissions</span></div>`;
+ $('input',el).oninput=e=>el.classList.toggle('typing',!!e.target.value)}
+for(const b of $$('.like'))b.onclick=()=>{const on=b.getAttribute('aria-pressed')!=='true';b.setAttribute('aria-pressed',on);setTimeout(()=>b.textContent=on?'Marked':'I like this')};
+$('#mode').onclick=e=>{const b=e.target.closest('button');if(!b)return;document.body.dataset.mode=b.dataset.k;for(const x of $$('#mode button'))x.setAttribute('aria-pressed',x===b)};
+</script>
+</body>
+</html>
