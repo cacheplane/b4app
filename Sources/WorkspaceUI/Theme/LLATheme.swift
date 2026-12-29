@@ -111,7 +111,7 @@ public enum LLA {
     public static let selection = Dynamic(light: 0xD9E0F5, dark: 0x1F2A4D)
     /// Supplementary marks (the runtime logos on thread rows); below the graphics floor on purpose.
     public static let ghost = Dynamic(light: 0xB8B8BC, dark: 0x5A5A5E)
-    /// The light under an empty new thread's field through a day (D-413), kept off the cards' blue and red.
+    /// The light behind an empty new thread through a day (D-413), kept off the cards' blue and red.
     static let skyNight = SkyTones(line: 0x5A55B8, light: 0xB9B4F2)
     static let skyDawn = SkyTones(line: 0x8A5BB0, light: 0xF0B6D6)
     static let skySunrise = SkyTones(line: 0xE88A4A, light: 0xFFE0B0)
