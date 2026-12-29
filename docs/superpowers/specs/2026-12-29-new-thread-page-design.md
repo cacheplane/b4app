@@ -12,14 +12,16 @@ alive when they start to write, and on the Mac a view of the work going on. The 
 
 1. **At rest, only what matters:** the greeting, the field, the horizon. No line under the greeting. No options under the
    field.
-2. **Gather:** as they start, the light runs down from the horizon and settles under the field, and the options come in there.
+2. **Gather:** as they start, the light runs down from the horizon and settles under the field, and the options come in:
+   under the field on the Mac, inside it on the iPhone. A press outside the field plays it backwards.
 3. **The greeting follows the time of day.** On the iPhone it is the page's title, in place of "New thread", and there is no
    headline over the field.
 4. **On the Mac, a capsule for each project with work in it**, resting on the horizon, each opening on its own. No total. When
    they don't all fit: as many as fit, then a "+3" capsule for the rest. **None on the iPhone.**
 
 They turned down: weather, moon and stars, sparks, strands, a breathing or brightening light, a sun that shows progress, one
-line of changing text, a total, and capsules on the iPhone.
+line of changing text, a total, capsules on the iPhone, and the iPhone's options under the field (crowded by the glow), over it
+or in the title.
 
 "The Mac" here includes an iPad at full width; "the iPhone" is any compact width.
 
@@ -35,11 +37,18 @@ greeting alone does not name the page.
   the page opens, so opening it does not start this.
 - **The light:** in about 0.9 s the bright spot runs along the line as it folds down to the field's lower edge, and stays as a soft
   light there while the owner writes. Today it sinks away (D-412).
-- **The options:** the folder, model and permission slide in under the field, one just after another, as the light arrives. On
-  the Mac their room is kept, so the field does not move. On the iPhone the field rises by their height, in the same
-  movement.
+- **The options:** the folder, model and permission come in one just after another as the light arrives.
+  - *The Mac:* under the field. Their room is kept, so the field does not move.
+  - *The iPhone:* inside the field, on a second line under the text, beside Send. The field grows upward by that line in the
+    same movement, and nothing stands between it and the glow. A longer draft grows it further, as now, with the options
+    staying at its foot. Where they don't fit, the folder's and model's names are cut short, and then the permission becomes
+    its shield, unless it is one that never asks (the Mac thread's rule, `FieldFit`). At the accessibility text sizes they
+    stack.
 - **The capsules** fade as it starts.
-- **Back to rest:** with the field empty, by Esc, a press on the empty space, or putting the iPhone's keyboard away.
+- **Back to rest:** a press anywhere outside the field and its options plays it backwards: the options leave, the light runs
+  back out to the horizon, and the capsules return. On the iPhone the keyboard goes away with it. Esc does the same.
+  Words already typed stay in the field, and a press in it starts again.
+- Opening one of the options' menus, choosing in it or closing it is not a press outside.
 - A draft that already has text opens as started, without the motion.
 - The options are also there whenever they are needed to fix something: a start that failed, or a reason Send is off. With
   VoiceOver or Tab they can always be reached.
@@ -55,7 +64,9 @@ greeting alone does not name the page.
   or a question, red for a failure). "+3" takes the mark if a project behind it needs them.
 - **Open:** a click opens it and the others make way. It lists each agent with its ring or mark, its title, and what it is
   doing ("Running the tests") or wants ("Wants to run a command"). Never a command or a path. Pressing a row opens that
-  thread; the draft is kept. Nothing is approved here. A press elsewhere, or Esc, closes it. A long list scrolls.
+  thread; the draft is kept. Nothing is approved here. A long list scrolls.
+- **Closing:** a press anywhere outside it, or Esc, closes it and brings all the capsules back. A press in the field closes it and
+  starts writing.
 - **Finishing:** the capsule widens to say "Fix the login bug finished" for about 2.5 s, then shrinks back; two at once say
   "2 finished". With its last agent done, the capsule goes. With no work there are none.
 - **Order:** the projects that need the owner, then by name. Nothing changes place while one is open or under the pointer.
@@ -78,7 +89,7 @@ greeting alone does not name the page.
 ## My calls, to check
 
 - The light stays while writing.
-- The iPhone's field rises a little as the options arrive, rather than leaving a gap under it at rest.
+- A press outside rewinds even when something is typed, and keeps the words.
 - A failed thread counts as needing the owner. Rows open the thread; approving stays in the thread and the list.
 - The greetings and their hours.
 
@@ -87,7 +98,7 @@ greeting alone does not name the page.
 Two pull requests, once the combined horizon (#510) has merged, and for the second also list progress (#504):
 
 1. **The page:** the greeting, the iPhone's title, Gather and the options. Amends D-412 (the light no longer sinks away) and D-356
-   (the options are not always there).
+   (the options are not always there, and on the iPhone they are in the field).
 2. **The Mac's capsules.** Amends D-412 (something moves at rest). The light itself still says nothing (D-413).
 
 Each rule is pure and tested first: the greeting at each hour, when the page is started and when it rests, which capsules in what
