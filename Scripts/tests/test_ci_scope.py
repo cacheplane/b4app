@@ -26,7 +26,10 @@ class ScopeTests(unittest.TestCase):
             ("Sources/WorkspaceUI/A.swift", {"apple", "apps", "layout"}),
             ("Sources/WorkspaceProtocol/A.swift", {"apple", "apps", "layout"}),
             ("Apps/iOS/B4App/SyncBanner.swift", {"apple", "apps", "layout"}),
-            ("Tests/iOSLayout/Harness/A.swift", {"apple", "apps", "layout"}),
+            ("Tests/iOSLayout/Harness/A.swift", {"apple", "layout"}),
+            ("Tests/iOSLayout/UITests/Screen.swift", {"apple", "layout"}),
+            ("Tests/iOSLayout/project.yml", {"apple", "layout"}),
+            ("Tests/iOSLayoutOther/File.swift", {"apple", "apps", "layout"}),
             ("Tests/Fixtures/sync/relay.json", self.all_jobs),
             ("Package.swift", {"apple", "apps", "layout"}),
             ("Scripts/ci_scope.py", self.all_jobs), (".github/workflows/ci.yml", self.all_jobs),
@@ -44,6 +47,13 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(scope(records + ["Sources/WorkspaceUI/File.swift"]), {"apple", "apps", "layout"})
         for path in ["Scripts/check_docs.py.bak", "Scripts/tests/other.bats", "Scripts/build.sh"]:
             self.assertEqual(scope(records + [path]), self.all_jobs)
+
+    def test_layout_inputs_keep_format_lint_and_combine_with_app_inputs(self):
+        files = ["Tests/iOSLayout/UITests/Screen.swift", "docs/note.md"]
+        self.assertEqual(scope(files), {"apple", "layout"})
+        for path in ["Apps/macOS/View.swift", "Sources/WorkspaceUI/View.swift", "Tests/macOSSmoke/Test.swift"]:
+            self.assertEqual(scope(files + [path]), {"apple", "apps", "layout"})
+        self.assertEqual(scope(files + ["Hub/Cargo.lock"]), {"apple", "layout", "hub"})
 
     def test_a_rename_or_multiple_queued_changes_take_the_union(self):
         self.assertEqual(scope(["Hub/lib.rs", "Sources/WorkspaceUI/x.swift", "Tests/B4Runtime/x"]),
@@ -195,6 +205,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('python3 Scripts/ci_scope.py < /dev/null', scope)
         for name in ScopeTests.all_jobs:
             self.assertIn(name + ": ${{ steps.scope.outputs." + name + " }}", scope)
+
+    def test_layout_only_jobs_have_their_shared_xcode_setup(self):
+        for anchor in ("install-xcodegen", "xcode-deps"):
+            step = self.jobs["app-builds"].split("      - &" + anchor + "\n")[1].split("      - ", 1)[0]
+            self.assertIn("if: needs.scope.outputs.apps != 'false' || needs.scope.outputs.layout != 'false'", step)
+            for job in ("queue-mac", "ios-layout"):
+                self.assertIn("      - *" + anchor + "\n", self.jobs[job])
 
     def test_queue_skips_only_the_steps_outside_scope(self):
         for name, key, anchors in [
