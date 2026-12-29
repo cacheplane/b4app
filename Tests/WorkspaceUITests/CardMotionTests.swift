@@ -274,6 +274,17 @@
 
     /// Answered while it still opens, it turns round where it is.
     @Test func aChangeOnTheWayTurnsRoundWithoutAJump() async throws {
+      var missed: [[String]] = []
+      for _ in 0..<3 {
+        guard let late = try await reverseWhileOpening() else { return }
+        missed.append(late)
+      }
+      Issue.record("No opening sampled in time to answer: \(missed)")
+    }
+
+    /// A busy main actor can resume after the opening has finished. Start with a fresh fixture
+    /// only if the trigger was missed. An answer is sent once and its reversal is always judged.
+    private func reverseWhileOpening() async throws -> [String]? {
       let transport = ScriptedTransport()
       let model = try await model([F.turn()], Self.long + F.working, transport: transport)
       let screen = try await screen(model)
@@ -285,9 +296,15 @@
       let card = try #require(screen.element("turn-card"))
       let read = { ["card": position(card, in: screen)].compactMapValues { $0 } }
       let rest = try #require(read()["card"])
+      let start = ContinuousClock.now
       try ask(model, transport, Self.long + F.working)
       var seen = try await follow(
         screen, for: 0, stands: 0, until: { $0["card"].map { $0.minY < rest.minY - 5 } ?? false }, read)
+      try #require(seen.last?["card"].map { $0.minY < rest.minY - 5 } == true, "\(samples(seen))")
+      if ContinuousClock.now - start >= .seconds(CardMotion.move) || isUnseen("card", in: seen) {
+        await model.disconnect()
+        return samples(seen)
+      }
       var request = F.request(kind: .commandApproval, ["itemId": "n-c3", "command": "swift test"])
       request.state = .resolved
       try now(
@@ -310,6 +327,7 @@
         "\(tops)")
       #expect(passes("card", in: back), "\(samples(seen))")
       await model.disconnect()
+      return nil
     }
 
     /// A reader who has gone back keeps what they read where it is, and finds the line when they return: also one

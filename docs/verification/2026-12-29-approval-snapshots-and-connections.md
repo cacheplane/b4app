@@ -84,3 +84,11 @@ with just the card screen open and no sample gap over 80 ms before the
 event. They measure the first event, with the original assertions.
 The focused run passed 38 tests. The original ten-suite batch passed
 in 104.5 seconds. The reversal waited for the sidebar checks to finish.
+
+On 56f19671 the hosted runner did settle, then sampled the first change
+1,710 ms after the initial position. That is later than the entire
+350 ms opening. Before sending an answer the reversal test now requires
+a timely sample of the opening. It creates at most three fixtures to
+obtain that precondition and fails with the traces if none qualify.
+A missing opening fails and the first answer is always judged. All
+three focused tests passed and the ten-suite group passed in 115.2 s.
