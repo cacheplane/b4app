@@ -374,7 +374,10 @@ struct LayoutApp: App {
     }
     self.store = store
     FixtureTrace.watchMainThread()
-    if screen.hasPrefix("background") { NavigationLayouts.watch() }
+    if screen.hasPrefix("background") {
+      NavigationLayouts.watch()
+      DrawnScreens.watch()
+    }
     let connection = FakeHubLinkConnection()
     self.connection = connection
     let relay = MirrorRelay(
@@ -563,6 +566,9 @@ struct LayoutApp: App {
         .overlay(alignment: .topTrailing) {
           if screen.hasPrefix("background") { NavigationLayoutsMark().frame(width: 1, height: 1) }
         }
+        .overlay(alignment: .topTrailing) {
+          if screen.hasPrefix("background") { DrawnScreensMark().frame(width: 1, height: 1) }
+        }
         .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
         .environment(\._accessibilityReduceMotion, reduceMotion)
@@ -662,9 +668,37 @@ struct LayoutApp: App {
             sync.status = MirrorSyncStatus(lastError: "The Internet connection appears to be offline.")
           }
           listen("rename") { mac.rename("thread-1", to: "Fix the login bug that signs everybody out") }
+          for (name, id) in [
+            ("delete-first", Self.backgroundThread), ("delete-second", "thread-2"),
+            ("delete-third", "thread-3"),
+          ] {
+            listen(name) {
+              DrawnScreens.restart()
+              mac.delete(id)
+            }
+            listen("\(name)-mid-slide") {
+              DrawnScreens.restart()
+              DrawnScreens.midSlide = { mac.delete(id) }
+            }
+          }
           listen("delete-working") { mac.delete("thread-5") }
           listen("touch-finished") { mac.touch("thread-4") }
           listen("open-finished") { model.requestOpenThread("thread-4") }
+          listen("open-third") { model.requestOpenThread("thread-3") }
+          listen("delete-first-open-second-mid-slide") {
+            DrawnScreens.restart()
+            DrawnScreens.midSlide = {
+              let sliding = DrawnScreens.log.last
+              mac.delete(Self.backgroundThread)
+              Task {
+                // The update that empties the thread's column also asks the shell for the list.
+                while DrawnScreens.log.last == sliding { try? await Task.sleep(for: .milliseconds(5)) }
+                DrawnScreens.noteDone("chosen")
+                FieldActions.press(row: "Layout thread 02")
+              }
+            }
+          }
+          listen("new-thread") { Task { await model.openNewThread() } }
           listen("replace-ask") { mac.replaceAsk(with: nextAsk) }
           listen("ask-over-question") {
             LiftedTouch.shared.ask()
@@ -789,11 +823,21 @@ struct LayoutApp: App {
       listen("raise-approval") { raiseApproval(false) }
       listen("raise-long-approval") { raiseApproval(true) }
       listen("raise-drawn-late") {
-        buttons.drawsLate = "thread-5"
+        buttons.drawsLate = ("thread-5", 0.25)
         raiseApproval(true)
+      }
+      // The raised approval goes, and the main thread is stuck as the cards are laid out without it: the rows
+      // start to close up once the answers' second is over.
+      listen("lower-drawn-late") {
+        buttons.drawsLate = ("thread-1", 1.2)
+        mac.delete("thread-5")
       }
       listen("grow-then-raise") {
         motion.onceGrowing { raiseApproval(false) }
+        mac.ask(long: true)
+      }
+      listen("grow-then-scroll") {
+        motion.onceGrowing(motion.scrollPastTheFirstCard)
         mac.ask(long: true)
       }
       // The new card's growth, which waits for the rows, is given up while it is owed.

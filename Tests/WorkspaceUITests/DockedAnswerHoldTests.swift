@@ -443,6 +443,135 @@
       await model.disconnect()
     }
 
+    /// The heading fills the view alone, as at the largest text sizes, whatever the request asks by. That is not what
+    /// it asks: an error, here a short one, does not take the owner past it to its buttons. Once it has been in view,
+    /// it does, from the heading too.
+    @Test(arguments: ["command", "path", "reason", "toolName", "question", "prompt"], [false, true])
+    func aHeadingThatFillsTheViewIsNotWhatItAsks(_ asks: String, _ isRead: Bool) async throws {
+      let store = Store([Self.asking(by: asks)])
+      store.errorHeight = 10
+      let (model, screen) = try await Self.hostOneScroll(store, height: 40)
+      defer { screen.close() }
+      let words = Self.words
+      func ask() -> CGRect? { screen.elements.first { $0.label == words }?.frame }
+      try await screen.until("it is there") { ask() != nil && (screen.scrollView?.end ?? 0) > 60 }
+      let view = screen.window.host.bounds
+      #expect(try #require(ask()).maxY <= 0, "The heading alone, not \(ask() as Any)")
+      if isRead {
+        try screen.scroll(by: view.midY - (try #require(ask())).midY)
+        try await screen.until("what it asks") { ask().map { view.contains($0) } == true }
+        try await screen.until("a few frames", 0.2)
+        try screen.scroll(by: -(try #require(screen.scrollView)).offset)
+        try await screen.until("back at the heading") { screen.scrollView?.offset == 0 }
+        try await screen.until("a few frames", 0.2)
+      }
+      let end = try #require(screen.scrollView).end
+      store.error = "It failed."
+      try await screen.until("the error is there") { (screen.scrollView?.end ?? 0) > end }
+      try await screen.until("a few frames", 0.3)
+      let scroll = try #require(screen.scrollView)
+      #expect(scroll.offset == (isRead ? scroll.end : 0), "\(asks): at \(scroll)")
+      await model.disconnect()
+    }
+
+    /// The start of a long command is in view under its heading. That is enough at the standard text sizes, as it
+    /// was; at the largest, where it is a few words, the command has to fill the view.
+    @Test(
+      arguments: [(.large, 0, true), (.accessibility5, 0, false), (.accessibility5, 60, true)]
+        as [(DynamicTypeSize, CGFloat, Bool)])
+    func aLongCommandIsReadByTheViewful(
+      _ size: DynamicTypeSize, _ offset: CGFloat, _ isRead: Bool
+    )
+      async throws
+    {
+      let store = Store([Self.approval("a", Self.long)])
+      store.errorHeight = 10
+      let (model, screen) = try await Self.hostOneScroll(store, height: 100) {
+        AnyView(OneScroll(model: $0, store: $1).environment(\.dynamicTypeSize, size))
+      }
+      defer { screen.close() }
+      try await screen.until("it scrolls") { (screen.scrollView?.end ?? 0) > 300 }
+      try screen.scroll(by: offset)
+      try await screen.until("a few frames", 0.2)
+      let end = try #require(screen.scrollView).end
+      store.error = "It failed."
+      try await screen.until("the error is there") { (screen.scrollView?.end ?? 0) > end }
+      try await screen.until("a few frames", 0.3)
+      let scroll = try #require(screen.scrollView)
+      #expect(scroll.offset == (isRead ? scroll.end : 0), "At \(scroll)")
+      await model.disconnect()
+    }
+
+    /// The iPhone's own scrolls, at the largest text: the command is read in the approvals' own list. Then a short
+    /// error puts everything into the one scroll around it, which goes to the error. If the list never showed the
+    /// command, that scroll stops at the approval's top.
+    @Test(arguments: [true, false]) func whatItsOwnListShowedWasSeen(_ isRead: Bool) async throws {
+      let store = Store([Self.approval("a", Self.long)])
+      store.errorHeight = 80
+      let (model, screen) = try await Self.hostOneScroll(store, width: 375, height: 120) {
+        AnyView(Phone(model: $0, store: $1).environment(\.dynamicTypeSize, .accessibility5))
+      }
+      defer { screen.close() }
+      func scrolls() -> [NSScrollView] {
+        screen.scrollViews.filter { $0.contentView.bounds.height < ($0.documentView?.frame.height ?? 0) - 1 }
+      }
+      try await screen.until("the approval's own list scrolls") { scrolls().count == 1 }
+      let list = try #require(scrolls().first)
+      #expect(list !== screen.scrollViews.first, "Inside the one around it, which does not")
+      for offset in isRead ? [100, 0] : [] as [CGFloat] {
+        list.contentView.scroll(to: CGPoint(x: 0, y: offset))
+        list.reflectScrolledClipView(list.contentView)
+        try await screen.until("a few frames", 0.3)
+      }
+      store.error = "It failed."
+      try await screen.until("in one scroll") { (screen.scrollView?.end ?? 0) > 100 }
+      try await screen.until("a few frames", 0.3)
+      let scroll = try #require(screen.scrollView)
+      #expect(scroll.offset == (isRead ? scroll.end : LLA.Space.l), "At \(scroll)")
+      await model.disconnect()
+    }
+
+    /// The owner is a little way into a question at the largest text when the keyboard takes some of the room. The
+    /// list stays where it is, whether or not another question is under it.
+    @Test(arguments: [1, 2]) func theKeyboardLeavesTheListWhereItIs(_ count: Int) async throws {
+      let store = Store([Self.typed(count)])
+      store.room = 90
+      let (model, screen) = try await Self.hostOneScroll(store, height: 240) {
+        AnyView(OneScroll(model: $0, store: $1).environment(\.dynamicTypeSize, .accessibility5))
+      }
+      defer { screen.close() }
+      try await screen.until("it scrolls") { (screen.scrollView?.end ?? 0) > 40 }
+      try screen.scroll(by: 10)
+      try await screen.until("a few frames", 0.3)
+      let end = try #require(screen.scrollView).end
+      store.room = 70
+      try await screen.until("less room") { (screen.scrollView?.end ?? 0) > end }
+      try await screen.until("a few frames", 0.3)
+      #expect(screen.scrollView?.offset == 10)
+      await model.disconnect()
+    }
+
+    /// The question is in view and its field is not, whole: the question is what it asks, so it has been read.
+    @Test func aQuestionsFieldIsNotWhatItAsks() async throws {
+      let store = Store([Self.typed(1)])
+      store.errorHeight = 10
+      let (model, screen) = try await Self.hostOneScroll(store, height: 90) {
+        AnyView(OneScroll(model: $0, store: $1).environment(\.dynamicTypeSize, .accessibility5))
+      }
+      defer { screen.close() }
+      try await screen.until("it scrolls") { (screen.scrollView?.end ?? 0) > 40 }
+      let question = try #require(screen.elements.first { $0.label == "Which folder?" }?.frame)
+      #expect(screen.window.host.bounds.contains(question), "\(question)")
+      try await screen.until("a few frames", 0.2)
+      let end = try #require(screen.scrollView).end
+      store.error = "It failed."
+      try await screen.until("the error is there") { (screen.scrollView?.end ?? 0) > end }
+      try await screen.until("a few frames", 0.3)
+      let scroll = try #require(screen.scrollView)
+      #expect(scroll.offset == scroll.end, "At \(scroll)")
+      await model.disconnect()
+    }
+
     /// The view is made with the error there: what it asks was never on screen, so it is seen from its top.
     @Test func anErrorFromTheStartIsNoReasonToSkipAnApproval() async throws {
       let store = Store([Self.approval("a", Self.long)])
@@ -589,6 +718,46 @@
     private static let long = String(
       repeating: "git log --oneline --graph --decorate --all ", count: 60)
 
+    private static let words = "rm -rf ~/Documents"
+
+    /// A request of `count` questions, each answered in a field.
+    private static func typed(_ count: Int) -> RuntimeRequest {
+      RuntimeRequest(
+        id: "a", nativeRequestId: "a", threadId: "t1", adapterGeneration: 1, kind: .userQuestion,
+        payload: [
+          "answerable": true,
+          "request": [
+            "questions": .array(
+              ["Which folder?", "Which branch?"].prefix(count).map {
+                ["id": .string($0), "header": "A choice", "question": .string($0)]
+              })
+          ],
+        ])
+    }
+
+    /// A request whose card says what it asks in one place only.
+    private static func asking(by asks: String) -> RuntimeRequest {
+      switch asks {
+      case "question":
+        RuntimeRequest(
+          id: "a", nativeRequestId: "a", threadId: "t1", adapterGeneration: 1, kind: .userQuestion,
+          payload: [
+            "answerable": true,
+            "request": [
+              "questions": [["id": "q", "header": .string(words), "question": "Shall it?"]]
+            ],
+          ])
+      case "prompt":
+        RuntimeRequest(
+          id: "protocol.prompt.a", nativeRequestId: "a", threadId: "t1", adapterGeneration: 1,
+          kind: .toolPermission, payload: ["answerable": true, "detail": .string(words)])
+      default:
+        RuntimeRequest(
+          id: "a", nativeRequestId: "a", threadId: "t1", adapterGeneration: 1, kind: .toolPermission,
+          payload: ["answerable": true, "request": [asks: .string(words)]])
+      }
+    }
+
     private static func host(_ store: Store) async throws -> (WorkspaceModel, HostedScreen) {
       let model = try await PhoneFixture.model(
         PhoneFixture.transport(
@@ -667,7 +836,9 @@
             ForEach(store.questions) {
               AsyncQuestionForm(model: model, request: $0).dockedRequest($0.id)
             }
-            if let error = store.error {
+            if let error = store.error, let height = store.errorHeight {
+              Color.clear.frame(height: height).dockedError(isNew: error != seenError)
+            } else if let error = store.error {
               ThreadErrorNotice(error: error, failure: nil, remedy: nil, perform: { _ in }, dismiss: {})
                 .dockedError(isNew: error != seenError)
             }
@@ -689,6 +860,7 @@
     private struct Phone: View {
       let model: WorkspaceModel
       let store: Store
+      @State private var seenError: String?
       var body: some View {
         OverField {
           SharedRoom(most: LLA.Metrics.requestsMaxHeight) {
@@ -715,7 +887,11 @@
             }
             .padding(.bottom, -1)
           }
+          if let error = store.error, let height = store.errorHeight {
+            Color.clear.frame(height: height).dockedError(isNew: error != seenError)
+          }
         }
+        .task(id: store.error) { seenError = store.error }
       }
     }
 
@@ -813,6 +989,8 @@
       var banner = false
       var line = false
       var error: String?
+      /// Of an error drawn as an empty space, to be shorter than the view. Nil draws the notice.
+      var errorHeight: CGFloat?
       var room: CGFloat?
       init(_ requests: [RuntimeRequest], questions: [RuntimeRequest] = []) {
         self.requests = requests
