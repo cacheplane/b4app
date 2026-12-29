@@ -8,7 +8,9 @@ The iPhone takes a changed card’s full height while inactive. The Mac can
 remove an unused standalone connection from Settings or the CLI and keep
 its archived threads readable. See [D-401](decisions/D-401-standalone-connection-removal.md)
 and the [simulator and fixture checks](verification/2026-12-29-approval-snapshots-and-connections.md).
-Physical switcher and locked-phone withdrawal checks remain open.
+The owner confirmed locked-phone withdrawal after Stop. A physical switcher
+check and withdrawal after explicit denial remain open. See the
+[CLI decline record](verification/2026-12-29-cli-decline.md).
 
 ## Agent Protocol tool rows and thread creation (2026-12-28)
 

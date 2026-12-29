@@ -742,10 +742,11 @@ private let acme = AuthSession(
     #expect(try scope.database.displayItems(threadId: "tools").filter { $0.role == .tool } == rows)
   }
 
-  @Test func protocolCoordinatorCollectsTheWholePermissionBatch() async throws {
+  @Test(arguments: [false, true])
+  func protocolCoordinatorCollectsTheWholePermissionBatch(cliDecline: Bool) async throws {
     let rig = try await Self.protocolRig()
     defer { Task { await rig.close() } }
-    try await ProtocolPermissionTests.verifyCoordinator(in: rig.accounts.scope())
+    try await ProtocolPermissionTests.verifyCoordinator(in: rig.accounts.scope(), cliDecline: cliDecline)
   }
 
   @Test func stagedProtocolStartsRespectBusyThreadsAndPreserveRefusedDrafts() async throws {
