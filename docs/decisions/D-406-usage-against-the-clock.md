@@ -1,0 +1,8 @@
+## 2026-12-29 (usage against the clock)
+
+- **D-406 A usage meter marks how much of its window had gone, and says when the allowance would run out if that is well before the reset; the Mac's line by the owner's name says the soonest (extends D-082).** The owner picked it on 2026-12-28 from mockups. The design is `docs/superpowers/specs/2026-12-28-usage-pace-design.md`.
+  - **One rule, `UsagePace`,** from a window and the time of its reading: the average since the window opened, carried on. A history of readings would notice a burst sooner, but needs storage and sync and gives an estimate that jumps about.
+  - **The mark** is at the share of the window gone when the reading was taken, since the bar's fill is from that moment too. It goes when the window has reset, and where the reset, the length or the clocks make no sense (a reading more than 5 minutes ahead of this clock).
+  - **The words** ("Runs out in about 1h 40m", "Runs out about Wed") show only when a fifth of the window had gone, it would run out a tenth of the window or more before the reset, the reading is no older than a tenth of the window, and that moment is ahead. They are in ink: the danger colour still means 90% used.
+  - **The line by the name (Mac)** gives way to the link's own words whenever the coordinator is not answering, and speaks for no connection that is itself in trouble (`ConnectionSummary.reason`), so it hides neither. Where the full line does not fit it is "Codex: about 1h 40m left", and only then is the name cut.
+  - **Known limit:** Claude reports only during a turn, so its 5-hour warning goes 30 minutes after the last one.
