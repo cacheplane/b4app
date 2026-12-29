@@ -35,7 +35,7 @@ Each was tried after a tapped and after a swiped Back, on main's code and on thi
 
 ### A thread chosen in the list while it slides in
 
-The thread in front is deleted as Back slides to the list, and before that slide ends another is chosen in the list. The request for the list waited for the slide, and for the next one too, and then closed the thread just opened. Main does not wait, so it has no such request. A thread chosen in the list now drops it (`testAThreadOpenedAsTheListSlidesInStaysOpen`, with slides ten times as long; the harness presses the row, as VoiceOver does).
+The thread in front is deleted as Back slides to the list, and before that slide ends another is chosen in the list. The request for the list waited for the slide, and for the next one too, and then closed the thread just opened. Main does not wait, so it has no such request. A thread chosen in the list now drops it (`testAThreadOpenedAsTheListSlidesInStaysOpen`; the harness presses the row, as VoiceOver does).
 
 Whether a finger can do this is likely but not shown: during the slide UIKit's hit test at one point of the list found the list's own view, both times it was asked, so the list is not shut off there. No real touch was made in the slide: a UI test's touch came only after it had ended.
 
@@ -58,7 +58,8 @@ A notification's thread opened during a Back that completes, and Back from the p
 | `testAThreadOpenedAsTheListSlidesInStaysOpen` with the request not dropped | Failed: the list was in front, not the thread chosen |
 | `BackgroundPageTests`, `TabStripTests`, `TabSwipeTests`, `ThreadListLayoutTests`, all, on the final code | 60 of 60 passed |
 | The same four, twice before that | 58 of 60 and 59 of 60. Two failures were the tests' own: the new test's first form asked for the wrong screens, and a deletion meant for Back's slide was armed while the launch still slid the page in, which the test now waits out. The third, `testOpeningACardAndComingBack`, touched Back as the thread's slide ended and nothing happened; it has not come back in 10 runs here, 10 on main's sources and two whole suites, and its cause is not known |
-| `BannerLayoutTests` | Passed on the first version of the change, not run again |
+| `BannerLayoutTests` | Passed on the first version of the change, and in GitHub's run of the pull request |
+| `testAThreadOpenedAsTheListSlidesInStaysOpen` in GitHub's first run | Failed twice, by the test's own fault: the thread chosen stayed open, but the harness chose it 0.1 s after the deletion, before the busy Mac had drawn the column empty. A stalled main thread gives the same record here. Its slower slides were not slower either: a slide took 0.5 s with them. It now chooses once the empty column is drawn, and runs again if the slide was over by then |
 | `WorkspaceUITests`: the model, delete, open-request, tabs and background-task suites, with main merged in | 75 passed |
 | The same with `PhoneListViewsTests`, on the final code | 120 passed |
 | The other rows of the first table and every row of the second, walked once more, with main merged in | All as the "After" columns say |

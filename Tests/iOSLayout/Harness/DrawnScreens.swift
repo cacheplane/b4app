@@ -21,13 +21,6 @@ enum DrawnScreens {
     CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
   }
 
-  /// Slides take ten times as long, so that more can happen in one.
-  static func slowSlides() {
-    for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
-      scene.windows.forEach { $0.layer.speed = 0.1 }
-    }
-  }
-
   /// Notes something done, and over which screens.
   static func noteDone(_ what: String) { log.append("\(what) over \(log.last ?? "")") }
 

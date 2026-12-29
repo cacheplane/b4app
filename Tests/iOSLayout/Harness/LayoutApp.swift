@@ -679,13 +679,12 @@ struct LayoutApp: App {
           listen("open-third") { model.requestOpenThread("thread-3") }
           listen("delete-first-open-second-mid-slide") {
             DrawnScreens.restart()
-            DrawnScreens.slowSlides()
             DrawnScreens.midSlide = {
+              let sliding = DrawnScreens.log.last
               mac.delete(Self.backgroundThread)
               Task {
-                while model.selectedThreadId != nil { try? await Task.sleep(for: .milliseconds(10)) }
-                // Once the shell has been asked for the list.
-                try? await Task.sleep(for: .milliseconds(100))
+                // The update that empties the thread's column also asks the shell for the list.
+                while DrawnScreens.log.last == sliding { try? await Task.sleep(for: .milliseconds(5)) }
                 DrawnScreens.noteDone("chosen")
                 FieldActions.press(row: "Layout thread 02")
               }
