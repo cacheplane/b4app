@@ -142,6 +142,45 @@ sys.exit(99)
                 self.assertFalse(self.output.exists())
 
 
+class LayoutTraceTests(unittest.TestCase):
+    def setUp(self):
+        script = ROOT / 'Scripts/collect_layout_trace.py'
+        spec = importlib.util.spec_from_file_location('collect_layout_trace', script)
+        self.trace = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.trace)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.log = Path(directory.name) / 'layout-trace.log'
+
+    def test_both_routes_reserve_upload_time_without_changing_the_job_limit(self):
+        for minutes in (90, 120):
+            deadline = 1000 + minutes * 60
+            self.assertEqual(self.trace.trace_seconds(1000, minutes, deadline - 300), 60)
+            self.assertEqual(self.trace.trace_seconds(1000, minutes, deadline - 140), 20)
+            self.assertEqual(self.trace.trace_seconds(1000, minutes, deadline - 100), 0)
+        with mock.patch.object(self.trace.subprocess, 'run') as run, mock.patch('builtins.print') as warn:
+            self.trace.collect(FIRST, self.log, 0)
+            run.assert_not_called()
+            self.assertIn('::warning::Skipping', warn.call_args.args[0])
+
+    def test_trace_timeout_or_failure_preserves_partial_output_and_warns_without_retrying(self):
+        for error in (subprocess.TimeoutExpired('xcrun', 20), subprocess.CalledProcessError(1, 'xcrun')):
+            def stall(command, *, stdout, timeout, check):
+                self.assertEqual(command[:6], ['xcrun', 'simctl', 'spawn', FIRST, 'log', 'show'])
+                self.assertIn('process == "WorkspaceLayoutHarness" AND eventMessage CONTAINS "LAYOUT-TRACE"', command)
+                self.assertEqual(timeout, 20)
+                self.assertTrue(check)
+                stdout.write(b'partial log')
+                raise error
+
+            with self.subTest(error=error), mock.patch.object(self.trace.subprocess, 'run', side_effect=stall) as run, \
+                    mock.patch('builtins.print') as warn:
+                self.trace.collect(FIRST, self.log, 20)
+                run.assert_called_once()
+                self.assertEqual(self.log.read_bytes(), b'partial log')
+                self.assertIn('::warning::', warn.call_args.args[0])
+
+
 class SimulatorWorkflowTests(unittest.TestCase):
     def test_actual_ui_shell_body_stops_before_tests_when_readiness_fails(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
@@ -210,6 +249,8 @@ class SimulatorWorkflowTests(unittest.TestCase):
             (root / 'Scripts').mkdir()
             wrapper = root / 'Scripts/test-ios-layout.sh'
             wrapper.write_text((ROOT / 'Scripts/test-ios-layout.sh').read_text())
+            reporter = Path('Scripts/ios_layout_results.py')
+            (root / reporter).write_text((ROOT / reporter).read_text())
             wrapper.chmod(0o755)
             (root / 'Package.resolved').write_text('{"pins": [], "version": 3}\n')
             bin_dir = root / 'bin'
@@ -217,12 +258,23 @@ class SimulatorWorkflowTests(unittest.TestCase):
             for name, body in {
                 'xcodegen': 'exit 0',
                 'xcodebuild': 'printf "%s\\n" "$*" >> "$CALLS"; for a; do [ "$prev" = -resultBundlePath ] && mkdir -p "$a"; prev=$a; done',
-                'xcrun': 'case "$*" in simctl*) echo simctl >> "$CALLS"; exit 1;; esac; echo \'{"totalTestCount":3,"result":"Passed"}\'',
+                'xcrun': """case "$*" in
+                    simctl*) echo simctl >> "$CALLS"; exit 1;;
+                    *"test-results tests"*) echo "$TESTS";;
+                    *) echo "$SUMMARY";;
+                esac""",
             }.items():
                 (bin_dir / name).write_text('#!/bin/sh\n' + body + '\n')
                 (bin_dir / name).chmod(0o755)
             env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ['PATH'],
                        CALLS=str(root / 'calls'), B4APP_LAYOUT_DESTINATION=f'platform=iOS Simulator,id={FIRST}')
+            summary = dict(totalTestCount=1, passedTests=1, skippedTests=0, failedTests=0,
+                           expectedFailures=0, testFailures=[], result='Passed')
+            case = dict(nodeType='Test Case', result='Passed', name='testGesture()')
+            suite = dict(nodeType='Test Suite', result='Passed', name='Gestures', children=[case])
+            output = root / 'github-output'
+            env.update(GITHUB_OUTPUT=str(output), GITHUB_ACTIONS='true', SUMMARY=json.dumps(summary),
+                       TESTS=json.dumps(dict(testNodes=[suite])))
             for mode, action, verifies in [('--build-only', 'build-for-testing', False),
                                            ('--without-building', 'test-without-building', True)]:
                 with self.subTest(mode=mode):
@@ -243,6 +295,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
                     self.assertEqual(pins.read_text(), (root / 'Package.resolved').read_text())
                     self.assertEqual('-resultBundlePath' in calls[0], verifies)
                     self.assertEqual('totalTestCount' in result.stdout, verifies)
+                    self.assertEqual(output.exists(), verifies)
                     if verifies:
                         self.assertIn(f'-destination platform=iOS Simulator,id={FIRST}', calls[0])
                     else:
@@ -253,6 +306,37 @@ class SimulatorWorkflowTests(unittest.TestCase):
                         self.assertIn('ARCHS=arm64', calls[0])
                         self.assertNotIn('-quiet', calls[0])
                         self.assertNotIn('simctl', calls)
+
+            self.assertEqual(output.read_text(), 'clean=true\n')
+            for label, counts, cases in [
+                ('retry', summary, [dict(case, children=[dict(nodeType='Repetition', result='Failed'),
+                                                        dict(nodeType='Repetition', result='Passed')])]),
+                ('skip', dict(summary, passedTests=0, skippedTests=1), [dict(case, result='Skipped')]),
+                ('missing', summary, []),
+                ('inconsistent', dict(summary, totalTestCount=2, passedTests=2), [case]),
+            ]:
+                with self.subTest(label=label):
+                    output.unlink(missing_ok=True)
+                    env.update(SUMMARY=json.dumps(counts), TESTS=json.dumps(dict(testNodes=[dict(suite, children=cases)])))
+                    result = subprocess.run([str(wrapper), '--without-building'], cwd=root, env=env,
+                                            capture_output=True, text=True, timeout=20)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(output.exists())
+                    if label == 'skip':
+                        self.assertIn('::warning::Skipped, neither passed nor failed: Gestures/testGesture()', result.stdout)
+
+    def test_only_clean_layout_runs_skip_trace_and_all_runs_save_the_bundle(self):
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        trace = workflow.split('      - &layout-trace\n')[1].split('      - &upload-layout')[0]
+        self.assertIn("steps.layout-tests.outcome != 'success' || steps.layout-tests.outputs.clean != 'true'", trace)
+        self.assertIn("MAC_SETUP_STARTED: ${{ steps.select-xcode.outputs.started }}", trace)
+        self.assertIn("MAC_JOB_MINUTES: ${{ github.event_name == 'merge_group' && '120' || '90' }}", trace)
+        self.assertIn('python3 Scripts/collect_layout_trace.py "$B4APP_LAYOUT_SIMULATOR_UDID"', trace)
+        upload = workflow.split('      - &upload-layout\n')[1].split('      - name:')[0]
+        self.assertIn("if: always() && needs.scope.outputs.layout != 'false'\n", upload)
+        self.assertIn('compression-level: 0', upload)
+        self.assertIn('.build/iOSLayout/Results-*.xcresult', upload)
+        self.assertIn('.build/iOSLayout/layout-trace.log', upload)
 
     def test_one_layout_job_and_the_required_check_needs_it(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
