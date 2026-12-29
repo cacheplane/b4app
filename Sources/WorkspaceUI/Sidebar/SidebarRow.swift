@@ -3,7 +3,8 @@ import WorkspaceProtocol
 
 /// A thread as one line in the thread list, inside the rows' radius-8 fill, at the environment's
 /// `sidebarMetrics`: `title · task marker · mark` on the Mac, 30 pt tall, where a quiet thread has no mark,
-/// and `mark · title · task marker · time` on the phone, 44 (`markTrails`, `showsTime`). At
+/// and `mark · title · task marker · time` on the phone, 44 (`markTrails`, `showsTime`). A thread at work on
+/// a plan has its strip (`PlanStrip`) in the Mac's mark's place, and after the task marker on the phone. At
 /// accessibility text sizes the title wraps to three lines, with the rest on its first. The mark never
 /// pulses and the title neither shimmers nor fades, so the working mark's turn is the row's only motion.
 /// The title is medium, and the time in ink, while the thread needs the owner (`Attention.needsOwner`).
@@ -84,6 +85,14 @@ struct SidebarRow: View {
 
   static func timeIsInk(needsOwner: Bool) -> Bool { needsOwner }
 
+  /// What the row's strip shows: only a turn that runs has one, not one whose agents outlive it.
+  static func progress(of thread: ConversationThread) -> PlanProgress? {
+    guard Attention.state(of: thread) == .working, thread.activity?.latestTurnStatus != .terminal else {
+      return nil
+    }
+    return thread.activity?.planProgress
+  }
+
   var body: some View {
     let state = model.state(of: thread)
     let needsOwner = Attention.needsOwner(thread)
@@ -91,6 +100,8 @@ struct SidebarRow: View {
     let selected = !covered && model.selectedThreadId == thread.id
     let accessories = model.accessories(for: thread)
     let large = typeSize.isAccessibilitySize
+    // At the accessibility sizes the title keeps the phone's room.
+    let progress = large && !metrics.markTrails ? nil : Self.progress(of: thread)
     #if os(macOS)
       let content = covered ? nil : model.popoverContent(for: thread)
       let actions = content.map(popoverActions) ?? []
@@ -118,10 +129,11 @@ struct SidebarRow: View {
           if !accessories.isEmpty {
             ThreadAccessoryRun(items: accessories, scale: accessoryScale).onTitleLine()
           }
+          if let progress { PlanStrip(progress: progress, breathes: metrics.markTrails).onTitleLine() }
           if metrics.showsTime, let time = SidebarTime.text(for: thread, now: model.now()) {
             ListTime(text: time, ink: Self.timeIsInk(needsOwner: needsOwner)).onTitleLine()
           }
-          if metrics.markTrails, state != .quiet { TrailingMark(state: state).onTitleLine() }
+          if metrics.markTrails, state != .quiet, progress == nil { TrailingMark(state: state).onTitleLine() }
         }
       }
       // One line is centred in the row's height; wrapped, the title keeps the space that leaves around it.
@@ -194,6 +206,7 @@ struct SidebarRow: View {
     let reason = model.reasonLine(for: thread)
     if !reason.hasPrefix(spoken) { parts.append(spoken) }
     parts.append(reason)
+    if let progress = progress(of: thread) { parts.append("step \(progress.done + 1) of \(progress.total)") }
     let ordered = accessories.sorted {
       $0.priority != $1.priority ? $0.priority > $1.priority : $0.id < $1.id
     }

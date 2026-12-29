@@ -444,6 +444,26 @@
 
     // MARK: Heights
 
+    /// Its spinner stays first, and the strip ends where the row's content does. At the accessibility sizes
+    /// the title keeps the room.
+    @Test func aPhoneRowsPlanFollowsItsTitle() async throws {
+      let model = try await ListFixture.model()
+      var thread = try Self.thread("busy", in: model)
+      func alpha(_ from: CGFloat, _ to: CGFloat, _ size: DynamicTypeSize = .large) -> CGFloat {
+        let row = SidebarRow(model: model, thread: thread).environment(\.sidebarMetrics, .phone)
+          .environment(\.dynamicTypeSize, size).frame(width: 390)
+        return SidebarPixels.maxAlpha(of: row, in: CGRect(x: from, y: 20.5, width: to - from, height: 3))
+      }
+      #expect(alpha(322, 362) == 0)
+      thread.activity?.planProgress = .init(done: 3, total: 5)
+      #expect(alpha(28, 42) > 0.2, "the spinner")
+      #expect(alpha(322.5, 324) > 0.2 && alpha(360, 361.5) > 0.2)
+      #expect(alpha(314, 321.5) == 0 && alpha(362.5, 389) == 0)
+      #expect(alpha(322, 362, .accessibility2) == 0)
+      #expect(Self.height(SidebarRow(model: model, thread: thread)) == 44)
+      await model.disconnect()
+    }
+
     @Test func aPhoneRowIsFortyFourPointsTall() async throws {
       var tasked = ListFixture.thread(
         "tasked", "Run the suite", environment: ListFixture.b4app, turn: "t20", status: .terminal,
