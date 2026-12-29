@@ -11,20 +11,27 @@ import WorkspaceUI
 /// One model for the scene and the app delegate (Quit needs it to flush the draft and ask about work).
 /// The flavour's sign-in settings come from here, since `WorkspaceUI` does not link `WorkspacePlatform`;
 /// a log-out goes on a connection of its own, so it never waits behind a slow command.
-@MainActor let sharedModel: WorkspaceModel = {
+@MainActor let sharedModel = makeSharedModel()
+
+@MainActor private func makeSharedModel() -> WorkspaceModel {
   let model = WorkspaceModel(transportProvider: CoordinatorHost.transport, preferences: UserDefaults.standard)
   let flavor = Flavor.current
   model.allowsProtocolExecution = flavor.allowsMacProtocolExecution(accountHubURL:)
   model.signInConfiguration = SignInConfiguration(
     siteDomain: flavor.siteDomain, appleSignIn: flavor.appleSignIn, badge: flavor.badge,
-    enrollmentOnly: flavor == .hosted)
+    enrollmentOnly: flavor == .hosted, hostedOrigin: flavor == .hosted ? flavor.hubURL : nil)
+  if model.signInConfiguration.hostedOrigin != nil {
+    model.hostedPhoneCode = { projectID, accountID in
+      try await CoordinatorHost.shared.hostedPhoneCode(projectID: projectID, accountID: accountID)
+    }
+  }
   // Connect only: a log-out never starts a coordinator (or the agent). With none running, there is no
   // session here to end, and the log-out says the coordinator could not be reached.
   model.sideTransportProvider = {
     try await UnixSocketTransport.connect(path: PlatformPaths.resolve().socketPath, timeout: .seconds(2))
   }
   return model
-}()
+}
 
 @main
 struct B4AppMac: App {
@@ -280,6 +287,17 @@ actor CoordinatorHost {
   static let shared = CoordinatorHost()
   private var running: RunningCoordinator?
   private(set) var agentState: LaunchAgent.State = .notBundled
+
+  private func requireHostedCoordinator() throws -> RunningCoordinator {
+    guard Flavor.current == .hosted, let running else {
+      throw WorkspaceError(.endpointUnavailable, "Open the hosted app on this Mac.")
+    }
+    return running
+  }
+
+  func hostedPhoneCode(projectID: UUID, accountID: String) async throws -> HostedPhoneCode {
+    try await requireHostedCoordinator().accounts.hostedPhoneCode(projectID: projectID, accountID: accountID)
+  }
 
   /// True while this process hosts the coordinator (and so owns local runtime processes).
   var isHosting: Bool { running != nil }

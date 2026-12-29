@@ -27,35 +27,36 @@ export async function run(mode, argument, env = process.env, { send = fetch, cre
   const credential = await controlCredential(env)
   const stillApproved = async () =>
     sha(await readFile(path)) === sha(raw) && (await credential.current())
+  const services = workerServices(env, grant, approval, credential, stillApproved, {
+    send, credentials, creating,
+  })
+  return withLedger(env.B4_PREVIEW_DATABASE_URL, ids, (db) => tick(db, services, mode, argument))
+}
+
+// Both drivers use the same publisher, storage preflight and isolated builder.
+// A supervised pass returns pending observations to the scheduler between polls.
+export function workerServices(env, grant, approval, credential, stillApproved, {
+  send, credentials, creating, supervised = false, build = buildProject,
+}) {
   const config = {
     workspace: grant.workspace,
     send,
     apiKey: credential.apiKey(),
     seed: env.B4_PREVIEW_SEED,
+    poll: !supervised,
   }
   const provider = langsmith(config)
-  return withLedger(env.B4_PREVIEW_DATABASE_URL, ids, (db) =>
-    tick(
-      db,
-      {
-        grant,
-        provider,
-        // Replay, capacity checks and retirement need neither model nor storage access.
-        async prepare() {
-          check(creating)
-          const publisher = grant.modelTree
-            ? langsmith({ ...config, modelKey: required(env.OPENAI_API_KEY) })
-            : provider
-          return { publisher, store: await connectObjects(env, credentials) }
-        },
-        approval,
-        stillApproved,
-        build: buildProject,
-      },
-      mode,
-      argument,
-    ),
-  )
+  return {
+    grant, approval, provider, stillApproved, build, supervised,
+    // Replay, capacity checks and retirement need neither model nor storage access.
+    async prepare() {
+      check(creating)
+      const publisher = grant.modelTree
+        ? langsmith({ ...config, modelKey: required(env.OPENAI_API_KEY) })
+        : provider
+      return { publisher, store: await connectObjects(env, credentials) }
+    },
+  }
 }
 if (import.meta.main) {
   try {

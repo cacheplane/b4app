@@ -9,6 +9,7 @@ import { approve, restore, seal } from './seal.mjs'
 import { budget, due, price, reserve } from './spend.mjs'
 
 export function validateGrant(grant, report, image, { allowLegacy = false } = {}) {
+  check(grant.paused === undefined || typeof grant.paused === 'boolean')
   if (!allowLegacy || grant.spend !== undefined) price(grant.spend)
   const { org, owner, project, workspace, id, expiresAt, maxSubmissions } = grant
   check([org, owner, project, workspace, id].every((x) => typeof x === 'string' && uuid.test(x)))
@@ -47,6 +48,7 @@ const knownTarget = (r) => uuid.test(r.id) && (uuid.test(r.revision) || beforePu
 
 async function authorized(db, { grant, stillApproved }, job) {
   return (
+    !grant.paused &&
     (await db.active(job.generation)) &&
     (await stillApproved()) &&
     Date.now() < Date.parse(grant.expiresAt) &&
@@ -189,7 +191,7 @@ async function cleanup(db, services, job) {
 }
 
 export async function tick(db, services, mode = 'work', argument) {
-  check(['work', 'rollback', 'reconcile', 'status', 'budget', 'remove'].includes(mode))
+  check(['work', 'rollback', 'reconcile', 'status', 'budget', 'remove', 'drain'].includes(mode))
   const { grant } = services
   const jobs = attempts(await db.list())
   const scoped = jobs.filter(
@@ -218,11 +220,28 @@ export async function tick(db, services, mode = 'work', argument) {
       retireAt: r.reservation?.retireAt,
     }))
 
+  // Only the supervisor opts into immediate teardown. A missing or ambiguous
+  // create / publish receipt is still fenced, even with explicit consent.
+  if (mode === 'drain') {
+    let result = 'drained'
+    for (const target of scoped) {
+      if (target.state === 'removed') continue
+      if (knownTarget(target.receipt)) {
+        if ((await cleanup(db, services, target)) !== 'removed') result = 'unconfirmed'
+      } else if (target.receipt.name || target.receipt.id || target.receipt.reservation) {
+        result = 'unconfirmed'
+      }
+    }
+    return result
+  }
+  if (grant.paused && (mode === 'work' || mode === 'rollback')) return 'paused'
   const request = mode === 'rollback' ? rollback(jobs, scoped, grant, argument) : null
   if (request?.result) return request.result
   if (mode === 'work') {
     // A stuck deletion must not strand another expired server.
-    const expired = scoped.filter((j) => due(j) && knownTarget(j.receipt))
+    const expired = scoped.filter((j) => knownTarget(j.receipt) && (
+      due(j) || (services.supervised && ['failed', 'superseded'].includes(j.state))
+    ))
     if (expired.length) {
       let result = 'removed'
       for (const target of expired)
@@ -240,6 +259,7 @@ export async function tick(db, services, mode = 'work', argument) {
     jobs.unshift(request.job)
   }
   const job = pending ?? jobs.find((j) => j.state === 'queued' || j.state === 'building')
+  if (job?.state === 'building' && !scoped.includes(job)) return 'other-grant-pending'
   // Retain the latest queue entry when a failed deployment or an older grant
   // still holds capacity. Status, cleanup and reconciliation remain usable.
   if (job && !pending && limits.outstandingServers >= limits.maxActiveServers) {

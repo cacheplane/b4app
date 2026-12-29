@@ -1,0 +1,60 @@
+# Isolated read-only app. No entitlements, associated domains, widgets or background execution.
+name: B4Status
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "26.6"
+packages:
+  b4app:
+    path: ../../..
+targets:
+  B4Status:
+    type: application
+    platform: iOS
+    sources:
+      - path: B4Status.swift
+      - path: ../../../Apps/iOS/B4App/QRScannerView.swift
+      - path: ../../../Apps/Shared/Assets.xcassets
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: B4 Status
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
+        B4HostedOrigin: $(B4_HOSTED_ORIGIN)
+        NSCameraUsageDescription: Scan the temporary preview status code on your Mac.
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cacheplane.b4app.hosted.status
+        B4_HOSTED_ORIGIN: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_UPCOMING_FEATURE_NONISOLATED_NONSENDING_BY_DEFAULT: YES
+        SWIFT_UPCOMING_FEATURE_INFER_ISOLATED_CONFORMANCES: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+    dependencies:
+      - package: b4app
+        product: WorkspaceSync
+      - package: b4app
+        product: WorkspaceUI
+schemes:
+  B4Status:
+    build:
+      targets:
+        B4Status: all
+    run:
+      config: Debug

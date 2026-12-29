@@ -49,11 +49,17 @@ public struct SignInConfiguration: Sendable, Equatable {
   /// "Test hub" or "Local hub"; nil for prod.
   public var badge: String?
 
-  /// Private Mac builds enroll using the bundled CLI's hidden prompt.
+  /// Only a private Mac with a pinned HTTPS destination accepts an invite in-app.
+  /// The operator's SSH rehearsal retains its CLI-only enrollment.
   public var enrollmentOnly: Bool
+  public let hostedOrigin: URL?
 
-  public init(siteDomain: String, appleSignIn: Bool, badge: String?, enrollmentOnly: Bool = false) {
+  public init(
+    siteDomain: String, appleSignIn: Bool, badge: String?, enrollmentOnly: Bool = false,
+    hostedOrigin: URL? = nil
+  ) {
     self.enrollmentOnly = enrollmentOnly
+    self.hostedOrigin = enrollmentOnly ? hostedOrigin.flatMap { HubURL.hostedOrigin($0.absoluteString) } : nil
     self.siteDomain = siteDomain
     self.appleSignIn = appleSignIn
     self.badge = badge
@@ -71,7 +77,7 @@ public struct SignInConfiguration: Sendable, Equatable {
 }
 
 public enum SignInMethod: Sendable, Equatable {
-  case apple, passkey
+  case apple, passkey, invite
 }
 
 /// Where a sign-in stands on the screen: which button is busy, the one failure line, and the
@@ -389,6 +395,52 @@ extension WorkspaceModel {
     guard let client else { throw WorkspaceError(.endpointUnavailable, "Coordinator is not connected.") }
     return client
   }
+
+  #if os(macOS)
+    /// Only the confirmation button sends an invite. The account.changed event usually arrives
+    /// before the join reply. Read account.status if the event didn't arrive on this connection.
+    func enrollHostedMac(invite: String) async {
+      guard let origin = signInConfiguration.hostedOrigin, signInConfiguration.enrollmentOnly,
+        case .signedOut = accountState, link == .ready, let client, accountSource == .coordinator,
+        !relaysThroughHub, signInProgress.inFlight == nil, !Task.isCancelled
+      else { return }
+      guard let code = HubURL.hostedInvite(invite) else {
+        signInProgress = SignInProgress(failure: "Check the eight characters in your invite.")
+        return
+      }
+      let revision = accountStatusRevision
+      signInProgress = SignInProgress(inFlight: .invite)
+      defer {
+        if signInProgress.inFlight == .invite { signInProgress.inFlight = nil }
+      }
+      do {
+        let joined = try await client.request(
+          HubJoin.self,
+          .init(url: origin.absoluteString, code: code, deviceName: HubURL.hostedMacLabel()),
+          options: Self.mutation(timeout: .seconds(300)))
+        guard self.client === client, revision == accountStatusRevision else { return }
+        guard joined.joined, joined.url == origin.absoluteString else {
+          throw WorkspaceError(.protocolInvalid, "Could not confirm enrollment.")
+        }
+        let status = try await client.request(AccountStatus.self, EmptyParams())
+        guard self.client === client, revision == accountStatusRevision else { return }
+        guard status.state != .signedOut, status.account?.hubURL == origin.absoluteString else {
+          throw WorkspaceError(.protocolInvalid, "Could not confirm the signed-in account.")
+        }
+        applyAccountStatus(status)
+      } catch {
+        guard self.client === client, revision == accountStatusRevision else { return }
+        switch WorkspaceError.from(error).code {
+        case .authRequired, .credentialRejected:
+          signInProgress.failure = "This invite is invalid, expired or already used. Request a new one."
+        case .rateLimited:
+          signInProgress.failure = "Too many tries. Wait a minute before trying again."
+        default:
+          signInProgress.failure = "Couldn't confirm enrollment. Check your connection and reopen the app."
+        }
+      }
+    }
+  #endif
 
   /// Where this model's account calls go: the host that owns the account, or the coordinator.
   func accountCalls() throws -> AccountCalls {

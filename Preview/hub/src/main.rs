@@ -32,7 +32,12 @@ async fn main() -> Result<(), &'static str> {
         );
     }
     let restore_token = std::env::var("B4HUB_PROJECT_RESTORE_TOKEN").ok();
-    let app = b4_project_hub::router(db, &url, token, restore_token)?;
+    let router = if std::env::var("B4HUB_PHONE_STATUS").as_deref() == Ok("1") {
+        b4_project_hub::router_with_phone_status
+    } else {
+        b4_project_hub::router
+    };
+    let app = router(db, &url, token, restore_token)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|_| "cannot bind project listener")?;

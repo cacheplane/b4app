@@ -554,6 +554,26 @@ public actor AccountManager {
     return status()
   }
 
+  /// A credential for viewing one project's status. Keep this off the shared command socket.
+  public func hostedPhoneCode(projectID: UUID, accountID: String) async throws -> HostedPhoneCode {
+    let scope = try scope()
+    let account = scope.account
+    guard flavor == .hosted, account.id == accountID, !needsOnboarding,
+      HubURL.hostedOrigin(account.hubURL) == flavor.hubURL
+    else { throw WorkspaceError(.authRequired, "Sign in to the private beta on this Mac.") }
+    try scope.enter()
+    defer { scope.leave() }
+    let client = try await scope.hub.projectClient(
+      accountID: account.id, userID: account.hubUserId, deviceID: account.deviceId, hubURL: account.hubURL)
+    guard let http = client as? HTTPHubAPI, current === scope else {
+      throw WorkspaceError(.unsupportedCapability, "Project status is unavailable.")
+    }
+    let code = try await http.hostedPhoneCode(projectID)
+    try Task.checkCancellation()
+    guard current === scope else { throw WorkspaceError(.signedOut, Self.signedOutMessage) }
+    return code
+  }
+
   /// `hub join` with an enrollment code, the operator path for a hub with sign-up closed: it enrolls
   /// and signs in as that account, exactly as a sign-in would, asking `/v1/me` for the user's id (a
   /// `/v1/me` that fails leaves the placeholder, which the next one replaces). Like a sign-in it offers

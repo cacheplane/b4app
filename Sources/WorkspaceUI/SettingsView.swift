@@ -54,7 +54,10 @@ extension SettingsPage {
         if model.signInConfiguration.enrollmentOnly {
           LLAEmptyState(
             "Private hosted beta",
-            text: "Keep the private tunnel open while syncing. Phone pairing is unavailable in this build.")
+            text: model.signInConfiguration.hostedOrigin == nil
+              ? "Keep the private tunnel open while syncing. Phone pairing is unavailable in this build."
+              : "For read-only status on your iPhone, choose B4 projects → Project sync… → Show phone code… on a saved project."
+          )
         } else {
           RemoteAccessView(model: model)
         }

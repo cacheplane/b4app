@@ -1,0 +1,156 @@
+import Foundation
+import Observation
+import WorkspaceProtocol
+
+/// One short-lived, read-only grant for one project. Independent of device enrollment,
+/// the account mirror and the Mac relay. No persistence or refresh in the background.
+@MainActor
+@Observable
+public final class PhonePreviewStatus {
+  public struct Summary: Decodable, Sendable, Equatable {
+    public enum State: String, Decodable, Sendable {
+      case disabled, queued, building, submitting, unconfirmed, failed, ready, superseded, removing, removed
+    }
+
+    public let projectId: UUID
+    public let generation: Int
+    public let previewState: State
+    public let observedAt: Date
+    public let expiresAt: Date
+  }
+
+  /// Server bodies, credentials and transport errors must never be shown or logged.
+  public enum Issue: Error, Sendable {
+    case invalidCode, expired, unavailable, invalidResponse
+  }
+
+  public private(set) var summary: Summary?
+  public private(set) var issue: Issue?
+  public private(set) var checking = false
+
+  private let endpoint: URL
+  private let configuration: URLSessionConfiguration
+  @ObservationIgnored private var code: String?
+  @ObservationIgnored private var sequence = 0
+  @ObservationIgnored private var request: Task<Result<Summary, Issue>, Never>?
+
+  public convenience init?(origin: String) {
+    self.init(origin: origin, configuration: .ephemeral)
+  }
+
+  init?(origin: String, configuration: URLSessionConfiguration) {
+    guard let url = HubURL.hostedOrigin(origin) else { return nil }
+    endpoint = url.appendingPathComponent("v1/phone/status")
+    configuration.httpCookieStorage = nil
+    configuration.urlCredentialStorage = nil
+    configuration.urlCache = nil
+    configuration.timeoutIntervalForResource = 15
+    self.configuration = configuration
+  }
+
+  public func forget() {
+    sequence += 1
+    request?.cancel()
+    request = nil
+    code = nil
+    checking = false
+    summary = nil
+    issue = nil
+  }
+
+  public func expire(at now: Date = .now) {
+    guard let summary, summary.expiresAt <= now else { return }
+    forget()
+    issue = .expired
+  }
+
+  public func open(_ value: String) async {
+    forget()
+    guard HostedPhoneCode.accepts(value) else {
+      issue = .invalidCode
+      return
+    }
+    code = value
+    await refresh()
+  }
+
+  public func refresh() async {
+    expire()
+    guard let code, !checking else { return }
+    checking = true
+    let current = sequence
+    let task = Task { [endpoint, configuration] in
+      await Self.fetch(endpoint, configuration: configuration, code: code)
+    }
+    request = task
+    let result = await task.value
+    expire()
+    // A cancelled request must never repopulate a forgotten or replaced grant.
+    guard current == sequence else { return }
+    request = nil
+    checking = false
+    switch result {
+    case .failure(let failure):
+      if failure != .unavailable || summary == nil { forget() }
+      issue = failure
+    case .success(let next):
+      let now = Date.now
+      guard next.expiresAt > now else {
+        forget()
+        issue = .expired
+        return
+      }
+      guard next.generation > 0, abs(next.observedAt.timeIntervalSince(now)) <= 60,
+        next.expiresAt > next.observedAt, next.expiresAt.timeIntervalSince(next.observedAt) <= 900,
+        summary.map({
+          $0.projectId == next.projectId && $0.expiresAt == next.expiresAt
+            && $0.observedAt <= next.observedAt && $0.generation <= next.generation
+        }) ?? true
+      else {
+        forget()
+        issue = .invalidResponse
+        return
+      }
+      summary = next
+      issue = nil
+    }
+  }
+
+  private static func fetch(
+    _ url: URL, configuration: URLSessionConfiguration, code: String
+  ) async -> Result<Summary, Issue> {
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+    request.httpShouldHandleCookies = false
+    request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+    request.setValue("application/json", forHTTPHeaderField: "Accept")
+    request.setValue("Bearer \(code)", forHTTPHeaderField: "Authorization")
+    let session = URLSession(configuration: configuration)
+    defer { session.invalidateAndCancel() }
+    do {
+      let (bytes, response) = try await session.bytes(
+        for: request, delegate: HubIdentityRedirectRefusal.shared)
+      guard let http = response as? HTTPURLResponse, http.url == url else {
+        return .failure(.invalidResponse)
+      }
+      switch http.statusCode {
+      case 401, 403, 404, 410: return .failure(.expired)
+      case 429, 500...599: return .failure(.unavailable)
+      case 200: break
+      default: return .failure(.invalidResponse)
+      }
+      var data = Data()
+      for try await byte in bytes {
+        guard data.count < 1024 else { return .failure(.invalidResponse) }
+        data.append(byte)
+      }
+      let decoder = JSONDecoder()
+      decoder.dateDecodingStrategy = .secondsSince1970
+      guard let value = try? decoder.decode(Summary.self, from: data) else {
+        return .failure(.invalidResponse)
+      }
+      return .success(value)
+    } catch {
+      return .failure(.unavailable)
+    }
+  }
+}

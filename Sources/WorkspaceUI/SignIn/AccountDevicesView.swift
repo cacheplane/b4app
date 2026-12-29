@@ -32,7 +32,8 @@ extension WorkspaceModel {
   }
 
   func showsDeviceRemoval(_ device: AccountDevice) -> Bool {
-    guard device.isCurrent == false, device.revision?.isEmpty == false,
+    guard signInConfiguration.hostedOrigin == nil, device.isCurrent == false,
+      device.revision?.isEmpty == false,
       let rows = accountDevices, rows.contains(device)
     else { return false }
     return rows.filter { $0.isCurrent == true }.count == 1

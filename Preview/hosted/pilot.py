@@ -57,14 +57,14 @@ def private(path):
     return path
 
 
-def prepare(svc, folder):
+def prepare(svc, folder, *, render=template, mode=None):
     require(not any(folder.iterdir()), "Use an empty, private run directory")
     name = "b4-preview-" + secrets.token_hex(6)
     subprocess.run(
         ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", folder / "id"],
         check=True,
     )
-    body = json.dumps(template(name, (folder / "id.pub").read_text().strip()))
+    body = json.dumps(render(name, (folder / "id.pub").read_text().strip()))
     cf = svc("cloudformation")
     cf.validate_template(TemplateBody=body)
     state = {"name": name, "project": str(uuid.uuid4()), "started": int(time.time())}
@@ -75,14 +75,16 @@ def prepare(svc, folder):
         StackName=name,
         TemplateBody=body,
         Capabilities=["CAPABILITY_NAMED_IAM"],
-        TimeoutInMinutes=15,
+        TimeoutInMinutes=30 if mode else 15,
         OnFailure="DELETE",
-        Tags=[{"Key": "Purpose", "Value": PURPOSE}, {"Key": "Name", "Value": name}],
+        Tags=[{"Key": "Purpose", "Value": PURPOSE}, {"Key": "Name", "Value": name}]
+        + ([{"Key": "Mode", "Value": mode}] if mode else []),
     )["StackId"]
     (folder / "state").write_text(json.dumps(state))
     identity(state)
     cf.get_waiter("stack_create_complete").wait(
-        StackName=state["stack"], WaiterConfig={"Delay": 8, "MaxAttempts": 120}
+        StackName=state["stack"],
+        WaiterConfig={"Delay": 8, "MaxAttempts": 235 if mode else 120},
     )
     print("Stack ready. Run connect next.")
 
@@ -225,7 +227,7 @@ def finish(svc, state, folder):
     stack = state["stack"]
     cf = svc("cloudformation")
     cf.get_waiter("stack_delete_complete").wait(
-        StackName=stack, WaiterConfig={"Delay": 8, "MaxAttempts": 90}
+        StackName=stack, WaiterConfig={"Delay": 8, "MaxAttempts": 225}
     )
     require(inspect_stack(svc, state)["StackStatus"] == "DELETE_COMPLETE")
     for path in ("id", "id.pub", "hosts", "fixture.json"):
@@ -272,6 +274,10 @@ def run(args):
         "DELETE_COMPLETE",
     ):
         return finish(svc, state, folder)
+    require(
+        not any(t["Key"] == "Mode" for t in desc["Tags"]),
+        "Use the matching operator CLI",
+    )
     require(desc["StackStatus"] == "CREATE_COMPLETE")
     if args.action == "destroy":
         return stop(svc, state, folder)

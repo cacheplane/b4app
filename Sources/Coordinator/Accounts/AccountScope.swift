@@ -121,7 +121,8 @@ public final class AccountScope: Sendable {
 
     /// The hub client for `url`, as `HubSync` builds it.
     func makeAPI(_ url: URL, _ token: @escaping @Sendable () async throws -> String?) -> any HubAPI {
-      hubAPIFactory?(url, token) ?? HTTPHubAPI(baseURL: url, token: token)
+      hubAPIFactory?(url, token)
+        ?? HTTPHubAPI(baseURL: url, token: token, hostedOrigin: flavor == .hosted ? flavor.hubURL : nil)
     }
   }
 

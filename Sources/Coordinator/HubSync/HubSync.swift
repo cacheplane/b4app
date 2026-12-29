@@ -59,7 +59,7 @@ public actor HubSync {
 
     fileprivate init(
       hub: HubSync, database: WorkspaceDatabase, baseURL: URL, reference: SecretRef,
-      store: any SecretStore, makeAPI: APIFactory?
+      store: any SecretStore, makeAPI: APIFactory?, hostedOrigin: URL?
     ) {
       hubIdentity = ObjectIdentifier(hub)
       self.database = database
@@ -74,7 +74,7 @@ public actor HubSync {
           makeAPI(baseURL, { try await credentials.value() }), baseURL: baseURL, credentials: credentials)
         isFixture = true
       } else {
-        configured = .liveHTTP(baseURL: baseURL, credentials: credentials)
+        configured = .liveHTTP(baseURL: baseURL, credentials: credentials, hostedOrigin: hostedOrigin)
         isFixture = false
       }
       api = configured.api
@@ -186,7 +186,7 @@ public actor HubSync {
   private func makeConfiguredClient(baseURL: URL, reference: SecretRef) -> ConfiguredClientOrigin {
     ConfiguredClientOrigin(
       hub: self, database: database, baseURL: baseURL, reference: reference,
-      store: secretStore, makeAPI: makeAPI)
+      store: secretStore, makeAPI: makeAPI, hostedOrigin: flavor == .hosted ? flavor.hubURL : nil)
   }
 
   private func installConfiguredClient(_ origin: ConfiguredClientOrigin) throws {
