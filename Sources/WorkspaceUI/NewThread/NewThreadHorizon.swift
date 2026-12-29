@@ -5,14 +5,21 @@ enum HorizonPlace {
   /// The least it is drawn in.
   private static let least: CGFloat = 40
 
+  /// Less than any keyboard takes under the screen, and more than the home indicator or the thin bar the system
+  /// keeps there while the field is focused and no keyboard shows.
+  private static let keyboard: CGFloat = 120
+
   /// The top of its curve, from the screen's; nil where it is not drawn. Three quarters of the way down, and
-  /// clear of the words, which end at `contentBottom` (nil until they have been laid out). The light
+  /// clear of the words, which end at `contentBottom` (nil until they have been laid out). A keyboard,
+  /// which adds to the safe area `under` the screen, sends it away. The light
   /// appearance has none: on white there is no light to add, and the curve reads as a hill.
   static func top(
-    height: CGFloat, contentBottom: CGFloat?, light: Bool, compact: Bool, contrast: Bool,
+    height: CGFloat, contentBottom: CGFloat?, under: CGFloat, light: Bool, compact: Bool, contrast: Bool,
     reduceTransparency: Bool
   ) -> CGFloat? {
-    guard let contentBottom, !light, !compact, !contrast, !reduceTransparency else { return nil }
+    guard let contentBottom, under < keyboard, !light, !compact, !contrast, !reduceTransparency else {
+      return nil
+    }
     let top = max(height * 0.75, contentBottom + LLA.Space.xl)
     return height - top >= least ? top : nil
   }

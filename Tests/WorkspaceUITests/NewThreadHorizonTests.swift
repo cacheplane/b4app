@@ -10,12 +10,14 @@
   /// The light under an empty new thread's field: where it goes, and that it is in nothing's way.
   @Suite(.serialized) @MainActor struct NewThreadHorizonTests {
     private static func top(
-      height: CGFloat, contentBottom: CGFloat?, light: Bool = false, compact: Bool = false,
+      height: CGFloat, contentBottom: CGFloat?, under: CGFloat = 0, light: Bool = false,
+      compact: Bool = false,
       contrast: Bool = false,
       reduceTransparency: Bool = false
     ) -> CGFloat? {
       HorizonPlace.top(
-        height: height, contentBottom: contentBottom, light: light, compact: compact, contrast: contrast,
+        height: height, contentBottom: contentBottom, under: under, light: light, compact: compact,
+        contrast: contrast,
         reduceTransparency: reduceTransparency)
     }
 
@@ -30,6 +32,15 @@
       #expect(Self.top(height: 900, contentBottom: nil) == nil)
     }
 
+    /// An iPad's keyboard is under the screen's safe area: with it up there is none, however much
+    /// room is left over it. The home indicator sends nothing away, nor does the thin bar the system keeps while
+    /// the field is focused and no keyboard shows, which is how this screen opens beside a hardware keyboard.
+    @Test func aKeyboardSendsItAway() {
+      #expect(Self.top(height: 780, contentBottom: 465, under: 34) == 585)
+      #expect(Self.top(height: 780, contentBottom: 465, under: 70) == 585)
+      #expect(Self.top(height: 780, contentBottom: 465, under: 340) == nil)
+    }
+
     @Test func itIsNotDrawnWhereItWouldBeInTheWay() {
       #expect(Self.top(height: 900, contentBottom: 520, light: true) == nil)
       #expect(Self.top(height: 900, contentBottom: 520, compact: true) == nil)
@@ -42,8 +53,8 @@
     /// How far the colour at the curve's middle is from the page's.
     private static func light(_ screen: HostedScreen, scheme: ColorScheme) -> Int {
       let page = SidebarPixels.RGB(LLA.Palette.bg, scheme)
-      // The line's own height, and a little either side for where the pixels fall.
-      let points = stride(from: 598, through: 604, by: 0.5).map { CGPoint(x: 450, y: $0) }
+      // The line's own height, and down to where it has sunk.
+      let points = stride(from: 598, through: 636, by: 0.5).map { CGPoint(x: 450, y: $0) }
       return SidebarPixels.rgb(of: screen.window.host, at: points).compactMap { $0?.distance(to: page) }.max()
         ?? 0
     }
@@ -127,7 +138,7 @@
         let bottom = try #require(screen.frame("picker-model")).maxY
         try await screen.capture(to: "\(name)-words")
         let top = HorizonPlace.top(
-          height: size.height, contentBottom: bottom, light: false, compact: false, contrast: false,
+          height: size.height, contentBottom: bottom, under: 0, light: false, compact: false, contrast: false,
           reduceTransparency: false)
         try SidebarPixels.write(
           NewThreadHorizon(top: top, isShown: true).frame(width: size.width, height: size.height)
