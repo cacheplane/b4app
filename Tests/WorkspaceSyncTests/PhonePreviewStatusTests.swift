@@ -44,11 +44,11 @@ struct PhonePreviewStatusTests {
     }
     let status = try f.client()
     for code in ["", "b4s_", "https://example.org/#\(f.code)", "\(f.code)\n", "BCDFGHJK"] {
-      await status.open(code)
+      await status.open { code }
       #expect(status.issue == .invalidCode)
     }
     #expect(recorder.all.isEmpty)
-    await status.open(f.code)
+    await status.open { f.code }
     let summary = try #require(status.summary)
     #expect(summary.projectId == f.id)
     #expect(summary.previewState == .queued)
@@ -68,7 +68,7 @@ struct PhonePreviewStatusTests {
     defer { StubProtocol.unregister(host: f.host) }
     let status = try f.client()
     StubProtocol.register(host: f.host) { _ in f.reply(observed: -30) }
-    await status.open(f.code)
+    await status.open { f.code }
     let first = try #require(status.summary)
     StubProtocol.register(host: f.host) { _ in
       .init(status: 0, body: Data(), error: URLError(.notConnectedToInternet))
@@ -96,7 +96,7 @@ struct PhonePreviewStatusTests {
     defer { StubProtocol.unregister(host: f.host) }
     let status = try f.client()
     StubProtocol.register(host: f.host) { _ in f.reply() }
-    await status.open(f.code)
+    await status.open { f.code }
     try #require(status.summary != nil)
     let count = Counter()
     StubProtocol.register(host: f.host) { _ in
@@ -122,7 +122,7 @@ struct PhonePreviewStatusTests {
       wrongURL, .json(302, ""), .json(200, "{}"), .json(200, String(repeating: "x", count: 1025)),
     ] {
       StubProtocol.register(host: f.host) { _ in f.reply() }
-      await status.open(f.code)
+      await status.open { f.code }
       try #require(status.summary != nil)
       StubProtocol.register(host: f.host) { _ in reply }
       await status.refresh()
@@ -131,20 +131,46 @@ struct PhonePreviewStatusTests {
     }
   }
 
+  @Test func cancellationAndInvalidRepliesDiscardTheGrant() async throws {
+    let f = StatusFixture()
+    defer { StubProtocol.unregister(host: f.host) }
+    let status = try f.client()
+    let count = Counter()
+    StubProtocol.register(host: f.host) { _ in
+      count.increment()
+      return f.reply()
+    }
+    await status.open { f.code }
+    let cancelled = Task { await status.refresh() }
+    cancelled.cancel()
+    await cancelled.value
+    #expect(status.summary == nil)
+    await status.refresh()
+    #expect(count.value == 1)
+    StubProtocol.register(host: f.host) { _ in
+      count.increment()
+      return .json(200, "{}")
+    }
+    await status.open { f.code }
+    #expect(status.issue == .invalidResponse)
+    await status.refresh()
+    #expect(count.value == 2)
+  }
+
   @Test func forgetAndSwitchNeverReuseLastProjectOffline() async throws {
     let f = StatusFixture()
     defer { StubProtocol.unregister(host: f.host) }
     let status = try f.client()
     StubProtocol.register(host: f.host) { _ in f.reply(state: "disabled") }
-    await status.open(f.code)
+    await status.open { f.code }
     #expect(status.summary?.previewState == .disabled)
     status.forget()
     await status.refresh()
     #expect(status.summary == nil)
     #expect(status.issue == nil)
-    await status.open(f.code)
+    await status.open { f.code }
     StubProtocol.register(host: f.host) { _ in .json(503, "") }
-    await status.open("b4s_" + String(repeating: "b", count: 43))
+    await status.open { "b4s_" + String(repeating: "b", count: 43) }
     #expect(status.summary == nil)
     #expect(status.issue == .unavailable)
   }

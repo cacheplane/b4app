@@ -295,7 +295,7 @@ struct HostedBetaAcceptanceTests {
     let code = try await writer.hostedPhoneCode(project)
     guard let phone = PhonePreviewStatus(origin: origin.absoluteString) else { throw Failure.phone }
     defer { phone.forget() }
-    await phone.open(code.code)
+    await phone.open { code.code }
     guard let summary = phone.summary, summary.projectId == project, summary.generation == generation,
       summary.previewState == state
     else { throw Failure.phone }

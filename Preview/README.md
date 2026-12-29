@@ -6,7 +6,10 @@ generation for a server build only when previews are enabled. A separately
 authorized worker can publish a billable, private US LangSmith server. Live
 publishing stays manual. No hosted Hub or AWS rollout is part of this setup.
 
-For the separate AWS test account, see the [isolated hosted drill](hosted/README.md).
+For the invitation-only Mac build, read-only iPhone app and supervised
+deployments, see the [self-service beta runbook](hosted/BETA.md).
+
+For the earlier single-host test in the separate AWS account, see the [isolated hosted drill](hosted/README.md).
 It requires an operator, a cost estimate and a dedicated disposable stack.
 
 ## Rehearse without a provider

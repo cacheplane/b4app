@@ -41,6 +41,12 @@
   worker reserved 15 cents against one submission with a 30-minute lease.
   CloudFormation reported deletion 18 minutes after creation began.
   Neither the estimate nor admission ledger is a provider invoice.
+- **Independent teardown check.** The first read-only audit still found one
+  automated RDS snapshot. We repeated the audit until it confirmed removal
+  of the snapshot, automated backups, database, both hosts, volumes, roles,
+  alarms, API, load balancer and all three buckets. The original disk IDs
+  and RDS-managed secret also returned explicit absence. No production
+  resources, shared demos or public DNS entries were changed.
 
 ## Scope
 

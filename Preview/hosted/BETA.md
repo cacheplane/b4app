@@ -358,6 +358,11 @@ Access errors, incomplete results and unexpected service responses leave
 teardown unconfirmed. Preserve the run directory, investigate the affected
 resource and repeat the audit after deletion settles. A successful audit
 covers the stack resources above. Keep the separate provider drain proof.
+If an automated snapshot still appears after stack deletion, keep the
+run directory and repeat the read-only audit. The live rehearsal took
+several minutes to show an empty snapshot inventory. Investigate any
+persistent resource by its exact stack identity before acting.
+
 Retain only approved, redacted evidence. Remove private scratch files, test
 profiles and temporary images after final verification. The original
 operator credential file is outside the run directory.
