@@ -24,6 +24,8 @@ motion='^WorkspaceUITests\.ThreadCardViewTests/'
 # These fixtures need prompt main actor turns for network replies and layout.
 # Keep them away from the sidebar press loop and the larger UI batch.
 deadlines='^WorkspaceSyncTests\.PhonePreviewStatusTests/|^WorkspaceUITests\.(PhoneListViewsTests/|TranscriptScrollTests/openingAStepLeavesItsRowWhereItWas)'
+# Both version probes must fire a 200 ms timer before a five-second fake CLI exits.
+deadlines+='|^(ClaudeAdapterTests\.ClaudeInspectorTests|CodexAdapterTests\.CodexInspectorTests)/aVersionThatDoesNotAnswerIsNotIncompatible\('
 database='^(WorkspaceStorageTests|CoordinatorTests)\.'
 already_run="$database|$discovery|$motion|$deadlines"
 
