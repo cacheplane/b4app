@@ -8,11 +8,11 @@ import Testing
 @MainActor struct CalloutEdgeTests {
   private static func frame(
     sinceShown: TimeInterval, arrivalElapsed: TimeInterval? = nil, laps: Bool = true,
-    sinceAcknowledged: TimeInterval? = nil, clock: TimeInterval = 0, reduceMotion: Bool = false
+    sinceAcknowledged: TimeInterval? = nil, reduceMotion: Bool = false
   ) -> CalloutEdgeFrame {
     CalloutEdgeFrame(
       sinceShown: sinceShown, arrivalElapsed: arrivalElapsed, laps: laps,
-      sinceAcknowledged: sinceAcknowledged, clock: clock, reduceMotion: reduceMotion)
+      sinceAcknowledged: sinceAcknowledged, reduceMotion: reduceMotion)
   }
 
   private static func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 1e-9 }
@@ -62,33 +62,16 @@ import Testing
     }
   }
 
-  @Test func nothingBreathesBeforeEightSeconds() {
-    for clock in [0.0, 1.5, 3, 4.5, 1000.25] {
-      let edge = Self.frame(sinceShown: 7.9, clock: clock)
-      #expect(Self.near(edge.lit, 1), "clock \(clock)")
-    }
-  }
-
-  @Test func theBreathIsEighteenPercentDeepEverySixSeconds() {
-    #expect(Self.near(Self.frame(sinceShown: 20, clock: 3).lit, 0.82))
-    #expect(Self.near(Self.frame(sinceShown: 20, clock: 0).lit, 1))
-    #expect(Self.near(Self.frame(sinceShown: 20, clock: 6).lit, 1))
-    #expect(Self.near(Self.frame(sinceShown: 20, clock: 9).lit, 0.82))
-    #expect(Self.near(Self.frame(sinceShown: 20, clock: 1.5).lit, (1 - 0.18 * 0.5)))
-  }
-
-  @Test func theBreathEasesInOverSixSeconds() {
-    #expect(Self.near(Self.frame(sinceShown: 8, clock: 3).lit, 1))
-    #expect(Self.near(Self.frame(sinceShown: 11, clock: 3).lit, (1 - 0.18 * 0.5)))
-    #expect(Self.near(Self.frame(sinceShown: 14, clock: 3).lit, 0.82))
-  }
-
+  /// The first breath begins 8 to 14 s after the card, with the breath every other card is at.
   @Test func everyCardBreathesOnOneClock() {
-    for clock in [0.0, 1, 2.5, 3, 4.75, 123_456.5] {
-      let early = Self.frame(sinceShown: 20, clock: clock)
-      let late = Self.frame(sinceShown: 300, clock: clock)
-      #expect(Self.near(early.lit, late.lit), "clock \(clock)")
+    for shown in [0.0, 1, 2.5, 3.999, 4, 4.75, 123_456.5] {
+      let shownAt = Date(timeIntervalSinceReferenceDate: shown)
+      let start = CalloutEdgeBreath.start(shownAt: shownAt)
+      let wait = start.timeIntervalSince(shownAt)
+      #expect(wait >= 8 && wait < 14, "\(shown)")
+      #expect(start.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 6) == 0, "\(shown)")
     }
+    #expect(CalloutEdgeBreath.depth == 0.18)
   }
 
   /// The coloured line comes up with the spill, as the second lap ends: the light that travelled is the
@@ -98,10 +81,6 @@ import Testing
     #expect(Self.near(Self.frame(sinceShown: 3.3, arrivalElapsed: 3.3).lit, 0.5))
     #expect(Self.near(Self.frame(sinceShown: 3.3, arrivalElapsed: 3.3).spread, 0.5))
     #expect(Self.near(Self.frame(sinceShown: 3.7, arrivalElapsed: 3.7).spread, 1))
-  }
-
-  @Test func theBreathLeavesTheHighlightsWidth() {
-    #expect(Self.near(Self.frame(sinceShown: 20, clock: 3).spread, 1))
   }
 
   @Test func lightFallsFromAbove() {
@@ -142,16 +121,12 @@ import Testing
       #expect(Self.near(edge.light, 0), "arrival \(elapsed)")
       #expect(Self.near(edge.head, 0), "arrival \(elapsed)")
     }
-    for clock in [0.0, 1.5, 3, 4.5, 9] {
-      // At strength from the first frame: the line does not fade up either.
-      for sinceShown in [0, 0.1, 0.5, 2, 11, 20, 300] {
-        let edge = Self.frame(sinceShown: sinceShown, clock: clock, reduceMotion: true)
-        #expect(Self.near(edge.lit, 1), "shown \(sinceShown), clock \(clock)")
-      }
-      // A lapping arrival does not hold the shadow back either.
-      let arriving = Self.frame(sinceShown: 1, arrivalElapsed: 1, clock: clock, reduceMotion: true)
-      #expect(Self.near(arriving.lit, 1), "clock \(clock)")
+    // At strength from the first frame: the line does not fade up either.
+    for sinceShown in [0, 0.1, 0.5, 2, 11, 20, 300] {
+      #expect(Self.near(Self.frame(sinceShown: sinceShown, reduceMotion: true).lit, 1), "\(sinceShown)")
     }
+    // A lapping arrival does not hold the shadow back either.
+    #expect(Self.near(Self.frame(sinceShown: 1, arrivalElapsed: 1, reduceMotion: true).lit, 1))
   }
 
   @Test func theCadenceIsEveryFrameOnlyWhileSomethingTravels() {
@@ -165,8 +140,8 @@ import Testing
     }
     #expect(cadence(arrival: 1) == .everyFrame)
     #expect(cadence(arrival: 3.6) == .everyFrame)
-    #expect(cadence(arrival: 3.7) == .twelveASecond)
-    #expect(cadence() == .twelveASecond)
+    #expect(cadence(arrival: 3.7) == .still)
+    #expect(cadence() == .still)
     #expect(cadence(reduceMotion: true) == .still)
     #expect(cadence(asking: false, acknowledged: 0.2) == .everyFrame)
     #expect(cadence(asking: false, acknowledged: 1) == .still)
@@ -178,12 +153,12 @@ import Testing
     // still, even inside its 3.7 s.
     #expect(cadence(arrival: 2, asking: false, acknowledged: 0.2) == .everyFrame)
     #expect(cadence(arrival: 2, asking: false, acknowledged: 0.5) == .still)
-    #expect(cadence(arrival: 2, laps: false) == .twelveASecond)
+    #expect(cadence(arrival: 2, laps: false) == .still)
     // (c) A release, under Reduce Motion too: it is opacity, not motion.
     #expect(cadence(asking: false, acknowledged: 0.2, reduceMotion: true) == .everyFrame)
     // (d) While the line comes up, with motion on.
     #expect(cadence(shown: 0.2) == .everyFrame)
-    #expect(cadence(shown: 0.5) == .twelveASecond)
+    #expect(cadence(shown: 0.5) == .still)
     #expect(cadence(shown: 0.2, asking: false, acknowledged: 5) == .still)
     #expect(cadence(shown: 0.2, reduceMotion: true) == .still)
     // Never every frame for an arrival under Reduce Motion.
@@ -361,7 +336,7 @@ import Testing
     #expect(CalloutEdge.releasedAt(now, presence: Self.covered, wasInFront: true) == .distantPast)
     #expect(CalloutEdge.releasedAt(now, presence: Self.inactive, wasInFront: true) == .distantPast)
     let since = now.timeIntervalSince(.distantPast)
-    #expect(Self.frame(sinceShown: 20, sinceAcknowledged: since, clock: 1) == .rest)
+    #expect(Self.frame(sinceShown: 20, sinceAcknowledged: since) == .rest)
   }
 
   @Test func nothingIsRedrawnWhileTheListIsAway() {
@@ -400,7 +375,7 @@ import Testing
     return CalloutEdgeFrame(
       sinceShown: now.timeIntervalSince(times.shownAt), arrivalElapsed: nil, laps: false,
       sinceAcknowledged: times.acknowledgedAt.map { now.timeIntervalSince($0) },
-      clock: now.timeIntervalSinceReferenceDate, reduceMotion: false
+      reduceMotion: false
     ).lit
   }
 
@@ -419,6 +394,9 @@ import Testing
       last = now
     }
     #expect(last == 1)
+    // Taken up, it goes on breathing as it was; gone, it starts anew.
+    let kept = after.breathesFrom == before.breathesFrom
+    #expect(kept == (later < CalloutEdgeFrame.release))
   }
 
   private static func watched(_ asks: Bool, _ presence: ListPresence) -> CalloutEdgeTimes.Watched {
@@ -553,6 +531,7 @@ import Testing
 
 #if os(macOS)
   import AppKit
+  import QuartzCore
 
   /// A lit edge in a window.
   @MainActor @Suite(.serialized) struct CalloutEdgeWindowTests {
@@ -571,6 +550,46 @@ import Testing
           )
           .padding(20)
       }
+    }
+
+    /// Once its line is up a waiting card is drawn no more: the renderer dims its light and brings it back, the
+    /// spill and the line together, 18% deep every 6 s from the first whole 6 s after 8.
+    @Test func aWaitingCardBreathesByTheRenderer() async throws {
+      SystemMotion.on()
+      let card = Card()
+      let hidden = HostedScreen(Probe(card: card), size: CGSize(width: 240, height: 140))
+      defer { hidden.close() }
+      let screen = HostedScreen(
+        Probe(card: card), size: CGSize(width: 240, height: 140), simulatesVisibleWindow: true)
+      defer { screen.close() }
+      try await screen.until("its light breathes") { LayerMotionTests.moving(screen).count == 2 }
+      let breaths = LayerMotionTests.moving(screen).compactMap {
+        $0.animation(forKey: LayerMotion.key) as? CABasicAnimation
+      }
+      try #require(breaths.count == 2)
+      for breath in breaths {
+        #expect(breath.keyPath == "opacity" && breath.duration == 3 && breath.autoreverses)
+        #expect(
+          (breath.toValue as? Double).map { abs($0 - 0.82) < 1e-9 } == true && breath.repeatCount == .infinity
+        )
+        let wait = breath.beginTime - CACurrentMediaTime()
+        #expect(wait > 7 && wait < 14)
+        let phase = (Date().timeIntervalSinceReferenceDate + wait).truncatingRemainder(dividingBy: 6)
+        #expect(min(phase, 6 - phase) < 0.05, "\(phase)")
+      }
+      try await hidden.until("nothing in the hidden window") { LayerMotionTests.moving(hidden).isEmpty }
+      card.asks = false
+      try await screen.until("at rest") { LayerMotionTests.moving(screen).isEmpty }
+    }
+
+    @Test func aWaitingCardIsStillUnderReduceMotion() async throws {
+      let screen = HostedScreen(
+        Probe(card: Card()).environment(\._accessibilityReduceMotion, true),
+        size: CGSize(width: 240, height: 140), simulatesVisibleWindow: true)
+      defer { screen.close() }
+      try await Task.sleep(for: .milliseconds(700))
+      screen.window.host.layoutSubtreeIfNeeded()
+      #expect(LayerMotionTests.moving(screen).isEmpty)
     }
 
     /// A request whose thread then fails: the line goes from one colour to the other without going out.

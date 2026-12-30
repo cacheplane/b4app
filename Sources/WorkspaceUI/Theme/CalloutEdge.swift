@@ -65,9 +65,8 @@ extension Arrival {
 }
 
 /// A card's edge at one moment: a pure function of time. When its thread arrives, a point of light laps
-/// the edge twice; as the second lap ends the coloured line and its spill come up and stay, and from 8 s they
-/// breathe, 18% deep on a 6 s cycle that every card shares, until the owner opens the thread and the edge eases
-/// back to rest.
+/// the edge twice; as the second lap ends the coloured line and its spill come up and stay until the owner opens
+/// the thread and the edge eases back to rest. That they breathe meanwhile is `BreathingLight`'s.
 struct CalloutEdgeFrame: Equatable {
   /// The arrival's slide, points below its place.
   var offset: CGFloat
@@ -80,12 +79,6 @@ struct CalloutEdgeFrame: Equatable {
   /// Laps the light has travelled, 0 to 2.
   var head: Double
 
-  /// The breath begins 8 s after the card came on screen and eases in over 6 s.
-  static let breathStart: TimeInterval = 8
-  static let breathEase: TimeInterval = 6
-  /// One breath, and how far the edge dims at its low point.
-  static let breathPeriod: TimeInterval = 6
-  static let breathDepth = 0.18
   /// How long the edge takes to ease back to rest once the card stops asking.
   static let release: TimeInterval = 0.45
   /// How long the edge takes to light on a card that did not lap.
@@ -110,20 +103,11 @@ struct CalloutEdgeFrame: Equatable {
   ///   filter change, a card brought back) or its arrival is over.
   /// - laps: whether this arrival's light laps (only one does at a time).
   /// - sinceAcknowledged: nil while the card asks for attention; else seconds since it stopped.
-  /// - clock: seconds on the one clock every card breathes on.
   init(
     sinceShown: TimeInterval, arrivalElapsed: TimeInterval?, laps: Bool,
-    sinceAcknowledged: TimeInterval?, clock: TimeInterval, reduceMotion: Bool
+    sinceAcknowledged: TimeInterval?, reduceMotion: Bool
   ) {
     let strength = sinceAcknowledged.map { min(max(1 - $0 / Self.release, 0), 1) } ?? 1
-    let breath: Double
-    if reduceMotion {
-      breath = 1
-    } else {
-      let ease = min(max((sinceShown - Self.breathStart) / Self.breathEase, 0), 1)
-      let wave = 0.5 - 0.5 * cos(2 * .pi * clock / Self.breathPeriod)
-      breath = 1 - Self.breathDepth * ease * wave
-    }
     // Under Reduce Motion the edge is lit from the first frame.
     let shown = reduceMotion ? 1 : min(max(sinceShown, 0) / Self.lineIn, 1)
     let settling: Double
@@ -132,7 +116,7 @@ struct CalloutEdgeFrame: Equatable {
     } else {
       settling = shown
     }
-    lit = settling * breath * strength
+    lit = settling * strength
     // With no light there is no width: a card at rest is `rest`.
     spread = lit > 0 ? settling : 0
     let trace =
@@ -145,15 +129,15 @@ struct CalloutEdgeFrame: Equatable {
 
 enum CalloutEdge {
   /// How often a card's edge is drawn anew.
-  enum Cadence: Equatable { case everyFrame, twelveASecond, still }
+  enum Cadence: Equatable { case everyFrame, still }
 
   /// How long an arrival is drawn every frame: through its laps and its edge settling.
   static let travel: TimeInterval = CalloutEdgeFrame.settleFrom + CalloutEdgeFrame.settleOver
 
   /// Every frame only while something travels: the arrival's 0.5 s slide (whether or not the card
   /// asks), a lapping arrival's 3.7 s unless a release has already finished, a release under way, or the
-  /// line coming up; never an arrival under Reduce Motion, where nothing slides or laps. Twelve a second
-  /// while the card asks and breathes; otherwise, and whenever the card cannot be seen, still.
+  /// line coming up; never an arrival under Reduce Motion, where nothing slides or laps. Otherwise, and
+  /// whenever the card cannot be seen, still.
   static func cadence(
     sinceShown: TimeInterval, arrivalElapsed: TimeInterval?, laps: Bool, asksForAttention: Bool,
     sinceAcknowledged: TimeInterval?, reduceMotion: Bool, visible: Bool
@@ -166,7 +150,7 @@ enum CalloutEdge {
     }
     if let sinceAcknowledged, sinceAcknowledged < CalloutEdgeFrame.release { return .everyFrame }
     guard asksForAttention && !reduceMotion else { return .still }
-    return sinceShown < CalloutEdgeFrame.lineIn ? .everyFrame : .twelveASecond
+    return sinceShown < CalloutEdgeFrame.lineIn ? .everyFrame : .still
   }
 
   /// The next moment after `now` at which a phase ends, so the cadence can change: the line in, the
@@ -265,8 +249,10 @@ struct CalloutEdgeTimes: Equatable {
     var presence: ListPresence
   }
 
-  /// When the line began to come up: the hold and the breath count from it.
+  /// When the line began to come up.
   private(set) var shownAt: Date
+  /// When its light begins to breathe.
+  private(set) var breathesFrom: Date
   /// When the card stopped asking, nil while it asks; long ago for a card that came on screen not asking
   /// or stopped while its list was away, so it draws at rest.
   private(set) var acknowledgedAt: Date?
@@ -275,6 +261,7 @@ struct CalloutEdgeTimes: Equatable {
 
   init(_ first: Watched, now: Date) {
     shownAt = now
+    breathesFrom = CalloutEdgeBreath.start(shownAt: now)
     acknowledgedAt = first.asks ? nil : .distantPast
     unseen = !first.presence.inFront
   }
@@ -284,7 +271,7 @@ struct CalloutEdgeTimes: Equatable {
     CalloutEdgeFrame(
       sinceShown: now.timeIntervalSince(shownAt), arrivalElapsed: nil, laps: false,
       sinceAcknowledged: acknowledgedAt.map { now.timeIntervalSince($0) },
-      clock: now.timeIntervalSinceReferenceDate, reduceMotion: false
+      reduceMotion: false
     ).lit
   }
 
@@ -295,7 +282,9 @@ struct CalloutEdgeTimes: Equatable {
     if new.asks != old.asks {
       if new.asks {
         // Asking again: the line comes up anew, from what is left of the light it had.
-        shownAt = now.addingTimeInterval(-CalloutEdgeFrame.lineIn * (stayed ? lit(at: now) : 0))
+        let left = stayed ? lit(at: now) : 0
+        shownAt = now.addingTimeInterval(-CalloutEdgeFrame.lineIn * left)
+        if left == 0 { breathesFrom = CalloutEdgeBreath.start(shownAt: now) }
         acknowledgedAt = nil
         unseen = !new.presence.inFront
       } else {
@@ -307,13 +296,14 @@ struct CalloutEdgeTimes: Equatable {
     }
     if unseen, new.presence.inFront {
       shownAt = now
+      breathesFrom = CalloutEdgeBreath.start(shownAt: now)
       unseen = false
     }
   }
 }
 
 extension View {
-  /// A card's edge, live: its arrival's laps, the hold and the breath while it asks for attention, and
+  /// A card's edge, live: its arrival's laps, the light and its breath while it asks for attention, and
   /// the release when it stops. Apply it to the view that draws the card's fill on its own frame; the
   /// shape and its colours are `style`'s. It draws the card's rest line, the light over it, and the spill
   /// behind the card, which the fill covers; the card's own shadows are left as they
@@ -340,6 +330,8 @@ extension View {
 private struct CalloutEdgeDrawing: ViewModifier {
   let frame: CalloutEdgeFrame
   let style: CalloutEdgeStyle
+  /// When its light breathes, and whether anyone can see it; nil for one that never does.
+  var breath: (from: Date, isMoving: Bool)? = nil
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -354,18 +346,24 @@ private struct CalloutEdgeDrawing: ViewModifier {
     content
       .background {
         if spill > 0, frame.lit > 0 {
-          // Flattened under its opacity, so a breath changes that alone and the blur is not made again.
-          EdgeSpill(style: style).compositingGroup().opacity(spill * frame.lit)
-            .animation(toneChange, value: style.tone)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+          // Flattened under its opacity, so that alone changes and the blur is not made again.
+          breathing(style.reach) {
+            EdgeSpill(style: style).compositingGroup().animation(toneChange, value: style.tone)
+          }
+          .opacity(spill * frame.lit)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
         }
       }
       .overlay {
         ZStack {
           style.shape.strokeBorder(rest.color, lineWidth: rest.width)
           if frame.lit > 0 {
-            EdgeLight(style: style, spread: frame.spread, contrast: whole).opacity(frame.lit)
+            breathing(CalloutEdge.Reach(top: 0, sides: 0, bottom: 0)) {
+              EdgeLight(style: style, spread: frame.spread, contrast: whole)
+                .animation(toneChange, value: style.tone)
+            }
+            .opacity(frame.lit)
           }
           if frame.light > 0 {
             TravellingLight(cornerRadius: style.radius, head: frame.head, color: style.tone.highlight.color)
@@ -377,6 +375,29 @@ private struct CalloutEdgeDrawing: ViewModifier {
         .accessibilityHidden(true)
       }
       .offset(y: frame.offset)
+  }
+
+  /// `reach` is how far what it draws goes past its own frame.
+  @ViewBuilder private func breathing(
+    _ reach: CalloutEdge.Reach, @ViewBuilder _ light: () -> some View
+  ) -> some View {
+    if let breath {
+      let light = light()
+      BreathingLight(from: breath.from, isMoving: breath.isMoving) { light.padding(reach.insets) }
+        .padding(reach.insets.negated)
+    } else {
+      light()
+    }
+  }
+}
+
+extension CalloutEdge.Reach {
+  fileprivate var insets: EdgeInsets { .init(top: top, leading: sides, bottom: bottom, trailing: sides) }
+}
+
+extension EdgeInsets {
+  fileprivate var negated: EdgeInsets {
+    .init(top: -top, leading: -leading, bottom: -bottom, trailing: -trailing)
   }
 }
 
@@ -436,14 +457,13 @@ private struct EdgeSpill: View {
     style.shape.fill(style.falling(contrast: false))
       .blur(radius: Self.blur)
       // Before the mask, whose frame is the reach: a mask is cut to what it masks.
-      .padding(.init(top: reach.top, leading: reach.sides, bottom: reach.bottom, trailing: reach.sides))
+      .padding(reach.insets)
       .mask {
         RoundedRectangle(cornerRadius: style.radius + reach.sides - Self.fade, style: style.corners)
           .padding(Self.fade / 2)
           .blur(radius: Self.fade / 4)
       }
-      .padding(
-        .init(top: -reach.top, leading: -reach.sides, bottom: -reach.bottom, trailing: -reach.sides))
+      .padding(reach.insets.negated)
   }
 }
 
@@ -479,16 +499,18 @@ private struct CalloutEdgeModifier: ViewModifier {
 
   func body(content: Content) -> some View {
     let now = max(Date(), settledAt)
+    let seen = visible && sidebarShown && watched.presence.inFront
     let cadence = CalloutEdge.cadence(
       sinceShown: now.timeIntervalSince(times.shownAt), arrivalElapsed: arrivalElapsed(at: now),
       laps: arrival?.laps ?? false,
       asksForAttention: watched.asks,
       sinceAcknowledged: times.acknowledgedAt.map { now.timeIntervalSince($0) },
-      reduceMotion: reduceMotion, visible: visible && sidebarShown && watched.presence.inFront)
-    TimelineView(
-      .animation(minimumInterval: cadence == .twelveASecond ? 1.0 / 12 : nil, paused: cadence == .still)
-    ) { context in
-      content.calloutEdge(frame: frame(at: max(context.date, settledAt)), style: style)
+      reduceMotion: reduceMotion, visible: seen)
+    TimelineView(.animation(minimumInterval: nil, paused: cadence == .still)) { context in
+      content.modifier(
+        CalloutEdgeDrawing(
+          frame: frame(at: max(context.date, settledAt)), style: style,
+          breath: reduceMotion ? nil : (times.breathesFrom, seen)))
     }
     // Wakes once at the next phase's end, so the cadence is read again; no timer otherwise.
     .task(id: nextChange(after: now)) {
@@ -527,7 +549,7 @@ private struct CalloutEdgeModifier: ViewModifier {
       sinceShown: date.timeIntervalSince(times.shownAt), arrivalElapsed: arrivalElapsed(at: date),
       laps: arrival?.laps ?? false,
       sinceAcknowledged: times.acknowledgedAt.map { date.timeIntervalSince($0) },
-      clock: date.timeIntervalSinceReferenceDate, reduceMotion: reduceMotion)
+      reduceMotion: reduceMotion)
   }
 
   /// None while the list is not in front, where nothing is redrawn.
