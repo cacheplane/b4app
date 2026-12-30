@@ -43,7 +43,8 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
         self.assertIn('1 test --skip-build --filter ParserTimingTests|CodeColouringTimingTests', ci[5])
         self.assertIn('CoordinatorTests', local[0])
         self.assertIn('SessionDiscoveryTests', local[1])
-        self.assertTrue(local[2].endswith(r'--filter ^WorkspaceUITests\.ThreadCardViewTests/'))
+        self.assertTrue(local[2].endswith(
+            r'--filter ^WorkspaceUITests\.(ThreadCardViewTests|CalloutEdgeWindowTests|LayerMotionTests|NewThreadHorizonTests)/'))
         self.assertIn('--skip ', local[4])
         self.assertTrue(all(line.startswith('2 0 test --skip-build ') for line in (local[1], local[3], local[4])))
 
@@ -69,6 +70,9 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
             for case in ('aTurnsEndMovesTheReplyOnce', 'anApprovalOpensAGapUnderItsStep',
                          'aChangeOnTheWayTurnsRoundWithoutAJump'):
                 self.assertEqual(batches(f'WorkspaceUITests.ThreadCardViewTests/{case}()'), [2])
+            for case in ('CalloutEdgeWindowTests/aLitCardChangesColourInPlace', 'LayerMotionTests/aStoppedRingKeepsItsPlace',
+                         'NewThreadHorizonTests/itTravelsToTheFieldAndBack'):
+                self.assertEqual(batches(f'WorkspaceUITests.{case}()'), [2])
             self.assertTrue(runs[2].startswith('1 0 test --skip-build --filter '))
             self.assertEqual(batches('WorkspaceUITests.PhoneListViewsTests/aCoveredListDoesNotFollowTheSelection(_:)'), [3])
             self.assertEqual(batches('WorkspaceUITests.PhoneListViewsTests/aCoveredListsTimesWaitForItsReturn(_:)'), [3])
@@ -89,7 +93,7 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
         self.assertEqual(len(calls), 6)
 
     def test_ci_keeps_a_motion_failure_and_runs_the_rest(self):
-        status, calls = self.drive('--ci', FAIL_ON=r'--filter ^WorkspaceUITests\.ThreadCardViewTests/')
+        status, calls = self.drive('--ci', FAIL_ON=r'--filter ^WorkspaceUITests\.(ThreadCardViewTests')
         self.assertNotEqual(status, 0)
         self.assertEqual(len(calls), 6)
 
