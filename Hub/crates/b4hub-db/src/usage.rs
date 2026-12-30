@@ -56,10 +56,6 @@ pub async fn usage(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Usage> {
 }
 
 /// The user's stored bytes, read inside the caller's tenant transaction.
-#[expect(
-    dead_code,
-    reason = "the push path's ceiling check is its first caller"
-)]
 pub(crate) async fn stored_bytes_in(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,

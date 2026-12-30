@@ -4,11 +4,15 @@
 mod common;
 
 use b4hub_core::change::{table_spec, Change, ChangeOp, SYNCED_TABLES};
+use b4hub_core::entitlements::{Allowance, HISTORY_SERVED_BYTES, STORAGE_RETAINED_BYTES};
 use b4hub_core::hlc::Hlc;
 use b4hub_db::changes::{self, PushOutcome, Rejected};
 use b4hub_db::devices::{AuthedDevice, Platform};
-use b4hub_db::Db;
-use common::{delete, insert, row, update};
+use b4hub_db::{entitlements, usage, Db, Error};
+use common::{
+    assign_user_ceiling, delete, enrolled_as, insert, max_hub_seq, migrated, row, second_batch,
+    update,
+};
 use serde_json::{json, Value};
 use sqlx::types::Uuid;
 use sqlx::PgPool;
@@ -3644,4 +3648,227 @@ async fn a_snapshot_carries_background_tasks_and_tasks_seen_at(pool: PgPool) {
         .clocks
         .iter()
         .any(|c| c.table == "threads" && c.row_id == "thread-1" && c.column == "tasksSeenAt"));
+}
+
+// ---- The retention ceiling ----
+
+/// Ada's Mac, after it pushed the fixture, and the bytes the hub then stores for her.
+async fn mac_with_history(admin: &Db, app: &Db) -> (AuthedDevice, i64) {
+    let mac = enrolled_as(admin, app, "ada", "macos").await;
+    common::push_fixture(app, &mac).await;
+    let stored = stored(app, &mac).await;
+    assert!(stored > 0);
+    (mac, stored)
+}
+
+async fn stored(app: &Db, who: &AuthedDevice) -> i64 {
+    usage::usage(app, who.org_id, who.user_id)
+        .await
+        .unwrap()
+        .stored_bytes
+}
+
+/// The `(stored_bytes, ceiling)` a push was refused with.
+fn refused(result: b4hub_db::Result<PushOutcome>) -> (i64, u64) {
+    match result {
+        Err(Error::StorageCeiling {
+            stored_bytes,
+            ceiling,
+        }) => (stored_bytes, ceiling),
+        other => panic!("expected a refusal at the ceiling, got {other:?}"),
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn mac_push_at_the_ceiling_is_refused_whole(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, before) = mac_with_history(&admin, &app).await;
+    assign_user_ceiling(&admin, &mac, before).await;
+    let feed_before = max_hub_seq(&app, &mac).await;
+    let recorded_before = count(&app, &mac, "changes").await;
+
+    let at_the_ceiling = (before, before as u64);
+    let result = changes::push(&app, &mac, &second_batch()).await;
+    assert_eq!(refused(result), at_the_ceiling);
+    // An empty batch, and one the hub already has, are refused like any other.
+    for batch in [vec![], common::fixture()] {
+        let result = changes::push(&app, &mac, &batch).await;
+        assert_eq!(refused(result), at_the_ceiling);
+    }
+
+    assert_eq!(max_hub_seq(&app, &mac).await, feed_before);
+    assert_eq!(count(&app, &mac, "changes").await, recorded_before);
+    assert_eq!(row(&app, &mac, "threads", "id", "thread-2").await, None);
+    assert_eq!(stored(&app, &mac).await, before);
+}
+
+#[sqlx::test(migrations = false)]
+async fn phone_push_at_the_ceiling_is_applied(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, before) = mac_with_history(&admin, &app).await;
+    assign_user_ceiling(&admin, &mac, before).await;
+
+    for (platform, offset_ms) in [("ios", 60_000), ("cli", 120_000)] {
+        let device = enrolled_as(&admin, &app, "ada", platform).await;
+        assert_eq!(device.user_id, mac.user_id);
+        let new_title = json!(format!("A title from {platform}"));
+        let edit = update(1, "threads", "thread-1", "title", Some(new_title.clone()));
+        let outcome = changes::push(&app, &device, &[at(edit, offset_ms, platform)])
+            .await
+            .unwrap();
+        assert_eq!((outcome.accepted_through, outcome.rejected), (1, vec![]));
+        assert_eq!(title(&app, &mac).await, new_title);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn push_that_ends_over_the_ceiling_is_applied_and_the_next_refused(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, before) = mac_with_history(&admin, &app).await;
+    assign_user_ceiling(&admin, &mac, before + 1).await;
+
+    assert_eq!(push_through(&app, &mac, &second_batch()).await.unwrap(), 19);
+    for id in ["thread-2", "thread-3"] {
+        assert!(row(&app, &mac, "threads", "id", id).await.is_some());
+    }
+    let over = stored(&app, &mac).await;
+    assert!(over > before + 1);
+
+    let result = changes::push(&app, &mac, &[small(20)]).await;
+    assert_eq!(refused(result), (over, before as u64 + 1));
+    // What went over the ceiling stays stored.
+    assert_eq!(stored(&app, &mac).await, over);
+}
+
+#[sqlx::test(migrations = false)]
+async fn raising_the_assignment_lets_the_same_batch_through(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, before) = mac_with_history(&admin, &app).await;
+    assign_user_ceiling(&admin, &mac, before).await;
+    let feed_before = max_hub_seq(&app, &mac).await;
+    let batch = second_batch();
+    refused(changes::push(&app, &mac, &batch).await);
+
+    entitlements::assign(
+        &admin,
+        mac.org_id,
+        Some(mac.user_id),
+        STORAGE_RETAINED_BYTES,
+        Allowance::Unlimited,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let outcome = changes::push(&app, &mac, &batch).await.unwrap();
+    assert_eq!((outcome.accepted_through, outcome.rejected), (19, vec![]));
+    for id in ["thread-2", "thread-3"] {
+        assert!(row(&app, &mac, "threads", "id", id).await.is_some());
+    }
+    // The feed continues without a gap: the refused push consumed no sequence number.
+    assert_eq!(
+        max_hub_seq(&app, &mac).await,
+        feed_before + batch.len() as i64
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn locked_check_decides(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, before) = mac_with_history(&admin, &app).await;
+
+    assign_user_ceiling(&admin, &mac, before).await;
+    assert_eq!(
+        changes::at_ceiling(&app, &mac).await.unwrap(),
+        Some((before, before as u64))
+    );
+    assert!(entitlements::remove(
+        &admin,
+        mac.org_id,
+        Some(mac.user_id),
+        STORAGE_RETAINED_BYTES
+    )
+    .await
+    .unwrap());
+    assert_eq!(push_through(&app, &mac, &second_batch()).await.unwrap(), 19);
+
+    let after = stored(&app, &mac).await;
+    assert_eq!(changes::at_ceiling(&app, &mac).await.unwrap(), None);
+    assign_user_ceiling(&admin, &mac, 0).await;
+    let result = changes::push(&app, &mac, &[small(20)]).await;
+    assert_eq!(refused(result), (after, 0));
+}
+
+/// A push that waited for the org's lock is judged by what is stored once it holds it, and the
+/// advisory check never waits for that lock.
+#[sqlx::test(migrations = false)]
+async fn the_ceiling_is_read_under_the_org_lock(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, before) = mac_with_history(&admin, &app).await;
+
+    let mut holder = app.tenant_tx(mac.org_id).await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('b4hub.changes:' || $1, 0))")
+        .bind(mac.org_id.to_string())
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let pushing = tokio::spawn({
+        let app = app.clone();
+        async move { changes::push(&app, &mac, &second_batch()).await }
+    });
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!pushing.is_finished(), "the push ran without the org lock");
+
+    assign_user_ceiling(&admin, &mac, before).await;
+    let advisory = tokio::time::timeout(Duration::from_secs(5), changes::at_ceiling(&app, &mac))
+        .await
+        .expect("the advisory check does not wait for the org lock");
+    assert_eq!(advisory.unwrap(), Some((before, before as u64)));
+    holder.commit().await.unwrap();
+    assert_eq!(refused(pushing.await.unwrap()), (before, before as u64));
+}
+
+#[sqlx::test(migrations = false)]
+async fn at_ceiling_is_none_for_phones_and_unlimited(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, before) = mac_with_history(&admin, &app).await;
+    let phone = enrolled_as(&admin, &app, "ada", "ios").await;
+
+    // Nothing configured: unlimited.
+    assert_eq!(changes::at_ceiling(&app, &mac).await.unwrap(), None);
+    assign_user_ceiling(&admin, &mac, before + 1).await;
+    assert_eq!(changes::at_ceiling(&app, &mac).await.unwrap(), None);
+
+    assign_user_ceiling(&admin, &mac, before).await;
+    assert_eq!(
+        changes::at_ceiling(&app, &mac).await.unwrap(),
+        Some((before, before as u64))
+    );
+    assert_eq!(changes::at_ceiling(&app, &phone).await.unwrap(), None);
+}
+
+/// Only `storage.retainedBytes` limits a push; a limit on what is served does not.
+#[sqlx::test(migrations = false)]
+async fn only_the_retained_bytes_key_is_a_ceiling(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, _) = mac_with_history(&admin, &app).await;
+    entitlements::assign(
+        &admin,
+        mac.org_id,
+        Some(mac.user_id),
+        HISTORY_SERVED_BYTES,
+        Allowance::Limit(1),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(changes::at_ceiling(&app, &mac).await.unwrap(), None);
+    assert_eq!(push_through(&app, &mac, &second_batch()).await.unwrap(), 19);
+
+    // With both assigned, the refusal names the retained-bytes limit.
+    let now_stored = stored(&app, &mac).await;
+    assign_user_ceiling(&admin, &mac, 2).await;
+    let result = changes::push(&app, &mac, &[small(20)]).await;
+    assert_eq!(refused(result), (now_stored, 2));
 }

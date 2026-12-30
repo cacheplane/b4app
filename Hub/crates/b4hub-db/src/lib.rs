@@ -84,6 +84,10 @@ pub enum Error {
     /// An entitlement key this build does not define.
     #[error("unknown entitlement {0}")]
     UnknownEntitlement(String),
+    /// A Mac's push while its account stores at least as much as `storage.retainedBytes` allows;
+    /// nothing of the push was recorded.
+    #[error("the account stores {stored_bytes} bytes, at or over its ceiling of {ceiling}")]
+    StorageCeiling { stored_bytes: i64, ceiling: u64 },
 }
 
 /// Why [`Error::MergeRefused`] refused, as `merge_refused`'s `details.reason` names it.

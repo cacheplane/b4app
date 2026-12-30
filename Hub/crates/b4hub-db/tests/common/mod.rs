@@ -214,6 +214,27 @@ pub fn lifecycle_batches() -> Vec<Vec<Change>> {
     ]
 }
 
+/// What a device that has pushed [`fixture`] pushes next: two new threads on its connection.
+pub fn second_batch() -> Vec<Change> {
+    [(18, "thread-2"), (19, "thread-3")]
+        .map(|(seq, id)| {
+            let thread = json!({"id": id, "connectionId": "conn-1", "title": "Another"});
+            insert(seq, "threads", id, thread)
+        })
+        .to_vec()
+}
+
+/// The newest `hub_seq` in the feed of `device`'s org; zero when the feed is empty.
+pub async fn max_hub_seq(app: &Db, device: &AuthedDevice) -> i64 {
+    let mut tx = app.tenant_tx(device.org_id).await.unwrap();
+    let newest = sqlx::query_scalar("SELECT COALESCE(max(hub_seq), 0) FROM changes")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    newest
+}
+
 /// Pushes the shared fixture as `device`.
 pub async fn push_fixture(app: &Db, device: &AuthedDevice) {
     let batch = fixture();
