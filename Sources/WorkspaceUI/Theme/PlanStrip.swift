@@ -53,7 +53,14 @@ struct PlanStrip: View {
         ZStack {
           switch piece.kind {
           case .done: LLA.Color.muted
-          case .now: Breath(on: breathes && !reduceMotion && sidebarShown) { LLA.Color.working }
+          case .now:
+            if breathes && !reduceMotion && sidebarShown {
+              LayerMotion(
+                shape: .bar(radius: segmented ? 1 : 0), motion: .breathes,
+                size: CGSize(width: piece.width, height: metrics.planStripHeight), color: LLA.Color.working)
+            } else {
+              LLA.Color.working
+            }
           case .next: LLA.Color.ghost
           }
         }
@@ -67,26 +74,5 @@ struct PlanStrip: View {
     .animation(.easeOut(duration: 0.2), value: progress)
     // The row says it.
     .accessibilityHidden(true)
-  }
-}
-
-/// `content` at full strength, and while `on` down to under half of it and back.
-private struct Breath<Content: View>: View {
-  let on: Bool
-  @ViewBuilder let content: Content
-  @State private var low = false
-
-  var body: some View {
-    content.opacity(low ? 0.45 : 1)
-      // As the thread's mark does (`ThreadMark`): each change begins from rest.
-      .task(id: on) {
-        var reset = Transaction()
-        reset.disablesAnimations = true
-        withTransaction(reset) { low = false }
-        guard on else { return }
-        try? await Task.sleep(for: .milliseconds(30))
-        guard !Task.isCancelled else { return }
-        withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { low = true }
-      }
   }
 }

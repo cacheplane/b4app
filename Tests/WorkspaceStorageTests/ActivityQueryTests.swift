@@ -93,6 +93,10 @@ private struct PlanCase: Decodable {
   var expected: PlanProgress?
   var list: [[String]]?
   var earlier: [[String]]?
+  /// The plan of a turn before `earlier`'s.
+  var older: [[String]]?
+  /// The turn of `earlier` is gone, and its plan is left in the thread.
+  var earlierDeleted: Bool?
   var subAgent: [[String]]?
 
   static func load(file: StaticString = #filePath) throws -> [PlanCase] {
@@ -110,7 +114,8 @@ private struct PlanCase: Decodable {
         submission: .acknowledged, outcome: status == .terminal ? .completed : nil, createdAt: at,
         updatedAt: at)
     }
-    return (earlier == nil ? [] : [turn("old", .terminal, 0)]) + [turn("new", status, 1)]
+    return (older == nil ? [] : [turn("oldest", .terminal, 0)])
+      + (earlier == nil ? [] : [turn("old", .terminal, 1)]) + [turn("new", status, 2)]
   }
 
   /// The turn's plan written twice, so that the last one counts, and the sub-agent's after it.
@@ -128,6 +133,7 @@ private struct PlanCase: Decodable {
         type: TaskList.itemType, payload: .object(payload), sequence: sequence, provenance: .live)
     }
     var items: [DisplayItem] = []
+    if let older { items.append(item("older", "oldest", 0, older)) }
     if let earlier { items.append(item("earlier", "old", 1, earlier)) }
     if let list {
       items.append(
@@ -137,6 +143,8 @@ private struct PlanCase: Decodable {
     if let subAgent { items.append(item("agents", "new", 4, subAgent, parent: "call")) }
     return items
   }
+
+  var deletedTurn: String? { earlierDeleted == true ? "old-\(name)" : nil }
 }
 
 @Suite struct ActivityQueryTests {
@@ -153,6 +161,9 @@ private struct PlanCase: Decodable {
           createdAt: "2026-10-31T09:00:00Z", updatedAt: "2026-10-31T09:00:00Z"))
       for turn in one.turns { _ = try db.insertTurn(turn) }
       for item in one.items { _ = try db.insertDisplayItem(item) }
+      if let turn = one.deletedTurn {
+        try db.write { c in try c.execute("DELETE FROM \"turns\" WHERE \"id\" = '\(turn)'") }
+      }
     }
     let listed = Dictionary(uniqueKeysWithValues: try db.listThreads().map { ($0.id, $0) })
     for one in cases {

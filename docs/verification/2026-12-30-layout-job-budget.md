@@ -24,8 +24,18 @@ scroll position now supplies the frames for all the gaps in that screenshot.
 Scroll loops stop querying when the target is reached. The harness no longer
 adds 300 ms per tab after the request has completed.
 
-Compare the new PR with [#518](https://github.com/cacheplane/b4app/actions/runs/52788741455/job/163396318884),
-the previous full PR on this layout code. Its job took 80 min 10 s. Use
+Compare the [first PR run](https://github.com/cacheplane/b4app/actions/runs/52844677521/job/163586961648) with [#518](https://github.com/cacheplane/b4app/actions/runs/52788741455/job/163396318884),
+the previous full PR on this layout code. Both passed the same 135 cases with
+zero skips and 187 attachment activities each. The layout job took 80 min
+10 s → 92 min 7 s. The second finished past the old deadline. Total Find
+and Checking activities dropped from 3,788 to 3,626. In the largest-text
+test alone, 93 → 36, and 91.0 → 77.1 seconds. Other journeys took longer.
+Two insertion tests needed seven launches instead of three and took 98.5 s
+instead of 38.6 s. Both now use the existing slower growth retry after an
+inconclusive frame sample. The first run used the original code for picker
+reads too. The final comparison is on the PR.
+
+For each run, use
 the job timestamps and the two CI resources lines, then compare test IDs
 and activity counts with `xcresulttool get test-results tests` and
-`xcresulttool get test-results activities`. The PR records the hosted results.
+`xcresulttool get test-results activities`.

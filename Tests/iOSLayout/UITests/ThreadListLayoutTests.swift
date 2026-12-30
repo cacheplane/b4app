@@ -20,10 +20,10 @@ final class ThreadListLayoutTests: XCTestCase {
     if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": screen, "LAYOUT_NOTICE": "healthy"]
+    app.launchEnvironment["LAYOUT_CARD_MOTION"] = "0"
     if byEnvironment { app.launchEnvironment["LAYOUT_ARRANGEMENT"] = "byEnvironment" }
     if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
     if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
-    app.launchEnvironment["LAYOUT_CARD_MOTION"] = "0"
     app.launch()
     XCTAssertTrue(tile(app, "needYou").appears(within: 60), "The counts are not shown")
     if screen == "states" {

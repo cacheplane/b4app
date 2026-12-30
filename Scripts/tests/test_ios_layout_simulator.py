@@ -152,8 +152,8 @@ class LayoutTraceTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.log = Path(directory.name) / 'layout-trace.log'
 
-    def test_both_routes_reserve_upload_time(self):
-        for minutes in (105, 120):
+    def test_both_routes_reserve_upload_time_without_changing_the_job_limit(self):
+        for minutes in (90, 120):
             deadline = 1000 + minutes * 60
             self.assertEqual(self.trace.trace_seconds(1000, minutes, deadline - 300), 60)
             self.assertEqual(self.trace.trace_seconds(1000, minutes, deadline - 140), 20)
@@ -223,6 +223,15 @@ class SimulatorWorkflowTests(unittest.TestCase):
                     if status == 0:
                         self.assertEqual(marker.read_text().strip(), destination)
 
+    def test_ci_layout_build_skips_only_indexing_and_runs_the_full_bundle(self):
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        layout = workflow.split('      - &build-layout\n')[1].split('      - &layout-trace\n')[0]
+        build, run = layout.split('      - &layout-tests\n')
+        self.assertIn('--build-only -clonedSourcePackagesDirPath .spm COMPILER_INDEX_STORE_ENABLE=NO', build)
+        self.assertIn('--without-building', run)
+        self.assertIn('-retry-tests-on-failure -test-iterations 2', run)
+        self.assertNotRegex(layout, r'-(only|skip)-testing')
+
     def test_the_build_overlaps_the_boot_and_readiness_precedes_the_tests(self):
         # The harness builds while the Simulator boots
         # (build-for-testing never touches the device); the tests wait for the boot, then run what
@@ -241,16 +250,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
         self.assertIn('B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}', workflow)
         self.assertIn('B4APP_LAYOUT_DESTINATION: ${{ steps.simulator.outputs.destination }}', workflow)
         self.assertIn('set -euo pipefail\n          python3 Scripts/wait_layout_boot.py', workflow)
-        self.assertIn('timeout-minutes: 105', workflow[job:setup])
-
-    def test_ci_layout_build_skips_only_indexing_and_runs_the_full_bundle(self):
-        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        layout = workflow.split('      - &build-layout\n')[1].split('      - &layout-trace\n')[0]
-        build, run = layout.split('      - &layout-tests\n')
-        self.assertIn('--build-only -clonedSourcePackagesDirPath .spm COMPILER_INDEX_STORE_ENABLE=NO', build)
-        self.assertIn('--without-building', run)
-        self.assertIn('-retry-tests-on-failure -test-iterations 2', run)
-        self.assertNotRegex(layout, r'-(only|skip)-testing')
+        self.assertIn('timeout-minutes: 120', workflow[job:setup])
 
     def test_the_wrapper_builds_and_tests_in_separate_runs(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -344,7 +344,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
         trace = workflow.split('      - &layout-trace\n')[1].split('      - &upload-layout')[0]
         self.assertIn("steps.layout-tests.outcome != 'success' || steps.layout-tests.outputs.clean != 'true'", trace)
         self.assertIn("MAC_SETUP_STARTED: ${{ steps.select-xcode.outputs.started }}", trace)
-        self.assertIn("MAC_JOB_MINUTES: ${{ github.event_name == 'merge_group' && '120' || '105' }}", trace)
+        self.assertIn("MAC_JOB_MINUTES: '120'", trace)
         self.assertIn('python3 Scripts/collect_layout_trace.py "$B4APP_LAYOUT_SIMULATOR_UDID"', trace)
         self.assertIn("(github.event_name != 'pull_request' || !cancelled()) && "
                       "needs.scope.outputs.layout != 'false' && steps.simulator.outputs.udid != ''", trace)

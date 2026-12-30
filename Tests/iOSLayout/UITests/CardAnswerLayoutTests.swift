@@ -517,16 +517,17 @@ final class CardAnswerLayoutTests: XCTestCase {
   }
 
   @MainActor private func assertANewCardGrows(after change: String) throws {
-    // As above, but a thread asks only once, so each attempt is a new launch.
-    for _ in 0..<5 {
-      let app = launch()
+    // Each insertion needs a fresh launch. Stretch only an inconclusive sample as
+    // in the existing-card test, and measure against the duration actually drawn.
+    for duration in growthDurations {
+      let app = launch(growthDuration: duration)
       waitForLiveAnswers(app)
       let mark = uptime
       post(change)
       let growth = motion(app, since: mark).fromChange(by: 98)
       XCTAssertEqual(growth.frames.last?.cards.count, 4)
-      let look = growth.look(growth: 98)
-      if case .jumped(let how) = look { XCTFail(how) }
+      let look = growth.look(growth: 98, duration: duration)
+      if case .jumped(let how) = look { return XCTFail(how) }
       for gap in growth.gaps { XCTAssertEqual(gap, 10, accuracy: 1, "The space under a card") }
       if look == .eased { return }
     }

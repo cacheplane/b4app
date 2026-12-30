@@ -26,9 +26,12 @@ struct WorkNow: Equatable {
   /// Threads that are none of these and yet not quiet: a stopped turn not read, a card the owner hid, a turn on a
   /// Mac that is offline.
   var others = 0
+  /// Threads with a background task that runs, or failed and has not been seen.
+  var tasks = 0
 
   var isQuiet: Bool {
     waiting.isEmpty && failed.isEmpty && finished.isEmpty && working.isEmpty && others == 0
+      && tasks == 0
   }
 
   static func of(
@@ -40,6 +43,7 @@ struct WorkNow: Equatable {
     var now = WorkNow()
     for thread in threads where !thread.archived && thread.userDeletedAt == nil {
       let activity = thread.activity
+      if let activity, activity.runningTasks + activity.failedTasks > 0 { now.tasks += 1 }
       var item = Item(
         threadId: thread.id, turnId: activity?.latestTurnId,
         project: thread.environmentId.flatMap { names[$0] },

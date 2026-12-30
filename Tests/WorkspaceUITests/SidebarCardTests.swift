@@ -107,6 +107,38 @@
       await model.disconnect()
     }
 
+    /// The Mac's own list, lit: the light of a card is behind the card above it.
+    @Test func theListsLightGoesBehindTheCardAbove() async throws {
+      let model = try await ListFixture.model()
+      let list = SidebarList(
+        model: model, layout: model.sidebarLayout(filter: nil, collapsed: []), collapsed: .constant([])
+      )
+      .padding(.horizontal, SidebarRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth)
+      .environment(SidebarPeek())
+      // Lit from the first frame.
+      .environment(\._accessibilityReduceMotion, true)
+      let cards = model.sidebarLayout(filter: nil, collapsed: []).items.filter {
+        if case .card = $0 { true } else { false }
+      }
+      try #require(cards.count >= 2)
+      let height = NSHostingView(rootView: list).fittingSize.height
+      let middle = LLA.Metrics.sidebarWidth / 2
+      let down = SidebarPixels.colours(
+        of: list, in: CGRect(x: middle, y: 0, width: 0.25, height: height), scheme: .dark)
+      let fill = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .dark)
+      // The first gap: the fill, the upper card's line, the light of the lower one, and that one's line.
+      let first = try #require(down.firstIndex(of: fill))
+      func isLight(_ colour: SidebarPixels.RGB) -> Bool { colour.distance(to: fill) > 60 }
+      let gap = try #require(
+        down.indices.dropFirst(first).first { index in
+          index + 12 < down.count && down[index..<(index + 12)].allSatisfy(isLight)
+        }, "\(down)")
+      // Four pixels a point. The line and what is antialiased beside it, then 4 pt that hold nothing but the fill.
+      let above = down[(gap - 24)..<(gap - 6)]
+      #expect(above.allSatisfy { $0 == fill }, "\(Array(above))")
+      await model.disconnect()
+    }
+
     @Test func aLongTitleStaysOnOneLine() async throws {
       let model = try await ListFixture.model()
       var thread = try #require(model.threads.first { $0.id == "asks" })

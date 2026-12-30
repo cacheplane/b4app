@@ -357,8 +357,8 @@ final class BackgroundPageTests: XCTestCase {
       "LAYOUT_SCREEN": "background-notification", "LAYOUT_NOTICE": "healthy",
       "LAYOUT_OPEN_AT_LAUNCH": first.0, "LAYOUT_OPEN_PAGE_AT_LAUNCH": "1",
     ]
-    if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
     if countLayouts { app.launchEnvironment["LAYOUT_COUNT_LAYOUTS"] = "1" }
+    if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
     app.launch()
     XCTAssertTrue(pageTitle(app).appears(within: 60), "The launch opens the Background page")
     XCTAssertTrue(element(app, "background-page").appears(within: 10))

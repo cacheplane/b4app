@@ -69,3 +69,24 @@ struct HorizonGather: Equatable {
     return CGPoint(x: field.maxX - round + round * sin(angle), y: floor + round * cos(angle))
   }
 }
+
+/// The top of the curve, kept while there is none. A light on its way to the field, or under it, still comes from there
+/// when a long paste takes the room; and one that comes back has not to come from the page's own top.
+struct HeldTop: Equatable {
+  struct Place: Equatable {
+    var top: CGFloat
+    var isDrawn: Bool
+  }
+
+  private var last: CGFloat?
+  /// There has been none yet.
+  var isFirst: Bool { last == nil }
+
+  /// Where the curve is, and whether there is a horizon; nil before there has been one.
+  func place(_ top: CGFloat?, isGathered: Bool) -> Place? {
+    guard let place = top ?? last else { return nil }
+    return Place(top: place, isDrawn: top != nil || isGathered)
+  }
+
+  mutating func take(_ top: CGFloat?) { last = top ?? last }
+}

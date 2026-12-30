@@ -19,10 +19,10 @@ final class RowPreviewLayoutTests: XCTestCase {
     if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": "states", "LAYOUT_NOTICE": "healthy"]
+    app.launchEnvironment["LAYOUT_CARD_MOTION"] = "0"
     if let answer { app.launchEnvironment["LAYOUT_ANSWER"] = answer }
     if let briefDelay { app.launchEnvironment["LAYOUT_BRIEF_DELAY"] = "\(briefDelay)" }
     if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
-    app.launchEnvironment["LAYOUT_CARD_MOTION"] = "0"
     app.launch()
     XCTAssertTrue(card(app).appears(within: 60), "The approval's card is not shown")
     return app

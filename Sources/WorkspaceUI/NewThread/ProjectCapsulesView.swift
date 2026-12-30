@@ -5,8 +5,8 @@ import WorkspaceProtocol
 /// nothing here draws the page again.
 @MainActor @Observable final class CapsuleDesk {
   var shelf = CapsuleShelf()
-  /// The open one's box, on the page.
-  @ObservationIgnored var box: CGRect?
+  /// Each one's box when it was last open, on the page: one that is leaving is still there as the next comes.
+  @ObservationIgnored var boxes: [String: CGRect] = [:]
   /// The press that opened it is still being told to the page, which on an iPad hears it last.
   @ObservationIgnored private var isOpening = false
 
@@ -17,8 +17,15 @@ import WorkspaceProtocol
     Task { isOpening = false }
   }
 
+  /// From a box itself, which may still be on its way out: closing it never opens it.
+  func close(_ id: String) {
+    if shelf.open == id { shelf.close() }
+  }
+
   /// Whether a press on the page is the open box's own. One anywhere else closes it.
-  func holds(_ point: CGPoint) -> Bool { isOpening || box?.contains(point) == true }
+  func holds(_ point: CGPoint) -> Bool {
+    isOpening || shelf.open.flatMap { boxes[$0] }?.contains(point) == true
+  }
 }
 
 /// The threads' work, by project, and the threads whose latest turn completed.
@@ -62,6 +69,9 @@ struct ProjectCapsulesView: View {
   @State private var hasLanded = true
   /// They come onto the line with it, one after another, and not only fade in.
   @State private var comesWithLight = false
+  /// What VoiceOver is on, which goes with a press into the box and back out of it: what was pressed is gone.
+  @AccessibilityFocusState private var heard: Heard?
+  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @Environment(\.colorSchemeContrast) private var contrast
@@ -71,6 +81,8 @@ struct ProjectCapsulesView: View {
     @Environment(\.scenePhase) private var scenePhase
     private var isInFront: Bool { scenePhase == .active }
   #endif
+
+  private enum Heard: Hashable { case box(String), capsule(String) }
 
   private static let space = "project-capsules"
   private var shelf: CapsuleShelf { desk.shelf }
@@ -92,11 +104,11 @@ struct ProjectCapsulesView: View {
           let frame = CapsuleBox.frame(
             content: open.height, top: top, page: page, contentBottom: contentBottom)
           CapsuleBoxView(
-            model: model, open: open, isTurning: isInFront, close: { desk.press(open.id) }
+            model: model, open: open, isTurning: isInFront, close: { desk.close(open.id) }
           )
           .transition(growth(from: frames[open.id] ?? frame, to: frame))
-          .onChange(of: frame, initial: true) { desk.box = $1 }
-          .onDisappear { desk.box = nil }
+          .onChange(of: frame, initial: true) { desk.boxes[open.id] = $1 }
+          .accessibilityFocused($heard, equals: .box(open.id))
           .id(open.id)
         }
       }
@@ -131,6 +143,14 @@ struct ProjectCapsulesView: View {
     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     .onChange(of: model.projectWork, initial: true) { _, work in
       desk.shelf.update(work.capsules, finished: work.finished)
+    }
+    .onChange(of: shelf.open) { was, open in
+      guard voiceOver, isShown, let id = open ?? was else { return }
+      Task {
+        // Once it is there to be heard.
+        try? await Task.sleep(for: .milliseconds(400))
+        heard = open == nil ? .capsule(id) : .box(id)
+      }
     }
     // Its projects are done, or have room for capsules of their own.
     .onChange(of: shelf.open == CapsuleShelf.more && !rest(fitting).contains(where: \.isAtWork)) {
@@ -206,7 +226,7 @@ struct ProjectCapsulesView: View {
   /// Each says its finish for a moment, wherever it stands, also behind "+3".
   private var timers: some View {
     ForEach(shelf.notes.sorted { $0.key < $1.key }, id: \.key) { id, note in
-      Color.clear.accessibilityHidden(true).task(id: note) {
+      Color.clear.accessibilityHidden(true).task(id: "\(shelf.turn(of: id)) \(note)") {
         guard (try? await Task.sleep(for: CapsuleShelf.noteLasts)) != nil else { return }
         desk.shelf.endNote(id)
       }
@@ -231,6 +251,7 @@ struct ProjectCapsulesView: View {
     .transition(.opacity)
     .accessibilityLabel(spoken)
     .accessibilityValue("Collapsed")
+    .accessibilityFocused($heard, equals: .capsule(id))
     .accessibilityIdentifier("project-capsule-\(id)")
   }
 
@@ -423,6 +444,8 @@ private struct CapsuleBoxView: View {
         header.frame(maxWidth: .infinity).contentShape(Rectangle())
       }
       .buttonStyle(.plain)
+      // Esc, wherever the keys go: a press by key leaves them with the capsule, which has gone.
+      .keyboardShortcut(.cancelAction)
       .accessibilityLabel(open.isMore ? RestOfThem(open.projects).spoken : open.projects[0].spoken)
       .accessibilityValue("Expanded")
       .accessibilityIdentifier("project-capsule-\(open.id)")
@@ -447,9 +470,6 @@ private struct CapsuleBoxView: View {
       }
       .scrollBounceBehavior(.basedOnSize)
     }
-    #if os(macOS)
-      .onExitCommand(perform: close)
-    #endif
   }
 
   @ViewBuilder private var header: some View {

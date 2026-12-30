@@ -80,6 +80,15 @@ enum ComposerKey: Equatable {
       textView.isSelectable = enabled
       textView.setAccessibilityEnabled(enabled)
       textView.setAccessibilityLabel(label)
+      let actions = context.environment.showComposerOptions.map { show in
+        [
+          NSAccessibilityCustomAction(name: "Show options") {
+            show()
+            return true
+          }
+        ]
+      }
+      textView.setAccessibilityCustomActions(actions)
     }
 
     func sizeThatFits(

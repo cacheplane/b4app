@@ -126,8 +126,8 @@ nonisolated enum CardMetrics {
   static let vertical: CGFloat = 10
   /// Under a command.
   static let underCommand: CGFloat = 6
-  /// The least width of a row that shows when its step ran as well as for how long.
-  static let trackedRow: CGFloat = 440
+  /// The least width of a row that shows when its step ran as well as for how long: its words keep half of it.
+  static let trackedRow: CGFloat = 480
 }
 
 /// The whole turn as a thin line, with a bar where the step ran.
@@ -234,10 +234,13 @@ struct CardStepRow<Mark: View>: View {
       if let time {
         Spacer(minLength: 0)
         if tracked { StepTrack(time: time) }
-        Text(ActivityTime.clock(time.seconds)).font(LLAFont.small).monospacedDigit()
-          .foregroundStyle(time.isLongest ? LLA.Color.ink : LLA.Color.muted).fixedSize()
-          // One width for every step, so that the tracks line up.
-          .frame(minWidth: 44, alignment: .trailing)
+        // One width for every step, so that the tracks line up.
+        Text(time.widest).hidden().fixedSize().frame(minWidth: 44)
+          .overlay(alignment: .trailing) {
+            Text(ActivityTime.clock(time.seconds)).fixedSize()
+              .foregroundStyle(time.isLongest ? LLA.Color.ink : LLA.Color.muted)
+          }
+          .font(LLAFont.small).monospacedDigit()
       }
     }
     .padding(.vertical, LLA.Space.xs + 1)

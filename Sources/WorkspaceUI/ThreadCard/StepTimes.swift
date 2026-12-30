@@ -15,13 +15,16 @@ struct StepTimes: Equatable, Sendable {
   var stretches: [Stretch]
   /// Longer than every other step.
   var isLongest = false
+  /// As wide as the widest clock of the turn's steps, so that all of them take one width.
+  var widest = "0:00"
 
   /// By `TurnPlan.Step.id`; a step with no work of its own has none, and its time is with the step before it.
   /// `said`: the turn's messages drawn outside its plan, whose writing is their step's work too. Empty where a
   /// time would be a guess (`DenseTranscript.duration`), while agents still work or where one outlived the
-  /// turn, and unless at least two steps have one.
+  /// turn, where nobody knows how it ended (its line has no total either), and unless at least two steps have one.
   static func of(_ plan: TurnPlan, said: [DisplayItem] = [], turn: Turn?) -> [String: StepTimes] {
-    guard let turn, !DenseTranscript.hasOpenWork(turn), let whole = DenseTranscript.duration(of: turn),
+    guard let turn, turn.outcome != nil, !DenseTranscript.hasOpenWork(turn),
+      let whole = DenseTranscript.duration(of: turn),
       whole > 0,
       let start = Timestamp.date(from: turn.createdAt), let end = Timestamp.date(from: turn.updatedAt)
     else { return [:] }
@@ -45,6 +48,11 @@ struct StepTimes: Equatable, Sendable {
       times[stretch.step]?.stretches.append(Stretch(from: stretch.at / length, to: to / length))
     }
     guard times.count > 1 else { return [:] }
+    let clocks = times.values.map {
+      ActivityTime.clock($0.seconds).map { $0.isNumber ? "0" : String($0) }.joined()
+    }
+    let widest = clocks.max { $0.count < $1.count } ?? ""
+    for id in times.keys { times[id]?.widest = widest }
     let most = times.values.map(\.seconds).max()
     let longest = times.filter { $0.value.seconds == most }
     if longest.count == 1, let id = longest.first?.key { times[id]?.isLongest = true }

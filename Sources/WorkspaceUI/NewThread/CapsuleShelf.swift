@@ -15,6 +15,9 @@ struct CapsuleShelf: Equatable {
   private var finishes: [String: [String]] = [:]
   /// What was being said as the pointer came or one opened; nil with neither.
   private var held: [String: [String]]?
+  /// Whose time is up while they are held.
+  private var over: Set<String> = []
+  private var turns: [String: Int] = [:]
   private var isUnderPointer = false
 
   private var isHeld: Bool { isUnderPointer || open != nil }
@@ -25,6 +28,9 @@ struct CapsuleShelf: Equatable {
       titles.count > 1 ? "\(titles.count) finished" : "\(Self.cut(titles[0])) finished"
     }
   }
+
+  /// Which of the notes a capsule has had this is: two in the same words each have a time of their own.
+  func turn(of id: String) -> Int { turns[id] ?? 0 }
 
   private static func cut(_ title: String) -> String {
     title.count > 32 ? title.prefix(31) + "…" : title
@@ -62,9 +68,11 @@ struct CapsuleShelf: Equatable {
   }
 
   mutating func endNote(_ id: String) {
+    guard !over.contains(id) else { return }
     let said = held?[id]?.count ?? finishes[id]?.count ?? 0
     let left = Array((finishes[id] ?? []).dropFirst(said))
     finishes[id] = left.isEmpty ? nil : left
+    if held == nil { turns[id, default: 0] += 1 } else { over.insert(id) }
     arrange()
   }
 
@@ -76,6 +84,8 @@ struct CapsuleShelf: Equatable {
       return
     }
     held = nil
+    for id in over { turns[id, default: 0] += 1 }
+    over = []
     var now = latest
     // One whose last agent finished stays where it was until that has been said.
     for (place, was) in capsules.enumerated()

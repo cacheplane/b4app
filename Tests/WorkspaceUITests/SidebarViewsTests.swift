@@ -134,6 +134,32 @@
       await model.disconnect()
     }
 
+    /// The same in the hosted list: the step moves on and the card's Allow once takes the press that follows it.
+    @Test func anAnswerIsTakenRightAfterAStepFinishes() async throws {
+      let transport = ScriptedTransport()
+      transport.script(.requestRespond, [.hold])
+      let (model, _) = try await Self.briefed(transport)
+      var busy = ListFixture.thread(
+        "busy", "Pricing page research", environment: nil, turn: "t6", status: .running, at: 50)
+      busy.activity?.planProgress = .init(done: 1, total: 5)
+      model.threads.append(busy)
+      let peek = SidebarPeek()
+      let screen = HostedScreen(
+        ListProbe(model: model, peek: peek, holdInterval: 0.3), size: CGSize(width: 240, height: 500))
+      defer { screen.close() }
+      func says(_ step: String) -> Bool {
+        screen.elements.contains { $0.identifier == "thread-row" && $0.label?.contains(step) == true }
+      }
+      try await screen.until("the hold's end") { !peek.listHeld && says("step 2 of 5") }
+      let index = try #require(model.threads.firstIndex { $0.id == "busy" })
+      model.threads[index].activity?.planProgress = .init(done: 2, total: 5)
+      try screen.layout("the next step") { says("step 3 of 5") }
+      #expect(!peek.listHeld)
+      #expect(try Self.perform("Allow once", in: screen, on: "thread-card"))
+      #expect(await Self.answerStarted(model, transport))
+      await model.disconnect()
+    }
+
     /// Pictures of the strip in the rows, with `B4APP_SNAPSHOT_DIR` set.
     @Test func planPictures() async throws {
       guard let directory = ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] else { return }

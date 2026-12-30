@@ -187,8 +187,9 @@ extension DenseTranscript {
       if line.canOpen, open.contains(key) {
         if case .failed(let cause?) = line.ending { entries.append(.cause(group: key, cause)) }
         entries += opened(
-          key: key, folded: work.folded, said: work.visible, plan: work.plan, turn: turn, open: open,
-          rows: rows)
+          key: key, folded: work.folded, said: work.visible, plan: work.plan, turn: turn,
+          timed: line.seconds != nil,
+          open: open, rows: rows)
       }
     }
     return entries + systems.map(Entry.item)
@@ -240,11 +241,11 @@ extension DenseTranscript {
   /// The opened line's rows: the steps, each with its messages under it and, once it is open, its work among
   /// them; or, with no steps to file it under, the latest work.
   private static func opened(
-    key: String, folded: [DisplayItem], said: [DisplayItem], plan: TurnPlan?, turn: Turn?, open: Set<String>,
-    rows: Rows
+    key: String, folded: [DisplayItem], said: [DisplayItem], plan: TurnPlan?, turn: Turn?, timed: Bool,
+    open: Set<String>, rows: Rows
   ) -> [Entry] {
     var entries: [Entry] = []
-    let times = plan.map { StepTimes.of($0, said: said, turn: turn) } ?? [:]
+    let times = timed ? plan.map { StepTimes.of($0, said: said, turn: turn) } ?? [:] : [:]
     for step in plan?.steps ?? [] {
       let canOpen = step.items.contains(where: isWork)
       entries.append(

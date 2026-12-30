@@ -168,6 +168,49 @@ import WorkspaceProtocol
     #expect(Self.say(Self.greeter(then: 1), both) == "Fresh from hub")
   }
 
+  /// Two loose threads one after the other, and any two items whose first words would be the same.
+  @Test func newsIsNotInTheSameWordsTwiceRunning() {
+    func said(_ work: (String) -> WorkNow) -> [String] {
+      let greeter = Self.greeter()
+      return ["a", "b", "c"].map { Self.say(greeter, work($0)) }
+    }
+    #expect(
+      said { WorkNow(waiting: [Self.item($0, nil)]) } == ["One needs you", "One is waiting", "One needs you"])
+    #expect(
+      said { WorkNow(failed: [Self.item($0, nil)]) } == [
+        "One hit a snag", "One ran into trouble", "One hit a snag",
+      ])
+    #expect(
+      said { WorkNow(finished: [Self.item($0, nil)]) } == ["One finished", "One wrapped up", "One finished"])
+    let two = { WorkNow(waiting: [Self.item($0), Self.item("z", "b4app", turn: $0)]) }
+    #expect(said(two) == ["2 need you", "2 are waiting", "2 need you"])
+  }
+
+  /// A thread that asks again in the same turn moved on in between.
+  @Test func asksAgainIsNews() {
+    let greeter = Self.greeter(then: 0)
+    let asked = Self.item("a", at: Self.at(12))
+    #expect(Self.say(greeter, WorkNow(waiting: [asked])) == "hub needs you")
+    #expect(Self.isClock(Self.say(greeter, WorkNow(waiting: [asked]))))
+    #expect(Self.say(greeter, WorkNow(waiting: [Self.item("a", at: Self.at(12, 30))])) == "hub needs you")
+  }
+
+  /// "Just landed" is true for an hour, and "overnight" until noon.
+  @Test func whenItFinishedStopsBeingSaid() {
+    func next(_ end: Date, at now: Date) -> Greeting {
+      let work = WorkNow(finished: [Self.item("a", nil, at: end)])
+      let greeting = Self.greeter().next(at: now, calendar: Self.calendar, work: work)
+      #expect(greeting.isTrue(of: work, at: now))
+      #expect(greeting.claim?.until.map { greeting.isTrue(of: work, at: $0) } != true)
+      return greeting
+    }
+    let landed = next(Self.at(12, 40), at: Self.at(13))
+    #expect(landed.text == "One just landed" && landed.claim?.until == Self.at(13, 40))
+    let night = next(Self.at(23, 10, day: 28), at: Self.at(8))
+    #expect(night.text == "One finished overnight" && night.claim?.until == Self.at(12))
+    #expect(next(Self.at(10), at: Self.at(13)).claim?.until == nil)
+  }
+
   // MARK: The work
 
   @Test func theWorkIsSaidAboutOneTimeInThree() {
@@ -193,6 +236,7 @@ import WorkspaceProtocol
   @Test func quietIsSaidOnlyWhenAllIsQuiet() {
     let quiet = Set((0..<9).map { Self.say(Self.greeter([0, $0]), WorkNow()) })
     #expect(quiet == ["All quiet", "All caught up", "A blank page"])
+    #expect(!WorkNow(tasks: 1).isQuiet)
     let greeter = Self.greeter(then: 0)
     let unread = WorkNow(finished: [Self.item("a")])
     #expect(Self.say(greeter, unread) == "Fresh from hub")
@@ -205,6 +249,18 @@ import WorkspaceProtocol
     let said = (0..<300).map { _ in Self.say(greeter, work) }
     #expect(zip(said, said.dropFirst()).allSatisfy { $0 != $1 })
     #expect(said.contains("One agent on it"))
+  }
+
+  /// The hour's own words take the place of a claim, but not words that were just said, and they count as said.
+  @Test func thePlainWordsAreNotSaidTwiceRunning() {
+    let greeter = Self.greeter()
+    #expect(greeter.settle(at: Self.at(8), calendar: Self.calendar).text == "Good morning")
+    #expect(greeter.settle(at: Self.at(8), calendar: Self.calendar).text == "What’s first?")
+    for _ in 0..<20 {
+      let greeter = Greeter()
+      let settled = greeter.settle(at: Self.at(8), calendar: Self.calendar).text
+      #expect(Self.say(greeter, nil, at: Self.at(8)) != settled)
+    }
   }
 
   @Test func withNothingKnownThereIsOnlyTheClock() {
@@ -264,6 +320,21 @@ import WorkspaceProtocol
     #expect(Set(now.working.map(\.project)) == ["b4app", "Marketing site"])
   }
 
+  @Test func aBackgroundTaskIsNotQuiet() {
+    func thread(_ change: (inout ThreadActivity) -> Void) -> ConversationThread {
+      var thread = ListFixture.thread(
+        "q", "Quiet", environment: nil, turn: "t", status: .terminal, outcome: .completed, read: "t", at: 1)
+      if var activity = thread.activity {
+        change(&activity)
+        thread.activity = activity
+      }
+      return thread
+    }
+    #expect(Self.work([thread { _ in }]).isQuiet)
+    #expect(!Self.work([thread { $0.runningTasks = 1 }]).isQuiet)
+    #expect(!Self.work([thread { $0.failedTasks = 1 }]).isQuiet)
+  }
+
   @Test func aStoppedTurnAndAHiddenCardAreNotNews() {
     let stopped = ListFixture.thread(
       "s", "Stopped", environment: nil, turn: "t", status: .terminal, outcome: .cancelled, at: 1)
@@ -313,10 +384,26 @@ import WorkspaceProtocol
       try await screen.until("the hour's own") { !Self.greets(screen).contains("b4app") }
       let words = Self.greets(screen)
       #expect(Greeter.clock.contains { "New thread. " + $0.words[0] == words }, "\(words)")
+      #expect(model.greeter.next(at: .now, calendar: .current, work: nil).text != words.dropFirst(12))
       // It does not come back with the thread.
       model.threads = threads
       try await Task.sleep(for: .milliseconds(200))
       #expect(Self.greets(screen) == words)
+      await model.disconnect()
+    }
+
+    /// By itself, with nothing else happening.
+    @Test func whatIsNoLongerNewGivesWay() async throws {
+      let model = try await ListFixture.model()
+      let claim = Greeting.Claim(kind: .finished, threadIds: ["unread"], until: .now.addingTimeInterval(4))
+      let screen = HostedScreen(
+        NewThreadView(model: model, greeting: Greeting(text: "One just landed", claim: claim)),
+        size: CGSize(width: 720, height: 480))
+      defer { screen.close() }
+      try await screen.until("the greeting") { Self.greets(screen) == "New thread. One just landed" }
+      try await screen.until("the hour's own", timeout: .seconds(20)) {
+        !Self.greets(screen).contains("landed")
+      }
       await model.disconnect()
     }
   #endif
