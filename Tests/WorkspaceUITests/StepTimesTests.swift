@@ -93,6 +93,8 @@ import WorkspaceProtocol
     #expect(StepTimes.of(lone, turn: F.ended()).isEmpty && StepTimes.of(loose, turn: F.ended()).isEmpty)
     for turn in [
       nil, F.turn(), F.ended(openWork: 1), F.ended(submission: .unknown), F.ended(took: 0),
+      // Its line says "Outcome unknown" with no total to hold them against.
+      F.ended(nil, took: 100),
     ] {
       #expect(StepTimes.of(plan, turn: turn).isEmpty, "\(String(describing: turn))")
     }

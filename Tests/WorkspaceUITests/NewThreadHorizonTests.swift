@@ -92,11 +92,13 @@
     }
 
     /// How far from the page's colour it is just under the field, at its middle.
-    private static func gathered(_ screen: HostedScreen, scheme: ColorScheme) throws -> Int {
+    private static func gathered(
+      _ screen: HostedScreen, scheme: ColorScheme, height: CGFloat = size.height, x: CGFloat = 450
+    ) throws -> Int {
       let page = SidebarPixels.RGB(LLA.Palette.bg, scheme)
       // The send button's bottom is 6 pt over the field's.
-      let bottom = size.height - (try #require(screen.frame("send"))).minY + 6
-      let points = stride(from: bottom + 2, through: bottom + 12, by: 0.5).map { CGPoint(x: 450, y: $0) }
+      let bottom = height - (try #require(screen.frame("send"))).minY + 6
+      let points = stride(from: bottom + 2, through: bottom + 12, by: 0.5).map { CGPoint(x: x, y: $0) }
       return SidebarPixels.rgb(of: screen.window.host, at: points).compactMap { $0?.distance(to: page) }.max()
         ?? 0
     }
@@ -193,7 +195,7 @@
       // From the first drawing: no flash of it as the screen opens.
       for _ in 0..<20 {
         #expect(Self.light(screen, scheme: .dark) <= 2)
-        try await Task.sleep(for: .milliseconds(10))
+        await screen.passHalfAFrame()
       }
       try await screen.until("the field") { screen.has("send") }
       #expect(Self.light(screen, scheme: .dark) <= 2)
@@ -214,12 +216,179 @@
         defer { screen.close() }
         screen.window.appearance = NSAppearance(named: .darkAqua)
         try await screen.until("the row") { screen.has("picker-model") && screen.has("send") }
+        // The light is there in the one and not in the other, or this would say nothing.
+        try await screen.until("the light, or none") {
+          let light =
+            (try? Self.gathered(screen, scheme: .dark, height: size.height, x: size.width / 2)) ?? -1
+          return plain ? (0...6).contains(light) : light > 10
+        }
         return ["new-thread", "composer", "send", "picker-place", "picker-model"].map { screen.frame($0) }
       }
       let with = try await frames(plain: false)
       let without = try await frames(plain: true)
       #expect(with == without, "\(with) and \(without)")
       #expect(with.compactMap { $0 }.count >= 4)
+      await model.disconnect()
+    }
+
+    @Observable final class Light {
+      var top: CGFloat? = 300
+      var isGathered = false
+      var zone = "America/Los_Angeles"
+    }
+
+    private struct Lit: View {
+      let light: Light
+      var moment = Date(timeIntervalSince1970: 1_798_573_800)
+      var body: some View {
+        NewThreadHorizon(
+          top: light.top, field: CGRect(x: 150, y: 60, width: 600, height: 44), isGathered: light.isGathered,
+          moment: moment
+        )
+        .environment(\.timeZone, TimeZone(identifier: light.zone) ?? .gmt)
+        .background(LLA.Color.bg)
+      }
+    }
+
+    private func lit(_ light: Light) -> HostedScreen {
+      SystemMotion.on()
+      let screen = HostedScreen(Lit(light: light), size: CGSize(width: 900, height: 400))
+      screen.window.appearance = NSAppearance(named: .darkAqua)
+      return screen
+    }
+
+    /// The height of the line at the page's middle; nil with none.
+    private static func line(_ screen: HostedScreen) -> CGFloat? {
+      let page = SidebarPixels.RGB(LLA.Palette.bg, .dark)
+      let colours = SidebarPixels.column(of: screen.window.host, x: 450)
+      let far = colours.enumerated().map { ($0, $1?.distance(to: page) ?? 0) }.max { $0.1 < $1.1 }
+      return far.flatMap { $0.1 > 40 ? CGFloat($0.0) / SidebarPixels.scale : nil }
+    }
+
+    /// It is seen on its way there and back, going only the one way, and takes the time it should.
+    @Test func itTravelsToTheFieldAndBack() async throws {
+      let light = Light()
+      let screen = lit(light)
+      defer { screen.close() }
+      try await screen.until("the line") { Self.line(screen) != nil }
+      for (isGathered, end) in [(true, 104.0), (false, 300.0)] {
+        light.isGathered = isGathered
+        var seen: [CGFloat] = []
+        let start = ContinuousClock.now
+        // A busy machine may begin it late.
+        while ContinuousClock.now - start < .milliseconds(1500)
+          || abs((seen.last ?? 0) - end) > 2 && ContinuousClock.now - start < .seconds(10)
+        {
+          screen.window.host.layoutSubtreeIfNeeded()
+          if let y = Self.line(screen) { seen.append(y) }
+          await screen.passHalfAFrame()
+        }
+        #expect(abs((seen.last ?? 0) - end) <= 2, "\(seen)")
+        #expect(seen.contains { $0 > 130 && $0 < 270 }, "\(seen)")
+        #expect(
+          zip(seen, seen.dropFirst()).allSatisfy { isGathered ? $1 <= $0 + 2 : $1 >= $0 - 2 }, "\(seen)")
+      }
+    }
+
+    /// As the keyboard leaves a very short window: the room comes back in a movement, and the curve is in its place.
+    @Test func itDoesNotDropInFromTheTop() async throws {
+      let light = Light()
+      light.top = nil
+      let screen = lit(light)
+      defer { screen.close() }
+      for top in [280.0, 300] {
+        try await Task.sleep(for: .milliseconds(100))
+        withAnimation(.linear(duration: 0.4)) { light.top = top }
+        let start = ContinuousClock.now
+        while ContinuousClock.now - start < .milliseconds(600) {
+          screen.window.host.layoutSubtreeIfNeeded()
+          if let y = Self.line(screen) { #expect(y > 270) }
+          await screen.passHalfAFrame()
+        }
+        #expect(Self.line(screen) != nil)
+        withAnimation(.linear(duration: 0.1)) { light.top = nil }
+        try await screen.until("none") { Self.line(screen) == nil }
+      }
+    }
+
+    /// A Mac carried to another zone has that sky at once: noon in Los Angeles is a night in Tokyo.
+    @Test func anotherTimeZoneIsAnotherSky() async throws {
+      let light = Light()
+      let screen = lit(light)
+      defer { screen.close() }
+      func colour() -> SidebarPixels.RGB? {
+        guard let y = Self.line(screen) else { return nil }
+        return SidebarPixels.column(of: screen.window.host, x: 450)[Int(y * SidebarPixels.scale)]
+      }
+      try await screen.until("day") { colour().map { $0.green > 200 } == true }
+      light.zone = "Asia/Tokyo"
+      try await screen.until("night") { colour().map { $0.green < 200 && $0.blue > $0.green } == true }
+    }
+
+    /// Its glow ends before the page does, where an iPhone's title or a wide iPad's window would cut it.
+    @Test(arguments: [
+      (CGSize(width: 402, height: 500), 74.0, false), (CGSize(width: 1366, height: 700), 658, true),
+    ])
+    func itHasNoEdge(_ size: CGSize, _ top: Double, _ shaded: Bool) throws {
+      let page = SidebarPixels.RGB(LLA.Palette.bg, .dark)
+      let light = NewThreadHorizon(
+        top: top, shaded: shaded, moment: Date(timeIntervalSince1970: 1_798_573_800)
+      )
+      .frame(width: size.width, height: size.height).background(LLA.Color.bg)
+      for y in [0.4, size.height - 0.4] {
+        let rows = SidebarPixels.colours(
+          of: light, in: CGRect(x: 0, y: y < 1 ? 0 : size.height - 0.5, width: size.width, height: 0.5),
+          scheme: .dark)
+        #expect(!rows.isEmpty)
+        #expect((rows.map { $0.distance(to: page) }.max() ?? 99) <= 3)
+      }
+    }
+
+    /// Nor do its sides, with the sun just up at the left or going down at the right: an iPhone on its side cuts
+    /// them where its camera is.
+    @Test(arguments: [8, 16.4])
+    func itHasNoEdgeAtTheSides(_ hour: Double) throws {
+      let page = SidebarPixels.RGB(LLA.Palette.bg, .dark)
+      let size = CGSize(width: 750, height: 300)
+      let zone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+      // Midnight there on 30 December.
+      let moment = Date(timeIntervalSince1970: 1_798_617_600 + hour * 3600)
+      let light = NewThreadHorizon(top: 230, shaded: false, moment: moment)
+        .environment(\.timeZone, zone)
+        .frame(width: size.width, height: size.height).background(LLA.Color.bg)
+      for x in [0, size.width - 0.5] {
+        let side = SidebarPixels.colours(
+          of: light, in: CGRect(x: x, y: 0, width: 0.5, height: size.height), scheme: .dark)
+        #expect((side.map { $0.distance(to: page) }.max() ?? 99) <= 3, "\(x)")
+      }
+    }
+
+    /// Why a start failed goes under the field with the options to fix it, and the horizon stays clear of them.
+    @Test func aFailedStartIsClearOfTheHorizon() async throws {
+      let transport = ScriptedTransport()
+      let model = try await Phone.macModel(transport)
+      transport.script(.threadStart, [.failure(WorkspaceError(.internalError, "The folder is gone."))])
+      let size = CGSize(width: 900, height: 420)
+      let screen = HostedScreen(Self.newThread(model), size: size)
+      defer { screen.close() }
+      screen.window.appearance = NSAppearance(named: .darkAqua)
+      try await screen.until("the field") { screen.has("send") }
+      model.newThreadDraft.text = "Find the flaky test"
+      await model.newThreadDraft.send()
+      #expect(model.newThreadDraft.statusIsFailure)
+      screen.click(at: CGPoint(x: 20, y: 20))
+      try await screen.until("at rest, with why") { screen.has("new-thread-status") }
+      let words = size.height - (try #require(screen.frame("new-thread-status"))).minY
+      try await Task.sleep(for: .milliseconds(1200))
+      let page = SidebarPixels.RGB(LLA.Palette.bg, .dark)
+      let heights = Array(stride(from: words + 1, to: size.height, by: 0.5))
+      let colours = SidebarPixels.rgb(of: screen.window.host, at: heights.map { CGPoint(x: 450, y: $0) })
+      let line = try #require(
+        zip(heights, colours).max {
+          ($0.1?.distance(to: page) ?? 0) < ($1.1?.distance(to: page) ?? 0)
+        })
+      #expect((line.1?.distance(to: page) ?? 0) > 40)
+      #expect(line.0 >= words + LLA.Space.xl - 2, "\(line) and \(words)")
       await model.disconnect()
     }
 

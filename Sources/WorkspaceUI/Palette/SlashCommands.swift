@@ -110,7 +110,8 @@ final class SlashController {
     }
   }
 
-  private func close() {
+  /// The list goes and the draft stays as it is.
+  func close() {
     guard state != .closed || !token.isEmpty || selection != nil || failure != nil else { return }
     state = .closed
     token = ""
@@ -241,6 +242,9 @@ final class SlashController {
   /// Completions are up: there is something to pick. A token nothing answers to shows nothing, and
   /// the draft is then an ordinary message.
   var isShowing: Bool { state != .closed && !items.isEmpty }
+
+  /// Where the list is, on its screen.
+  @ObservationIgnored var frame = CGRect.null
 
   var selected: Item? {
     let items = self.items
@@ -541,6 +545,11 @@ private struct SlashCompletionsLayer: View {
         let above = fit.above
         SlashCompletions(slash: shown.slash, height: fit.height, heights: heights, choose: shown.choose)
           .frame(width: field.width)
+          .onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .named(Self.space))
+          } action: {
+            shown.slash.frame = $0
+          }
           .transition(
             .opacity.combined(with: .scale(scale: 0.98, anchor: above ? .bottomLeading : .topLeading))
           )
@@ -551,9 +560,11 @@ private struct SlashCompletionsLayer: View {
             height: above ? max(field.minY - SlashFit.gap + fit.overField, 0) : nil, alignment: .bottom)
       }
     }
+    .coordinateSpace(.named(Self.space))
     .animation(animation, value: isShowing)
   }
 
+  private static let space = "slash-list"
   private var isShowing: Bool { shown?.slash.isShowing == true }
 
   private var animation: Animation? {

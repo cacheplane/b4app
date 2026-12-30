@@ -665,6 +665,10 @@
       try window.press("inspector-toggle")
       try await window.until("the closed panel", left: false, right: false)
       try check(["sidebar-toggle", "command-center", "inspector-toggle"])
+      // The columns have their places before the list has slid away from over them.
+      try await window.screen.until("the slide to end") {
+        (try? window.hit(CGPoint(x: 122, y: 26))) is ChromeDragStrip.Handle
+      }
       // Where New thread was, beside the list's toggle.
       for x in [CGFloat(122), 134, 146, 200] { try empty(x) }
       try empty(1200)

@@ -29,7 +29,7 @@ import Testing
     for hour in ["03:00", "12:00", "22:30"] {
       let (date, timeZone) = Self.at("\(day) \(hour)", zone)
       let sun = SunDay.around(date, in: timeZone)
-      let half = try #require(sun.half)
+      let half = sun.half
       #expect(
         abs(sun.noon.addingTimeInterval(-half).timeIntervalSince(Self.at("\(day) \(rises)", zone).0)) < 240)
       #expect(
@@ -81,6 +81,67 @@ import Testing
     }
   }
 
+  /// Nor where the sun stops setting or rising for a season, over the days on which that begins and ends: the bright
+  /// spot does not leap from one side to the other at midnight.
+  @Test(arguments: [
+    "2026-02-12", "2026-04-16", "2026-06-18", "2026-08-20", "2026-10-22", "2026-12-18",
+  ])
+  func nothingJumpsWhereTheSunStaysUpOrDown(_ day: String) {
+    for zone in ["Arctic/Longyearbyen", "Antarctica/Casey", "America/Nome", "Antarctica/McMurdo"] {
+      let (start, timeZone) = Self.at("\(day) 00:00", zone)
+      var last = HorizonSky.at(start, in: timeZone)
+      for minute in 1...(10 * 1440) {
+        let sky = HorizonSky.at(start.addingTimeInterval(Double(minute) * 60), in: timeZone)
+        guard Self.near(sky.tones, last.tones), abs(sky.spot - last.spot) < 0.03 else {
+          Issue.record("\(zone), minute \(minute): \(last) to \(sky)")
+          break
+        }
+        last = sky
+      }
+    }
+  }
+
+  /// A sunrise or a sunset is never the red of a failure, on the way there and back too. By the eye's measure (OKLab)
+  /// 0.02 is just seen, and the sunrise's orange is 0.063 away.
+  @Test(arguments: [
+    ("America/Los_Angeles", "2026-12-29"), ("Atlantic/Reykjavik", "2026-06-10"),
+    ("Arctic/Longyearbyen", "2026-10-22"), ("Arctic/Longyearbyen", "2026-04-16"),
+  ])
+  func neverTheRedOfAFailure(_ zone: String, _ day: String) {
+    let (start, timeZone) = Self.at("\(day) 00:00", zone)
+    var nearest = 1.0
+    for minute in stride(from: 0, to: 10 * 1440, by: 2) {
+      let line = HorizonSky.at(start.addingTimeInterval(Double(minute) * 60), in: timeZone).tones.line
+      for red in [LLA.Palette.danger.light, LLA.Palette.danger.dark] {
+        nearest = min(nearest, Self.apart(line, red))
+      }
+    }
+    #expect(nearest >= 0.055)
+  }
+
+  private static func apart(_ a: UInt32, _ b: UInt32) -> Double {
+    func lab(_ colour: UInt32) -> [Double] {
+      let light = [16, 8, 0].map { shift -> Double in
+        let part = Double(colour >> shift & 0xFF) / 255
+        return part <= 0.04045 ? part / 12.92 : pow((part + 0.055) / 1.055, 2.4)
+      }
+      func times(_ rows: [[Double]], _ column: [Double]) -> [Double] {
+        rows.map { row in zip(row, column).reduce(0) { $0 + $1.0 * $1.1 } }
+      }
+      let cones = times(
+        [
+          [0.4122214708, 0.5363325363, 0.0514459929], [0.2119034982, 0.6806995451, 0.1073969566],
+          [0.0883024619, 0.2817188376, 0.6299787005],
+        ], light)
+      return times(
+        [
+          [0.2104542553, 0.7936177850, -0.0040720468], [1.9779984951, -2.4285922050, 0.4505937099],
+          [0.0259040371, 0.7827717662, -0.8086757660],
+        ], cones.map { cbrt($0) })
+    }
+    return zip(lab(a), lab(b)).reduce(0) { $0 + pow($1.0 - $1.1, 2) }.squareRoot()
+  }
+
   @Test func whereTheSunDoesNotRiseOrSet() {
     let zone = "Arctic/Longyearbyen"
     for hour in ["00:30", "06:00", "12:00", "18:00"] {
@@ -90,13 +151,14 @@ import Testing
     }
   }
 
-  /// Every zone the system lists has a city; one without counts as the equator at its offset.
+  /// Nearly every zone the system lists has a city: one that a new system adds waits here for its own. One without
+  /// counts as the equator at its offset.
   @Test func everyTimeZoneHasAPlace() throws {
     let without = TimeZone.knownTimeZoneIdentifiers.filter { ZoneCities.all[$0] == nil }
-    #expect(without == ["GMT"])
+    #expect(without.count <= 5, "\(without)")
     let zone = try #require(TimeZone(secondsFromGMT: -5 * 3600))
     let noon = SunDay.around(Date(timeIntervalSince1970: 1_798_570_800), in: zone)
-    let half = try #require(noon.half)
+    let half = noon.half
     #expect(abs(half - 6 * 3600) < 600)
     let local = (noon.noon.timeIntervalSince1970 - 5 * 3600).truncatingRemainder(dividingBy: 86400)
     #expect(abs(local - 12 * 3600) < 1200)

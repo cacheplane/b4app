@@ -37,7 +37,7 @@ struct UsagePace: Equatable, Sendable {
     return pace
   }
 
-  /// "in about 50m", "in about 1h 40m", "about Wed": to 5 minutes under an hour and 10 under a day, by what it
+  /// "in about 50m", "in about 1h 40m", "about Wed", "about Jan 5": to 5 minutes under an hour and 10 under a day, by what it
   /// rounds to, so that 59 minutes is an hour.
   static func when(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
     let minutes = date.timeIntervalSince(now) / 60
@@ -50,7 +50,12 @@ struct UsagePace: Equatable, Sendable {
     var style = Date.FormatStyle(
       date: .omitted, time: .omitted, locale: calendar.locale ?? .current, calendar: calendar)
     style.timeZone = calendar.timeZone
-    return "about \(date.formatted(style.weekday(.abbreviated)))"
+    let days = calendar.dateComponents(
+      [.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)
+    ).day
+    // From a week on, a day's name is also a nearer day's, today's to begin with.
+    style = (days ?? 0) < 7 ? style.weekday(.abbreviated) : style.month(.abbreviated).day()
+    return "about \(date.formatted(style))"
   }
 
   /// What the line by the owner's name says of the connection that runs out first.
@@ -63,7 +68,8 @@ struct UsagePace: Equatable, Sendable {
     /// For a sidebar too narrow for `full`.
     var short: String { name + rest }
     /// `short` after the name, which is what gives way when even that is too long.
-    var rest: String { when.hasPrefix("in ") ? ": \(when.dropFirst(3)) left" : ": until \(when)" }
+    var rest: String { ": \(left)" }
+    var left: String { when.hasPrefix("in ") ? "\(when.dropFirst(3)) left" : "until \(when)" }
   }
 
   static func soonest(

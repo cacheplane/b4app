@@ -241,7 +241,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
         self.assertIn('B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}', workflow)
         self.assertIn('B4APP_LAYOUT_DESTINATION: ${{ steps.simulator.outputs.destination }}', workflow)
         self.assertIn('set -euo pipefail\n          python3 Scripts/wait_layout_boot.py', workflow)
-        self.assertIn('timeout-minutes: 90', workflow[job:setup])
+        self.assertIn('timeout-minutes: 120', workflow[job:setup])
 
     def test_the_wrapper_builds_and_tests_in_separate_runs(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -335,7 +335,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
         trace = workflow.split('      - &layout-trace\n')[1].split('      - &upload-layout')[0]
         self.assertIn("steps.layout-tests.outcome != 'success' || steps.layout-tests.outputs.clean != 'true'", trace)
         self.assertIn("MAC_SETUP_STARTED: ${{ steps.select-xcode.outputs.started }}", trace)
-        self.assertIn("MAC_JOB_MINUTES: ${{ github.event_name == 'merge_group' && '120' || '90' }}", trace)
+        self.assertIn("MAC_JOB_MINUTES: '120'", trace)
         self.assertIn('python3 Scripts/collect_layout_trace.py "$B4APP_LAYOUT_SIMULATOR_UDID"', trace)
         self.assertIn("(github.event_name != 'pull_request' || !cancelled()) && "
                       "needs.scope.outputs.layout != 'false' && steps.simulator.outputs.udid != ''", trace)

@@ -39,6 +39,22 @@ import Testing
     }
   }
 
+  /// Where the curve's top is kept while there is none: it neither comes in from the page's own top once there is room
+  /// again, nor goes from under a light on its way to the field as a long paste takes the room.
+  @Test func theTopIsKeptWhileThereIsNone() {
+    var kept = HeldTop()
+    #expect(kept.place(nil, isGathered: false) == nil)
+    #expect(kept.isFirst)
+    #expect(kept.place(600, isGathered: false) == .init(top: 600, isDrawn: true))
+    kept.take(600)
+    #expect(!kept.isFirst)
+    #expect(kept.place(nil, isGathered: false) == .init(top: 600, isDrawn: false))
+    #expect(kept.place(nil, isGathered: true) == .init(top: 600, isDrawn: true))
+    kept.take(nil)
+    #expect(kept.place(nil, isGathered: false) == .init(top: 600, isDrawn: false))
+    #expect(kept.place(500, isGathered: false) == .init(top: 500, isDrawn: true))
+  }
+
   @Test func withNoHorizonItIsOnlyUnderTheField() throws {
     #expect(Self.at(0, 0, top: .some(nil)) == nil)
     let half = try #require(Self.at(0.5, 0, top: .some(nil)))

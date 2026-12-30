@@ -32,7 +32,7 @@
       }
     }
 
-    private static let scale: CGFloat = 4
+    static let scale: CGFloat = 4
 
     private static func bitmap<V: View>(_ view: V, scheme: ColorScheme) -> NSBitmapImageRep? {
       let renderer = ImageRenderer(content: view.environment(\.colorScheme, scheme))
@@ -143,6 +143,21 @@
       return points.map { point in
         rep?.colorAt(x: Int(point.x * scale), y: Int(point.y * scale)).map(rgb)
       }
+    }
+
+    /// The colours down one column of a hosted view, a pixel apart from its top. It draws no more than that column, so
+    /// that a movement can be looked at often.
+    static func column(of host: NSView, x: CGFloat) -> [RGB?] {
+      let size = CGSize(width: 4, height: host.bounds.height)
+      guard
+        let rep = NSBitmapImageRep(
+          bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
+          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+          colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+      else { return [] }
+      rep.size = size
+      host.cacheDisplay(in: CGRect(x: x - 2, y: 0, width: size.width, height: size.height), to: rep)
+      return (0..<rep.pixelsHigh).map { rep.colorAt(x: Int(2 * scale), y: $0).map(rgb) }
     }
 
     /// The darkest colour a hosted view draws inside `rect`.
