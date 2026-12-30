@@ -24,7 +24,8 @@ struct ModelHarness {
   let workDir: String
 
   static func start(
-    secretStore: any SecretStore = MemorySecretStore(), extraEnvironment: [String: String] = [:]
+    secretStore: any SecretStore = MemorySecretStore(), extraEnvironment: [String: String] = [:],
+    adapterFactory: SessionService.AdapterFactory? = nil
   ) async throws -> ModelHarness {
     let base = NSTemporaryDirectory() + "b4ui-\(UUID().uuidString.prefix(8))"
     try FileManager.default.createDirectory(atPath: base + "/work", withIntermediateDirectories: true)
@@ -37,7 +38,8 @@ struct ModelHarness {
     guard
       case .running(let coordinator) = try await Coordinator.start(
         options: CoordinatorOptions(
-          paths: paths, environment: env, secretStore: secretStore, checkRetryDelays: [.zero, .zero]))
+          paths: paths, environment: env, secretStore: secretStore, adapterFactory: adapterFactory,
+          checkRetryDelays: [.zero, .zero]))
     else { throw WorkspaceError(.internalError, "expected running") }
     let socketPath = paths.socketPath
     let model = WorkspaceModel(transportProvider: {
