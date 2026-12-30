@@ -52,6 +52,12 @@ status() {
     curl --disable --noproxy '*' --silent --max-time 1 -o /dev/null -w '%{http_code}' "$1"
 }
 
+ready() {
+    # Storage deliberately uses the same 400 for every refused request.
+    # The project companion requires a Mac session and responds with 401.
+    [[ $(status "$1/") == 400 && $(status "$2/v1/projects/backups") == 401 ]]
+}
+
 main() {
     validate || exit 1
     isolate
@@ -71,8 +77,7 @@ main() {
     # Expose the marker only after both listeners have rejected an anonymous read.
     for _ in {1..45}; do
         kill -0 "${children[@]}"
-        if [[ $(status http://127.0.0.1:8082/) == 403 &&
-              $(status http://127.0.0.1:8081/v1/projects/backups) == 401 ]]; then
+        if ready http://127.0.0.1:8082 http://127.0.0.1:8081; then
             proxy &
             children+=("$!")
             wait -n

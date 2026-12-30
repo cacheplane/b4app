@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
+import { promisify } from 'node:util'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { cp, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises'
@@ -250,6 +251,23 @@ async function loopback(t, server) {
   return 'http://127.0.0.1:' + server.address().port
 }
 
+const checkReady = (storage, hub) => promisify(execFile)('/bin/bash', [
+  '-c', 'source "$1"; ready "$2" "$3"', 'probe',
+  fileURLToPath(new URL('../hosted/shared-web.sh', import.meta.url)), storage, hub,
+], { env: { PATH: process.env.PATH }, timeout: 10000 })
+
+test('Shared web startup requires the actual storage rejection and authenticated project routes', async (t) => {
+  const storage = await loopback(t, storageServer({}, key, 'restore-only-'.repeat(4)))
+  let status = 401
+  const hub = await loopback(t, createServer((req, res) => {
+    res.writeHead(req.url === '/v1/projects/backups' ? status : 404).end()
+  }))
+  await checkReady(storage, hub)
+  status = 200
+  await assert.rejects(checkReady(storage, hub))
+  await assert.rejects(checkReady(hub, storage))
+})
+
 // Run through the real SDK, version checks, write-only HTTP gateway, Hub
 // transaction, restricted worker role and server-side request authentication.
 async function companion(t, offer = false) {
@@ -291,7 +309,11 @@ async function companion(t, offer = false) {
   for (let i = 0; i < 200; i++) {
     assert.equal(child.exitCode, null, 'Build the disposable fixture and start the test database')
     const data = await readFile(join(dir, 'fixture.json')).catch(() => null)
-    if (data) return { ...JSON.parse(data), endpoint }
+    if (data) {
+      const fixture = JSON.parse(data)
+      await checkReady(origin, fixture.hubUrl)
+      return { ...fixture, endpoint }
+    }
     await sleep(100)
   }
   assert.fail('Fixture did not start')

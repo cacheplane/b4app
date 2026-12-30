@@ -19,7 +19,9 @@ baseline health only. No project task ran in AWS.
   accepted an exact retry and rejected a different account, writer,
   project, terms and source. Two synthetic Mac registrations covered
   handoff and recovery.
-- All ten supervisor tests passed with the local-only flag. The Release
+- All eleven supervisor tests passed with the local-only flag. The launch
+  probe checked real anonymous responses from the local object and Hub
+  listeners. Storage returned HTTP 400 and the Hub returned 401. The Release
   Team test used the real project HTTP endpoint, object gateway and
   restricted database role. It used simulated S3, build output and
   LangSmith. The locally regenerated CLI package matched the reviewed
@@ -27,6 +29,8 @@ baseline health only. No project task ran in AWS.
   key recovered the same server. One edit replaced it and an over-budget
   edit kept the backup. Pause, closed consent and empty provider inventory
   were verified.
+- All three disabled templates passed local CloudFormation schema checks
+  for Ohio using synthetic metadata.
 - The database setup test used PostgreSQL 17 on a disposable Unix socket.
   It rejected that target. The success and rollback checks substituted
   the local transport for the remote TLS and port checks. They exercised
