@@ -682,7 +682,17 @@ struct LayoutApp: App {
             }
             listen("\(name)-mid-slide") {
               DrawnScreens.restart()
-              DrawnScreens.midSlide = { mac.delete(id) }
+              DrawnScreens.holdNextSlide {
+                mac.delete(id)
+                Task {
+                  // The deletion comes by the fixture's sync, and the open thread then gives way in one step.
+                  while model.selectedThreadId == id { try? await Task.sleep(for: .milliseconds(5)) }
+                  DrawnScreens.noteDone("deleted")
+                  // The shell hears of it before the slide is over.
+                  try? await Task.sleep(for: .milliseconds(100))
+                  DrawnScreens.letGo()
+                }
+              }
             }
           }
           listen("delete-working") { mac.delete("thread-5") }
