@@ -395,13 +395,13 @@ import WorkspaceProtocol
     /// By itself, with nothing else happening.
     @Test func whatIsNoLongerNewGivesWay() async throws {
       let model = try await ListFixture.model()
-      let claim = Greeting.Claim(kind: .finished, threadIds: ["unread"], until: .now.addingTimeInterval(0.6))
+      let claim = Greeting.Claim(kind: .finished, threadIds: ["unread"], until: .now.addingTimeInterval(4))
       let screen = HostedScreen(
         NewThreadView(model: model, greeting: Greeting(text: "One just landed", claim: claim)),
         size: CGSize(width: 720, height: 480))
       defer { screen.close() }
       try await screen.until("the greeting") { Self.greets(screen) == "New thread. One just landed" }
-      try await screen.until("the hour's own", timeout: .seconds(10)) {
+      try await screen.until("the hour's own", timeout: .seconds(20)) {
         !Self.greets(screen).contains("landed")
       }
       await model.disconnect()

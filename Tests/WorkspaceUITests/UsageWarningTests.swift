@@ -111,7 +111,7 @@ import WorkspaceProtocol
 
     /// With nothing else to redraw it, the footer reads the clock again and lets a warning go.
     @Test func theFooterFollowsTheClock() async throws {
-      let model = try await Self.model(used: 99.97)
+      let model = try await Self.model(used: 99.9)
       let screen = HostedScreen(SidebarFooter(model: model, tick: 0.2), size: CGSize(width: 240, height: 80))
       defer { screen.close() }
       try await screen.until("the warning") {

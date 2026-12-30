@@ -17,6 +17,11 @@ import WorkspaceProtocol
     Task { isOpening = false }
   }
 
+  /// From a box itself, which may still be on its way out: closing it never opens it.
+  func close(_ id: String) {
+    if shelf.open == id { shelf.close() }
+  }
+
   /// Whether a press on the page is the open box's own. One anywhere else closes it.
   func holds(_ point: CGPoint) -> Bool {
     isOpening || shelf.open.flatMap { boxes[$0] }?.contains(point) == true
@@ -99,7 +104,7 @@ struct ProjectCapsulesView: View {
           let frame = CapsuleBox.frame(
             content: open.height, top: top, page: page, contentBottom: contentBottom)
           CapsuleBoxView(
-            model: model, open: open, isTurning: isInFront, close: { desk.press(open.id) }
+            model: model, open: open, isTurning: isInFront, close: { desk.close(open.id) }
           )
           .transition(growth(from: frames[open.id] ?? frame, to: frame))
           .onChange(of: frame, initial: true) { desk.boxes[open.id] = $1 }

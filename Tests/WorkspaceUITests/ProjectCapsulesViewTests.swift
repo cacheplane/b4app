@@ -258,6 +258,19 @@
       await model.disconnect()
     }
 
+    /// A second press on a box's heading, or a held Esc, comes as it fades out.
+    @Test func closingTwiceOpensNothing() {
+      let desk = CapsuleDesk()
+      desk.shelf.update(
+        [ProjectCapsule(id: "a", title: "a", agents: [.init(id: "1", title: "a", state: .working)])],
+        finished: [])
+      desk.press("a")
+      #expect(desk.shelf.open == "a")
+      desk.close("a")
+      desk.close("a")
+      #expect(desk.shelf.open == nil)
+    }
+
     /// The keys go to nothing in particular after a press by key: the capsule pressed is gone.
     @Test func escClosesAnOpenOne() async throws {
       let (model, screen) = try await page()

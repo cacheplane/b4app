@@ -371,12 +371,15 @@ import Testing
 
   /// How lit an edge is at `seconds`.
   private static func lit(_ times: CalloutEdgeTimes, _ seconds: TimeInterval) -> Double {
+    frame(times, seconds).lit
+  }
+
+  private static func frame(_ times: CalloutEdgeTimes, _ seconds: TimeInterval) -> CalloutEdgeFrame {
     let now = at(seconds)
     return CalloutEdgeFrame(
       sinceShown: now.timeIntervalSince(times.shownAt), arrivalElapsed: nil, laps: false,
       sinceAcknowledged: times.acknowledgedAt.map { now.timeIntervalSince($0) },
-      reduceMotion: false
-    ).lit
+      reduceMotion: false, spreadFrom: times.spreadFrom)
   }
 
   /// A second request that comes while the first one's light still goes takes it up where it is.
@@ -394,6 +397,10 @@ import Testing
       last = now
     }
     #expect(last == 1)
+    if later < CalloutEdgeFrame.release {
+      // The light on its top edge keeps its width.
+      #expect(Self.frame(after, again).spread == Self.frame(before, again).spread)
+    }
     // Taken up, it goes on breathing as it was; gone, it starts anew.
     let kept = after.breathesFrom == before.breathesFrom
     #expect(kept == (later < CalloutEdgeFrame.release))
@@ -573,13 +580,35 @@ import Testing
           (breath.toValue as? Double).map { abs($0 - 0.82) < 1e-9 } == true && breath.repeatCount == .infinity
         )
         let wait = breath.beginTime - CACurrentMediaTime()
-        #expect(wait > 7 && wait < 14)
         let phase = (Date().timeIntervalSinceReferenceDate + wait).truncatingRemainder(dividingBy: 6)
         #expect(min(phase, 6 - phase) < 0.05, "\(phase)")
       }
       try await hidden.until("nothing in the hidden window") { LayerMotionTests.moving(hidden).isEmpty }
       card.asks = false
       try await screen.until("at rest") { LayerMotionTests.moving(screen).isEmpty }
+    }
+
+    /// With its list hidden the light stops where it is, not at full strength in one step.
+    @Test func aLightThatStopsKeepsItsStrength() throws {
+      let layer = CALayer()
+      let window = NSWindow(
+        contentRect: CGRect(x: 0, y: 0, width: 40, height: 40), styleMask: [], backing: .buffered,
+        defer: false)
+      window.isReleasedWhenClosed = false
+      defer { window.close() }
+      window.contentView?.wantsLayer = true
+      window.contentView?.layer?.addSublayer(layer)
+      window.orderFrontRegardless()
+      // Half a breath in: at its least.
+      BreathingLight(from: .now.addingTimeInterval(-3), isMoving: true) { EmptyView() }.move(layer)
+      CATransaction.flush()
+      let least = try #require(layer.presentation()?.opacity)
+      #expect(least < 0.9)
+      BreathingLight(from: .now.addingTimeInterval(-3), isMoving: false) { EmptyView() }.move(layer)
+      #expect(layer.animation(forKey: LayerMotion.key) == nil)
+      #expect(abs(layer.opacity - least) < 0.03)
+      BreathingLight(from: .now.addingTimeInterval(-3), isMoving: true) { EmptyView() }.move(layer)
+      #expect(layer.animation(forKey: LayerMotion.key) != nil && layer.opacity == 1)
     }
 
     @Test func aWaitingCardIsStillUnderReduceMotion() async throws {

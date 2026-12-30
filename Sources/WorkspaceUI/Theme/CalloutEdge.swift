@@ -102,10 +102,11 @@ struct CalloutEdgeFrame: Equatable {
   /// - arrivalElapsed: seconds since the thread's arrival, nil when it did not arrive (first load, a
   ///   filter change, a card brought back) or its arrival is over.
   /// - laps: whether this arrival's light laps (only one does at a time).
+  /// - spreadFrom: how wide the light on the top edge was as the line began.
   /// - sinceAcknowledged: nil while the card asks for attention; else seconds since it stopped.
   init(
     sinceShown: TimeInterval, arrivalElapsed: TimeInterval?, laps: Bool,
-    sinceAcknowledged: TimeInterval?, reduceMotion: Bool
+    sinceAcknowledged: TimeInterval?, reduceMotion: Bool, spreadFrom: Double = 0
   ) {
     let strength = sinceAcknowledged.map { min(max(1 - $0 / Self.release, 0), 1) } ?? 1
     // Under Reduce Motion the edge is lit from the first frame.
@@ -118,7 +119,7 @@ struct CalloutEdgeFrame: Equatable {
     }
     lit = settling * strength
     // With no light there is no width: a card at rest is `rest`.
-    spread = lit > 0 ? settling : 0
+    spread = lit > 0 ? max(settling, spreadFrom) : 0
     let trace =
       arrivalElapsed.map { ArrivalTraceFrame(elapsed: $0, laps: laps, reduceMotion: reduceMotion) } ?? .rest
     offset = trace.offset
@@ -251,6 +252,8 @@ struct CalloutEdgeTimes: Equatable {
 
   /// When the line began to come up.
   private(set) var shownAt: Date
+  /// How wide the light on its top edge was then: something only for a card that asked again as its light went.
+  private(set) var spreadFrom = 0.0
   /// When its light begins to breathe.
   private(set) var breathesFrom: Date
   /// When the card stopped asking, nil while it asks; long ago for a card that came on screen not asking
@@ -266,13 +269,12 @@ struct CalloutEdgeTimes: Equatable {
     unseen = !first.presence.inFront
   }
 
-  /// How lit the edge is, arrivals apart.
-  private func lit(at now: Date) -> Double {
+  /// The edge, arrivals apart.
+  private func edge(at now: Date) -> CalloutEdgeFrame {
     CalloutEdgeFrame(
       sinceShown: now.timeIntervalSince(shownAt), arrivalElapsed: nil, laps: false,
       sinceAcknowledged: acknowledgedAt.map { now.timeIntervalSince($0) },
-      reduceMotion: false
-    ).lit
+      reduceMotion: false, spreadFrom: spreadFrom)
   }
 
   mutating func note(_ new: Watched, after old: Watched, now: Date) {
@@ -282,7 +284,9 @@ struct CalloutEdgeTimes: Equatable {
     if new.asks != old.asks {
       if new.asks {
         // Asking again: the line comes up anew, from what is left of the light it had.
-        let left = stayed ? lit(at: now) : 0
+        let edge = stayed ? edge(at: now) : .rest
+        let left = edge.lit
+        spreadFrom = edge.spread
         shownAt = now.addingTimeInterval(-CalloutEdgeFrame.lineIn * left)
         if left == 0 { breathesFrom = CalloutEdgeBreath.start(shownAt: now) }
         acknowledgedAt = nil
@@ -296,6 +300,7 @@ struct CalloutEdgeTimes: Equatable {
     }
     if unseen, new.presence.inFront {
       shownAt = now
+      spreadFrom = 0
       breathesFrom = CalloutEdgeBreath.start(shownAt: now)
       unseen = false
     }
@@ -510,7 +515,8 @@ private struct CalloutEdgeModifier: ViewModifier {
       content.modifier(
         CalloutEdgeDrawing(
           frame: frame(at: max(context.date, settledAt)), style: style,
-          breath: reduceMotion ? nil : (times.breathesFrom, seen)))
+          breath: reduceMotion
+            ? nil : (times.breathesFrom, visible && sidebarShown && !watched.presence.covered)))
     }
     // Wakes once at the next phase's end, so the cadence is read again; no timer otherwise.
     .task(id: nextChange(after: now)) {
@@ -549,7 +555,7 @@ private struct CalloutEdgeModifier: ViewModifier {
       sinceShown: date.timeIntervalSince(times.shownAt), arrivalElapsed: arrivalElapsed(at: date),
       laps: arrival?.laps ?? false,
       sinceAcknowledged: times.acknowledgedAt.map { date.timeIntervalSince($0) },
-      reduceMotion: reduceMotion)
+      reduceMotion: reduceMotion, spreadFrom: times.spreadFrom)
   }
 
   /// None while the list is not in front, where nothing is redrawn.

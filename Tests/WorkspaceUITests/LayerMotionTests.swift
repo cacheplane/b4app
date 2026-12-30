@@ -95,10 +95,12 @@
       #expect(layer.animation(forKey: LayerMotion.key) != nil)
       try await Task.sleep(for: .milliseconds(200))
       #expect(layer.convertTime(CACurrentMediaTime(), from: nil) == place)
+      let again = CACurrentMediaTime()
       switches.on = true
       try await screen.until("it turns again") { layer.speed == 1 }
       let after = layer.convertTime(CACurrentMediaTime(), from: nil) - place
-      #expect(after >= 0 && after < 0.15)
+      // No further than the time since.
+      #expect(after >= 0 && after <= CACurrentMediaTime() - again)
     }
 
     @Observable final class Switch { var on = true }
