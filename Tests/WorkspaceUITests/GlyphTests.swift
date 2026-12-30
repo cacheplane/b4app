@@ -65,6 +65,7 @@ import Testing
     "ConnectionCardView.swift": ["plus": "a plan's name"],
     "DenseTranscript.swift": ["command": "a payload key"],
     "GlassComposer.swift": ["capsule": "a glass effect's id", "plus": "a glass effect's id"],
+    "HostedProjectGuide.swift": ["building": "the Hub's preview job state"],
     "PasskeyCeremony.swift": ["signature": "a payload key"],
     "RuntimeRequestView.swift": ["command": "a payload key"],
     "StepRowView.swift": ["command": "a payload key"],
