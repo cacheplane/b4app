@@ -160,6 +160,48 @@
       await model.disconnect()
     }
 
+    /// How long after the page goes back to rest its capsules are there.
+    private func wait(reduceMotion: Bool, reduceTransparency: Bool = false) async throws -> Duration {
+      SystemMotion.on()
+      let (model, screen) = try await page(reduceTransparency: reduceTransparency, reduceMotion: reduceMotion)
+      defer { screen.close() }
+      let id = Self.id(ListFixture.b4app)
+      try await screen.until("the capsules") { screen.has(id) }
+      model.newThreadDraft.text = "Find the flaky test"
+      try await screen.until("none") { !screen.has(id) && screen.has("picker-place") }
+      let start = ContinuousClock.now
+      screen.click(at: CGPoint(x: Self.size.width / 2, y: 60))
+      try await screen.until("at rest") { !screen.has("picker-place") }
+      try await screen.until("them again") { screen.has(id) }
+      let took = ContinuousClock.now - start
+      await model.disconnect()
+      return took
+    }
+
+    /// The light runs back first: before that there is nothing under them.
+    @Test func theyComeAsTheCurveLands() async throws {
+      #expect(try await wait(reduceMotion: false) >= .seconds(NewThreadHorizon.lands))
+    }
+
+    /// Nothing travels then.
+    @Test(arguments: [false, true]) func theyWaitForNoLightThatDoesNotMove(plain: Bool) async throws {
+      #expect(
+        try await wait(reduceMotion: !plain, reduceTransparency: plain) < .seconds(NewThreadHorizon.lands))
+    }
+
+    /// The curve has not moved.
+    @Test func closingOneBringsThemBackAtOnce() async throws {
+      SystemMotion.on()
+      let (model, screen) = try await page()
+      defer { screen.close() }
+      try await open(screen, ListFixture.b4app, showing: "one")
+      let start = ContinuousClock.now
+      screen.click(at: CGPoint(x: Self.size.width / 2, y: 60))
+      try await screen.until("them again") { screen.has(Self.id(ListFixture.docs)) }
+      #expect(ContinuousClock.now - start < .seconds(NewThreadHorizon.lands))
+      await model.disconnect()
+    }
+
     /// The middle at its narrowest, seven projects and one name of sixty letters.
     @Test func atTheSmallestTheyStayOnThePage() async throws {
       let size = CGSize(width: WindowColumns.middleFloor, height: 600)

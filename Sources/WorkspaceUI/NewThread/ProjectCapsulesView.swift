@@ -58,7 +58,13 @@ struct ProjectCapsulesView: View {
   @State private var frames: [String: CGRect] = [:]
   /// They take no press until they have come in: the one that brings them back may be where one of them stands.
   @State private var hasCome = false
+  /// The light has run back to the horizon, or never left it. Before that there is nothing for them to rest on.
+  @State private var hasLanded = true
+  /// They come onto the line with it, one after another, and not only fade in.
+  @State private var comesWithLight = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.colorSchemeContrast) private var contrast
   #if os(macOS)
     @Environment(\.appearsActive) private var isInFront
   #else
@@ -68,7 +74,9 @@ struct ProjectCapsulesView: View {
 
   private static let space = "project-capsules"
   private var shelf: CapsuleShelf { desk.shelf }
-  private var isAtRest: Bool { isShown && shelf.open == nil }
+  private var isAtRest: Bool { isShown && hasLanded && shelf.open == nil }
+  /// Whether a light runs back at all (`NewThreadHorizon`).
+  private var lightTravels: Bool { !reduceMotion && !reduceTransparency && contrast != .increased }
 
   var body: some View {
     let top = HorizonPlace.capsules(height: page.height, contentBottom: contentBottom)
@@ -76,7 +84,9 @@ struct ProjectCapsulesView: View {
       if let top, let contentBottom {
         let count = fitting
         if isAtRest, !widths.isEmpty {
-          row(count).position(x: page.width / 2, y: top).transition(.opacity)
+          row(count).position(x: page.width / 2, y: top)
+            // With the light, each comes by itself (`ComesOntoLine`).
+            .transition(.asymmetric(insertion: comesWithLight ? .identity : .opacity, removal: .opacity))
         }
         if isShown, let open = opened(count) {
           let frame = CapsuleBox.frame(
@@ -95,10 +105,23 @@ struct ProjectCapsulesView: View {
     .coordinateSpace(.named(Self.space))
     .background { measures }
     .background { timers }
+    .onChange(of: isShown) {
+      hasLanded = isShown && !lightTravels
+      comesWithLight = false
+    }
+    .task(id: isShown) {
+      guard isShown, !hasLanded, (try? await Task.sleep(for: .seconds(NewThreadHorizon.lands))) != nil
+      else { return }
+      comesWithLight = true
+      hasLanded = true
+    }
     .task(id: isAtRest) {
       hasCome = false
-      guard isAtRest, (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
+      guard isAtRest, (try? await Task.sleep(for: .milliseconds(comesWithLight ? 450 : 250))) != nil else {
+        return
+      }
       hasCome = true
+      comesWithLight = false
     }
     .animation(.easeOut(duration: 0.2), value: isShown)
     .animation(
@@ -157,15 +180,18 @@ struct ProjectCapsulesView: View {
     let notes = shelf.notes
     let rest = rest(count)
     return HStack(spacing: CapsuleRow.gap) {
-      ForEach(shelf.capsules.prefix(count)) { capsule in
+      ForEach(Array(shelf.capsules.prefix(count).enumerated()), id: \.element.id) { place, capsule in
         button(capsule.id, spoken: capsule.spoken, face: face(capsule, note: notes[capsule.id]))
+          .modifier(ComesOntoLine(place: comesWithLight ? place : nil))
       }
       if !rest.isEmpty {
         let more = RestOfThem(rest)
         button(
           CapsuleShelf.more, spoken: more.spoken,
           face: CapsuleFace(
-            label: "+\(rest.count)", needs: more.needs, ring: nil, isTurning: false, isWordsOnly: true))
+            label: "+\(rest.count)", needs: more.needs, ring: nil, isTurning: false, isWordsOnly: true)
+        )
+        .modifier(ComesOntoLine(place: comesWithLight ? count : nil))
       }
     }
     .fixedSize()
@@ -221,6 +247,30 @@ struct ProjectCapsulesView: View {
 
   private func growth(from: CGRect, to: CGRect) -> AnyTransition {
     AnyTransition(CapsuleGrowth(from: reduceMotion ? to : from, to: to))
+  }
+}
+
+/// A capsule settling on the line as the light lands, each a moment after the one before it. With no place it is there.
+private struct ComesOntoLine: ViewModifier {
+  let place: Int?
+  @State private var isThere: Bool
+
+  init(place: Int?) {
+    self.place = place
+    _isThere = State(initialValue: place == nil)
+  }
+
+  func body(content: Content) -> some View {
+    content
+      .opacity(isThere ? 1 : 0)
+      .scaleEffect(isThere ? 1 : 0.92)
+      .offset(y: isThere ? 0 : 7)
+      .onAppear {
+        withAnimation(.timingCurve(0.2, 0.9, 0.3, 1, duration: 0.45).delay(Double(min(place ?? 0, 5)) * 0.06))
+        {
+          isThere = true
+        }
+      }
   }
 }
 
