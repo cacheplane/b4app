@@ -28,7 +28,10 @@ final class DeviceLayoutTests: XCTestCase {
     account.tap()
     let refresh = app.buttons["Refresh devices"]
     XCTAssertTrue(refresh.appears(within: 10))
-    for _ in 0..<5 where !refresh.isHittable { app.swipeUp() }
+    for _ in 0..<5 {
+      if refresh.isHittable { break }
+      app.swipeUp()
+    }
     XCTAssertTrue(refresh.isHittable)
     let oldPhone = app.buttons["account.device.remove.old-00000002"]
     XCTAssertTrue(oldPhone.isHittable)

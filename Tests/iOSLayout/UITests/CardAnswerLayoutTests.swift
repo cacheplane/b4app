@@ -225,7 +225,8 @@ final class CardAnswerLayoutTests: XCTestCase {
       let labels = approvalMarks(app).map(\.label)
       return labels.count == 2 && Set(labels) == ["Review, " + Self.approve, "Deny, " + Self.approve]
     }
-    for _ in 0..<4 where card(app, Self.approve).frame.maxY > app.buttons["new-thread-dock"].frame.minY - 40 {
+    for _ in 0..<4 {
+      if card(app, Self.approve).frame.maxY <= app.buttons["new-thread-dock"].frame.minY - 40 { break }
       let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
       start.press(
         forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -160)), withVelocity: .slow,

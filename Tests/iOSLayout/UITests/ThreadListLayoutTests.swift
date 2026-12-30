@@ -23,6 +23,7 @@ final class ThreadListLayoutTests: XCTestCase {
     if byEnvironment { app.launchEnvironment["LAYOUT_ARRANGEMENT"] = "byEnvironment" }
     if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
     if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
+    app.launchEnvironment["LAYOUT_CARD_MOTION"] = "0"
     app.launch()
     XCTAssertTrue(tile(app, "needYou").appears(within: 60), "The counts are not shown")
     if screen == "states" {
@@ -76,6 +77,28 @@ final class ThreadListLayoutTests: XCTestCase {
     named(app, "thread-row", title)
   }
 
+  /// One accessibility walk for the cards and rows in one screenshot. A drag or a
+  /// tap invalidates these frames. Keep using live elements for gestures and waits.
+  @MainActor private struct ListItems {
+    var cards: [XCUIElementSnapshot] = []
+    var rows: [XCUIElementSnapshot] = []
+
+    init(_ app: XCUIApplication) throws {
+      collect(try app.snapshot())
+    }
+
+    private mutating func collect(_ item: XCUIElementSnapshot) {
+      if item.elementType == .button {
+        if item.identifier == "thread-card" { cards.append(item) }
+        if item.identifier == "thread-row" { rows.append(item) }
+      }
+      for child in item.children { collect(child) }
+    }
+
+    func card(_ title: String) -> CGRect? { cards.first { $0.label.contains(title) }?.frame }
+    func row(_ title: String) -> CGRect? { rows.first { $0.label.contains(title) }?.frame }
+  }
+
   @MainActor private func shot(_ app: XCUIApplication, _ name: String) {
     attach(app.screenshot(), name)
   }
@@ -126,10 +149,12 @@ final class ThreadListLayoutTests: XCTestCase {
     // of what is drawn.
     Thread.sleep(forTimeInterval: 1)
     shot(app, "card-hidden")
+    guard let list = try? ListItems(app) else { return XCTFail("Could not read the list") }
     let items = [
-      card(app, Self.ask), card(app, Self.failed), row(app, Self.approve), row(app, Self.finished),
-      row(app, Self.working), row(app, Self.quiet),
-    ].map(\.frame)
+      list.card(Self.ask), list.card(Self.failed), list.row(Self.approve), list.row(Self.finished),
+      list.row(Self.working), list.row(Self.quiet),
+    ].compactMap { $0 }
+    XCTAssertEqual(items.count, 6, "Expected both cards and all four rows after hiding")
     for (upper, lower) in zip(items, items.dropFirst()) {
       XCTAssertGreaterThanOrEqual(lower.minY, upper.maxY - 0.5, "Out of order: \(lower) is above \(upper)")
     }
@@ -166,7 +191,7 @@ final class ThreadListLayoutTests: XCTestCase {
     XCTAssertLessThan(drawn("no-title-scrolled", "scrolled", in: clear), 0.001)
   }
 
-  @MainActor func testTheListLinesUp() {
+  @MainActor func testTheListLinesUp() throws {
     let app = launch()
     waitForWhatIsAsked(app)
     let width = app.frame.width
@@ -182,9 +207,10 @@ final class ThreadListLayoutTests: XCTestCase {
     XCTAssertEqual(tiles[1].width, tiles[2].width, accuracy: 0.5)
     let screen = app.screenshot()
     attach(screen, "states")
-    let usual = drawnCard(screen, in: card(app, Self.failed).frame, lit: true)
+    let list = try ListItems(app)
+    let usual = drawnCard(screen, in: try XCTUnwrap(list.card(Self.failed)), lit: true)
     XCTAssertEqual(usual.height, Self.ordinaryFailedHeight, accuracy: 0.5)
-    let cards = all(app, "thread-card").map { drawnCard(screen, in: $0.frame, lit: true) }
+    let cards = list.cards.map { drawnCard(screen, in: $0.frame, lit: true) }
     XCTAssertEqual(cards.count, 3)
     for card in cards {
       XCTAssertEqual(card.minX, 16, accuracy: 0.5)
@@ -193,7 +219,7 @@ final class ThreadListLayoutTests: XCTestCase {
     XCTAssertEqual(cards[0].minY - tiles[0].maxY, 14, accuracy: 0.5, "The first card is under the counts")
     XCTAssertEqual(cards[1].minY - cards[0].maxY, 10, accuracy: 0.5)
     XCTAssertEqual(cards[2].minY - cards[1].maxY, 10, accuracy: 0.5)
-    let first = row(app, Self.finished).frame
+    let first = try XCTUnwrap(list.row(Self.finished))
     XCTAssertEqual(first.minY - cards[2].maxY, 16, accuracy: 0.5, "The rows start a section under the cards")
     XCTAssertEqual(first.height, 44, accuracy: 0.5)
   }
@@ -217,13 +243,14 @@ final class ThreadListLayoutTests: XCTestCase {
     }
   }
 
-  @MainActor func testCardsAreTheThreadsThatNeedYou() {
+  @MainActor func testCardsAreTheThreadsThatNeedYou() throws {
     let app = launch()
-    let cards = all(app, "thread-card").map(\.label)
+    let list = try ListItems(app)
+    let cards = list.cards.map(\.label)
     XCTAssertEqual(cards.count, 3)
     let expected = [Self.approve, Self.ask, Self.failed]
     for (label, title) in zip(cards, expected) { XCTAssertTrue(label.contains(title), label) }
-    let rows = all(app, "thread-row").map(\.label)
+    let rows = list.rows.map(\.label)
     XCTAssertFalse(rows.isEmpty)
     for title in expected { XCTAssertFalse(rows.contains { $0.contains(title) }, "\(title) is also a row") }
     XCTAssertFalse(app.staticTexts["No threads yet."].exists, "The empty line is only for no threads")
@@ -448,7 +475,7 @@ final class ThreadListLayoutTests: XCTestCase {
 
   /// At the largest size the counts stack, a card is drawn taller, and no card is drawn over what
   /// follows it.
-  @MainActor func testLargestText() {
+  @MainActor func testLargestText() throws {
     let app = launch(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
     let tiles = ["needYou", "working", "finished"].map { tile(app, $0).frame }
     for (upper, lower) in zip(tiles, tiles.dropFirst()) {
@@ -481,18 +508,17 @@ final class ThreadListLayoutTests: XCTestCase {
           thenHoldForDuration: 0.3)
       }
       let screen = app.screenshot()
-      let failed = card(app, Self.failed)
-      if failed.exists {
-        let frame = failed.frame
-        if frame.minY >= top, frame.maxY <= bottom { grown = drawnCard(screen, in: frame, lit: true).height }
+      let list = try ListItems(app)
+      if let frame = list.card(Self.failed), frame.minY >= top, frame.maxY <= bottom {
+        grown = drawnCard(screen, in: frame, lit: true).height
       }
       for (upper, lower) in zip([Self.approve, Self.ask, Self.failed], following) where gaps[lower] == nil {
-        let above = card(app, upper)
-        let below = lower == Self.finished ? row(app, lower) : card(app, lower)
-        guard above.exists, below.exists else { continue }
-        let boundary = above.frame.maxY
+        guard let above = list.card(upper),
+          let below = lower == Self.finished ? list.row(lower) : list.card(lower)
+        else { continue }
+        let boundary = above.maxY
         let edge = CGRect(
-          x: 0, y: boundary - 20, width: width, height: below.frame.minY - boundary + 80)
+          x: 0, y: boundary - 20, width: width, height: below.minY - boundary + 80)
         guard edge.minY >= top, edge.maxY <= bottom else { continue }
         let gap = drawnGap(screen, in: edge)
         attach(screen, "under-\(upper)")
@@ -509,7 +535,10 @@ final class ThreadListLayoutTests: XCTestCase {
     // Use the upper edge of the tolerance checked by testTheListLinesUp.
     XCTAssertGreaterThan(grown ?? 0, (Self.ordinaryFailedHeight + 0.5) * 1.5, "A card grows with its text")
 
-    for _ in 0..<3 where !row(app, Self.quiet).isHittable { app.swipeUp() }
+    for _ in 0..<3 {
+      if row(app, Self.quiet).isHittable { break }
+      app.swipeUp()
+    }
     XCTAssertTrue(row(app, Self.quiet).isHittable, "Every thread can be reached")
     shot(app, "largest-text-end")
   }

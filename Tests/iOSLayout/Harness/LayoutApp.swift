@@ -75,11 +75,11 @@ struct LayoutApp: App {
   private let notice = ProcessInfo.processInfo.environment["LAYOUT_NOTICE"] ?? "sync"
 
   init() {
-    FirstRows.watch()
     buttons = CardButtonProbe()
     motion = CardMotionProbe(buttons: buttons)
     let screen = ProcessInfo.processInfo.environment["LAYOUT_SCREEN"] ?? "list"
     let notice = ProcessInfo.processInfo.environment["LAYOUT_NOTICE"] ?? "sync"
+    if screen == "states" && Self.trackCards { FirstRows.watch() }
     if screen == "choices-fit" {
       // A symbol this iOS does not have draws nothing, and says nothing; the app's own check
       // (`AppDelegate`) does not run here. On this screen only: looked up at every launch, the symbols
@@ -375,7 +375,7 @@ struct LayoutApp: App {
     self.store = store
     FixtureTrace.watchMainThread()
     if screen.hasPrefix("background") {
-      NavigationLayouts.watch()
+      if Self.countLayouts { NavigationLayouts.watch() }
       DrawnScreens.watch()
     }
     let connection = FakeHubLinkConnection()
@@ -507,6 +507,11 @@ struct LayoutApp: App {
     return .object(fields)
   }
 
+  // The motion probe walks the list's layers every frame. The navigation probe
+  // inspects call stacks. Only install them for journeys that read those values.
+  private static let trackCards = ProcessInfo.processInfo.environment["LAYOUT_CARD_MOTION"] != "0"
+  private static let countLayouts = ProcessInfo.processInfo.environment["LAYOUT_COUNT_LAYOUTS"] == "1"
+
   var body: some Scene {
     WindowGroup {
       WorkspaceRootView(model: model)
@@ -537,7 +542,7 @@ struct LayoutApp: App {
           }
         }
         .overlay(alignment: .topLeading) {
-          if screen == "states" {
+          if screen == "states" && Self.trackCards {
             HStack(spacing: 0) {
               CardMotionMark(probe: motion).frame(width: 1, height: 1)
               CardMotionMark(probe: motion, firstRows: true).frame(width: 1, height: 1)
@@ -567,7 +572,7 @@ struct LayoutApp: App {
           if screen.hasPrefix("background") { DetailOnScreenMark(model: model) }
         }
         .overlay(alignment: .topTrailing) {
-          if screen.hasPrefix("background") { NavigationLayoutsMark().frame(width: 1, height: 1) }
+          if Self.countLayouts { NavigationLayoutsMark().frame(width: 1, height: 1) }
         }
         .overlay(alignment: .topTrailing) {
           if screen.hasPrefix("background") { DrawnScreensMark(model: model).frame(width: 1, height: 1) }
@@ -933,12 +938,12 @@ extension LayoutApp {
       // Bounded: a thread that never opens leaves the mark unset after this, and the tests' wait for
       // the tabs, or for the thread, fails with its own message instead of hanging the app.
       let deadline = ContinuousClock.now.advanced(by: .seconds(30))
-      while model.detail?.thread.id != id || model.selectedThreadId != id {
+      // The model clears the request and opens its tab on the same main-actor turn.
+      // A detail alone can arrive earlier. Wait for both instead of sleeping after each tab.
+      while model.pendingThreadOpen != nil || model.detail?.thread.id != id || model.selectedThreadId != id {
         guard ContinuousClock.now < deadline else { return }
         try? await Task.sleep(for: .milliseconds(50))
       }
-      // The open finishes (its tab, its read mark) after the detail lands.
-      try? await Task.sleep(for: .milliseconds(300))
     }
     tabsOpened = true
   }

@@ -1,0 +1,5 @@
+## 2026-12-30 (CI for iOS layout tests)
+
+- **D-421 Give the standalone layout job 105 minutes and trim repeated work.** Four attempts on main reached the 90-minute job limit in the test step. The last paid for 150 fixture launches before cancellation and then started over. Allow 15 minutes for a slower Mac, result upload and cache publication. A stalled job may cost up to 15 extra minutes. The Queue Mac keeps its own 120-minute limit (D-387). Both routes still reserve time for the result bundle.
+  - The layout build omits the IDE index. The tests use XCTest discovery, keep the full bundle on one Simulator and still retry a failing test once (D-297). No case deadline changes. The fixture waits for each tab request to clear instead of sleeping after each open. Only the navigation layout count test needs stack inspection, and the list and preview suites do not need the card motion display link. Keep the motion measurements for card tests, the screen log for slide tests and the stall trace.
+  - [Measurements](../verification/2026-12-30-layout-job-budget.md).
