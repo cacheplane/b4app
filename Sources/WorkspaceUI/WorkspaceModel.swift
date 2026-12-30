@@ -680,6 +680,8 @@ public final class WorkspaceModel {
   /// A `thread.start` is out, from the Mac or the phone: a second tap starts nothing until its call
   /// returns.
   public internal(set) var isStartingThread = false
+  /// What a new thread's page says each time it opens.
+  @ObservationIgnored let greeter = Greeter()
   /// The new-thread composer's draft, once made (`newThreadDraft`).
   @ObservationIgnored var newThreadDraftStorage: NewThreadDraft?
   /// The phone's Stop by thread id, and the answers by request id (the phone's and the Mac's), while
@@ -2907,6 +2909,7 @@ public final class WorkspaceModel {
     pendingRequestTargets = [:]
     requestTargetRevisions = [:]
     forgetBriefs()
+    greeter.forget()
     ownSendCounts = [:]
     retrying = [:]
     remoteDraftTask?.cancel()

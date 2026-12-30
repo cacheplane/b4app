@@ -43,7 +43,7 @@
     }
 
     private func newThread(_ model: WorkspaceModel) -> HostedScreen {
-      HostedScreen(NewThreadView(model: model), size: Self.size)
+      HostedScreen(NewThreadView(model: model, isStarted: true), size: Self.size)
     }
 
     // MARK: in a thread

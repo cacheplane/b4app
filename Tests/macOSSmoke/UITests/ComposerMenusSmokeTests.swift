@@ -100,6 +100,8 @@ final class ComposerMenusSmokeTests: XCTestCase {
     let (app, fixture, _) = try await launch(dark: true)
     // A new thread in dark, for its picture; the other test drives it in light.
     try openNewThread(in: app)
+    // The page shows its choices once the owner starts, which opening it is not (D-417).
+    app.textViews["composer"].click()
     try await settle("the new thread's choices", in: app) { $0.count == Self.choices.count }
     try open("picker-provider", showing: ["Fixture runtime", "Other fixture"], in: app)
     snap(app, "provider-menu-dark")

@@ -4,8 +4,8 @@ import WorkspaceProtocol
 @testable import WorkspaceUI
 
 /// The "choices-fit" screen: the iPhone's row of choices (`ComposerChoicesRow`) at every standard text size,
-/// on a 375 pt phone and a 402 pt one, with the longest names each provider has. Under each row stand its
-/// model and its permission with nothing to hold them in, so a test can tell from the widths which were cut.
+/// in the room the field of a 375 pt phone and a 402 pt one leaves it, with the longest names each provider has. Under
+/// each row stands its permission with nothing to hold it in, so a test can tell from the widths whether it was cut.
 struct ChoicesFit: View {
   static let widths: [CGFloat] = [375, 402]
   let model: WorkspaceModel
@@ -48,8 +48,8 @@ struct ChoicesFit: View {
     let choices = ComposerChoices.of(.draft(draft), in: model)
     return VStack(alignment: .leading, spacing: 0) {
       ComposerChoicesRow(model: model, .draft(draft), style: .phone)
-        .frame(width: width - 2 * LLA.Metrics.margin)
-      alone(choices.providerKind.map(ChoiceLabel.Icon.mark), choices.model?.short ?? "", "alone-runtime")
+        // Less the field's own insets and Send beside the line, at their largest.
+        .frame(width: width - 2 * LLA.Metrics.margin - 76)
       alone(.shield, choices.permission?.text ?? "", "alone-permission")
     }
   }

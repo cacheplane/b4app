@@ -16,6 +16,7 @@
     private static let narrowest: CGFloat = 432
     private let macFloor = ChoiceLabel.folderFloor(.mac)
     private let phoneFloor = ChoiceLabel.folderFloor(.phone)
+    private let modelFloor = ChoiceLabel.phoneModelFloor
 
     /// A row laid out at one width. A choice that is not drawn measures NaN, which fails every comparison.
     private struct Row {
@@ -36,12 +37,13 @@
     /// Lays the row out `width` wide, reads it, and closes it.
     private func row(
       _ model: WorkspaceModel, _ source: ComposerPickerMenu.Source, _ style: ComposerChoicesRow.Style,
-      width: CGFloat, typeSize: DynamicTypeSize = .large, openPlaces: @escaping () -> Void = {},
+      width: CGFloat, typeSize: DynamicTypeSize = .large, isShort: Bool = false,
+      openPlaces: @escaping () -> Void = {},
       read: (Row) async throws -> Void
     ) async throws {
       let height: CGFloat = 200
       let screen = HostedScreen(
-        ComposerChoicesRow(model: model, source, style: style, openPlaces: openPlaces)
+        ComposerChoicesRow(model: model, source, style: style, isShort: isShort, openPlaces: openPlaces)
           .dynamicTypeSize(typeSize)
           .frame(maxHeight: .infinity, alignment: .top),
         size: CGSize(width: width, height: height))
@@ -349,105 +351,110 @@
         #expect(!screen.has("picker-permission"))
         #expect(screen.controls.count == 2, "\(screen.controls)")
         // On one line, the name against the right edge.
-        let inset = ComposerField<EmptyView>.textLeading - ChoiceLabel.horizontalInset(.phone)
         #expect(same(row.frame("picker-place").midY, row.frame("picker-runtime").midY))
-        #expect(same(row.frame("picker-runtime").maxX, 370 - inset))
+        #expect(same(row.frame("picker-runtime").maxX, 370))
       }
       await model.disconnect()
     }
 
-    @Test func phoneIsOneLineWhenItFits() async throws {
-      let model = try await Phone.macModel(ScriptedTransport())
-      let source = ComposerPickerMenu.Source.draft(draft(model, permission: "plan"))
-      let natural = try await naturals(model, source, .phone)
-      let runtime = natural["picker-runtime"]
-      let permission = natural["picker-permission"]
-      try await row(model, source, .phone, width: phoneFloor + runtime + permission + 40) { row in
-        let frames = Self.phoneChoices.map(row.frame)
-        for frame in frames { #expect(same(frame.midY, frames[0].midY)) }
-        #expect(frames[0].width >= phoneFloor - 0.5)
-        #expect(same(frames[1].width, runtime))
-        #expect(same(frames[2].width, permission))
-      }
-      await model.disconnect()
-    }
-
-    @Test func phonePutsTheFolderOnItsOwnLine() async throws {
+    /// Short of room in the field: the folder is cut to its floor, then the model to its own, and then the
+    /// permission is its shield.
+    @Test func theFieldsLineCutsInOrder() async throws {
       let model = try await Phone.macModel(ScriptedTransport())
       let source = ComposerPickerMenu.Source.draft(
-        draft(model, folder: "/tmp/customer-portal-billing", permission: "plan"))
+        draft(model, chosen: Self.longModel, permission: "acceptEdits"))
       let natural = try await naturals(model, source, .phone)
-      let folder = natural["picker-place"]
-      let runtime = natural["picker-runtime"]
-      let permission = natural["picker-permission"]
-      let offered = phoneFloor - 10 + runtime + permission
-      #expect(folder > phoneFloor && folder < offered - 16)
-      try await row(model, source, .phone, width: offered) { row in
+      let (runtime, permission) = (natural["picker-runtime"], natural["picker-permission"])
+      func oneLine(_ row: Row, _ width: CGFloat) {
         let frames = Self.phoneChoices.map(row.frame)
-        #expect(same(frames[0].width, folder))
-        #expect(frames[0].maxY <= frames[1].minY + 0.5)
-        #expect(same(frames[1].midY, frames[2].midY))
-        #expect(same(frames[1].width, runtime))
-        #expect(same(frames[2].width, permission))
+        for frame in frames { #expect(same(frame.midY, frames[0].midY) && frame.height >= 44, "\(frame)") }
+        #expect(frames[0].minX >= -0.5 && frames[2].maxX <= width + 0.5, "\(frames) in \(width)")
+        #expect(frames[0].maxX <= frames[1].minX + 0.5 && frames[1].maxX <= frames[2].minX + 0.5)
       }
-      // A name longer than the line is cut at the row's width.
-      let long = ComposerPickerMenu.Source.draft(draft(model, permission: "plan"))
-      try await row(model, long, .phone, width: offered) { row in
-        let inset = ComposerField<EmptyView>.textLeading - ChoiceLabel.horizontalInset(.phone)
-        #expect(same(row.width("picker-place"), offered - 2 * inset))
+      let roomy = phoneFloor + 40 + runtime + permission
+      try await row(model, source, .phone, width: roomy) { row in
+        oneLine(row, roomy)
+        #expect(
+          same(row.width("picker-runtime"), runtime) && same(row.width("picker-permission"), permission))
+        #expect(row.width("picker-place") < natural["picker-place"])
+      }
+      let shorter = phoneFloor + modelFloor + 40 + permission
+      try await row(model, source, .phone, width: shorter) { row in
+        oneLine(row, shorter)
+        #expect(same(row.width("picker-permission"), permission))
+        #expect(row.width("picker-place") < phoneFloor + 12)
+        #expect(row.width("picker-runtime") < runtime)
+      }
+      let least = phoneFloor + modelFloor + permission - 20
+      try await row(model, source, .phone, width: least) { row in
+        oneLine(row, least)
+        #expect(row.width("picker-permission") < permission - 20)
+        #expect(row.screen.value("picker-permission") == "Accept edits")
+      }
+      // Never a stub of a name: with no room for one that can be read, the folder is its icon.
+      let shield = permission - 60
+      let short = phoneFloor + modelFloor + shield - 40
+      try await row(model, source, .phone, width: short) { row in
+        oneLine(row, short)
+        #expect(row.width("picker-place") < 60)
+        #expect(row.width("picker-runtime") > modelFloor)
+
       }
       await model.disconnect()
     }
 
-    /// A model and a permission that do not fit whole on one line take one each. A model longer than the
-    /// whole line is cut there.
-    @Test func phoneGivesEachChoiceALineWhenTwoDoNotFit() async throws {
+    /// "Permissions", before one is chosen, says nothing the folder's name should be cut for.
+    @Test func anUnchosenPermissionGivesWayFirst() async throws {
+      let model = try await Phone.macModel(ScriptedTransport())
+      let source = ComposerPickerMenu.Source.draft(draft(model, folder: nil))
+      let natural = try await naturals(model, source, .phone)
+      let whole = Self.phoneChoices.reduce(0) { $0 + natural[$1] }
+      try await row(model, source, .phone, width: whole + 4) { row in
+        #expect(same(row.width("picker-permission"), natural["picker-permission"]))
+      }
+      try await row(model, source, .phone, width: whole - 20) { row in
+        #expect(same(row.width("picker-place"), natural["picker-place"]))
+        #expect(same(row.width("picker-runtime"), natural["picker-runtime"]))
+        #expect(row.width("picker-permission") < natural["picker-permission"] - 20)
+        #expect(row.screen.value("picker-permission") == "As configured")
+      }
+      await model.disconnect()
+    }
+
+    @Test func aPermissionThatNeverAsksStaysInWords() async throws {
       let model = try await Phone.macModel(ScriptedTransport())
       let source = ComposerPickerMenu.Source.draft(
         draft(model, chosen: Self.longModel, permission: "bypassPermissions"))
-      let natural = try await naturals(model, source, .phone)
-      let inset = ComposerField<EmptyView>.textLeading - ChoiceLabel.horizontalInset(.phone)
-      try await row(model, source, .phone, width: 343) { row in
-        #expect(same(row.width("picker-permission"), natural["picker-permission"]))
-        #expect(natural["picker-runtime"] > 343)
-        // A cut line may leave a little of the room.
-        #expect(row.width("picker-runtime") > 343 - 2 * inset - 12)
-        #expect(row.width("picker-runtime") <= 343 - 2 * inset + 0.5)
-        let frames = Self.phoneChoices.map(row.frame)
-        for (above, below) in zip(frames, frames.dropFirst()) {
-          #expect(above.maxY <= below.minY + 0.5)
-          #expect(same(above.minX, below.minX))
-        }
-      }
-      // One that fits by itself is whole.
-      let short = ComposerPickerMenu.Source.draft(
-        draft(model, chosen: "opus", permission: "bypassPermissions"))
-      let widths = try await naturals(model, short, .phone)
-      let runtime = widths["picker-runtime"]
-      let two = runtime + widths["picker-permission"] + 2 * inset
-      for (width, together) in [(two + 1, true), (two - 1, false)] {
-        try await row(model, short, .phone, width: width) { row in
-          #expect(same(row.width("picker-runtime"), runtime))
-          #expect(same(row.width("picker-permission"), widths["picker-permission"]))
-          let frames = Self.phoneChoices.map(row.frame)
-          #expect(same(frames[1].midY, frames[2].midY) == together)
-          #expect((frames[1].maxY <= frames[2].minY + 0.5) == !together)
+      let natural = try await naturals(model, source, .phone)["picker-permission"]
+      // The folder is its icon, then the model its logo, and where that is not enough each has a line.
+      for (width, lines) in [(320, 1), (natural + 100, 1), (natural + 40, 3)] as [(CGFloat, Int)] {
+        try await row(model, source, .phone, width: width) { row in
+          #expect(same(row.width("picker-permission"), natural), "\(width)")
+          #expect(Set(Self.phoneChoices.map { row.frame($0).midY.rounded() }).count == lines, "\(width)")
+          #expect(row.frame("picker-permission").maxX <= width + 0.5, "\(width)")
+          #expect(row.frame("picker-place").minX >= -0.5, "\(width)")
+          #expect(row.width("picker-place") >= 24 && row.width("picker-runtime") >= 24, "\(width)")
         }
       }
       await model.disconnect()
     }
 
-    @Test func phoneTargetsAre44() async throws {
+    /// Beside a notice or a failed start the largest text has no room for three lines.
+    @Test(arguments: ["plan", "bypassPermissions"])
+    func phoneTakesTwoLinesWhereItIsShort(_ permission: String) async throws {
       let model = try await Phone.macModel(ScriptedTransport())
-      let source = ComposerPickerMenu.Source.draft(draft(model, permission: "bypassPermissions"))
+      let source = ComposerPickerMenu.Source.draft(draft(model, permission: permission))
       let natural = try await naturals(model, source, .phone)
-      let two = natural["picker-runtime"] + natural["picker-permission"] + 60
-      for width in [720, two] {
-        try await row(model, source, .phone, width: width) { row in
-          let frames = Self.phoneChoices.map(row.frame)
-          #expect((frames[0].maxY <= frames[1].minY + 0.5) == (width == two))
-          for frame in frames { #expect(frame.height >= 44, "\(frame) at \(width)") }
-        }
+      let neverAsks = permission == "bypassPermissions"
+      try await row(model, source, .phone, width: 270, typeSize: .accessibility1, isShort: true) { row in
+        let frames = Self.phoneChoices.map(row.frame)
+        #expect(Set(frames.map { $0.midY.rounded() }).count == 2)
+        // The model is on the line of the one that is its icon alone.
+        #expect(same(frames[1].midY, frames[neverAsks ? 0 : 2].midY))
+        #expect(frames[0].minY < frames[2].minY)
+        let (whole, icon) =
+          neverAsks ? ("picker-permission", "picker-place") : ("picker-place", "picker-permission")
+        #expect(row.width(whole) > row.width(icon) && row.width(icon) < natural[icon] - 10)
       }
       await model.disconnect()
     }

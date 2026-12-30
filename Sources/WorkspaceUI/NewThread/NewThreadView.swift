@@ -3,17 +3,19 @@ import UniformTypeIdentifiers
 import WorkspaceProtocol
 
 /// A new thread from a blank composer (the new-thread composer spec, "The Mac" and "The iPhone"):
-/// a headline, the field, the row of choices under it (small menus, `ComposerChoicesRow`, on the Mac and the
+/// a greeting (`Greeter`), the field, its choices (small menus, `ComposerChoicesRow`, on the Mac and the
 /// iPhone; on the iPad the picker row), and the draft's start status. Nothing exists until Send, which creates the
 /// thread, starts its first turn, and opens it. The draft is the device's one `newThreadDraft`, so
 /// its text and choices outlive this screen.
 ///
-/// The Mac (and any regular width) centres the headline and the field in the reading column, the
-/// headline centred over the field (the thread list and environments design, "Starting a thread");
-/// a compact width pins them to the bottom, the field in glass (`GlassComposer`, D-288), above the keyboard
-/// or, while it is down, the open tabs, under the "New thread" title. There a tap or a drag down on the empty
-/// space or the headline puts the keyboard away, and it stays away until the field is tapped. The Mac's
-/// folder opens the place palette over this view, which it veils.
+/// At rest there is only the greeting, the field and the horizon; the choices come once the owner starts
+/// (`NewThreadStage`).
+///
+/// The Mac (and any regular width) centres the greeting and the field in the reading column, the choices under the
+/// field, whose room is always kept; a compact width has the greeting as the screen's title and the field at the
+/// bottom, in glass (`GlassComposer`, D-288) with the choices inside, above the keyboard or, while it is down, the
+/// open tabs. There a tap or a drag down on the empty space puts the keyboard away and the page to rest, and it
+/// stays so until the field is tapped. The Mac's folder opens the place palette over this view, which it veils.
 struct NewThreadView: View {
   @Bindable var model: WorkspaceModel
   @FocusState private var focused: Bool
@@ -21,6 +23,16 @@ struct NewThreadView: View {
   @State private var slash: SlashController
   /// Where the field's words end, from this view's top: the horizon stays clear of them.
   @State private var contentBottom: CGFloat?
+  /// The field, and the end of the line over it all, from the same place.
+  @State private var fieldFrame = CGRect.null
+  @State private var noticeBottom: CGFloat = 0
+  /// Nil until something has happened: the draft then says (its text is not read as this view is made, or the view
+  /// over it would be drawn again for each letter).
+  @State private var changedStage: NewThreadStage?
+  /// Picked as the page opens, and kept while it is open.
+  @State private var greeting: Greeting?
+  @Environment(\.calendar) private var calendar
+  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   #if os(macOS)
@@ -38,12 +50,12 @@ struct NewThreadView: View {
     @State private var showingPlaces = false
   #endif
 
-  /// The words over the field.
-  static let headline = "Let's get started"
-
-  /// `placesOpen` shows the place palette from the start (the Mac; for snapshots).
-  init(model: WorkspaceModel, placesOpen: Bool = false) {
+  /// `placesOpen` shows the place palette from the start (the Mac), `greeting` says these words, and `isStarted` opens
+  /// the page started: for snapshots and tests.
+  init(model: WorkspaceModel, placesOpen: Bool = false, greeting: Greeting? = nil, isStarted: Bool = false) {
     self.model = model
+    _greeting = State(initialValue: greeting)
+    _changedStage = State(initialValue: isStarted ? NewThreadStage(draft: "started") : nil)
     _slash = State(initialValue: SlashController(workspace: model, target: .draft))
     #if os(macOS)
       _placesOpen = State(initialValue: placesOpen)
@@ -51,28 +63,69 @@ struct NewThreadView: View {
   }
 
   private var draft: NewThreadDraft { model.newThreadDraft }
+  private var stage: NewThreadStage { changedStage ?? NewThreadStage(draft: draft.text) }
+
+  private func take(_ event: NewThreadStage.Event) {
+    var stage = stage
+    _ = stage.take(event)
+    if stage != changedStage { changedStage = stage }
+  }
+
+  private var showsOptions: Bool {
+    #if os(macOS)
+      let reachesByKey = voiceOver || NSApplication.shared.isFullKeyboardAccessEnabled
+    #else
+      let reachesByKey = voiceOver
+    #endif
+    return NewThreadStage.showsOptions(
+      isStarted: stage.isStarted, needsFixing: draft.statusIsFailure || draft.optionsCanUnblock,
+      reachesByKey: reachesByKey)
+  }
+
+  /// A press on the page. The line over the field, and what is under the field, are neither the field nor outside it.
+  private func pressed(at point: CGPoint) {
+    #if os(macOS)
+      guard !placesOpen, !choosingFolder else { return }
+    #endif
+    guard !slash.isShowing, !fieldFrame.isNull else { return }
+    if fieldFrame.contains(point) { return take(.fieldPressed) }
+    let options = CGRect(
+      x: fieldFrame.minX, y: fieldFrame.maxY, width: fieldFrame.width,
+      height: max((contentBottom ?? 0) - fieldFrame.maxY, 0))
+    if point.y >= noticeBottom, !options.contains(point) { take(.pressedOutside) }
+  }
+
+  /// The keys of the `/` list; then Esc rests a started page.
+  private func takesKey(_ key: SlashKey) -> Bool {
+    if slash.handle(key, text: Bindable(draft).text, choose: { chooseSlash(draft) }) { return true }
+    guard key == .escape, stage.isStarted else { return false }
+    take(.escaped)
+    #if os(iOS)
+      if compact { putKeyboardAway() }
+    #endif
+    return true
+  }
 
   var body: some View {
     let draft = self.draft
     VStack(spacing: 0) {
       if let notice {
         hostNotice(notice)
+          .onGeometryChange(for: CGFloat.self) {
+            $0.frame(in: .named(Self.space)).maxY
+          } action: {
+            noticeBottom = $0
+          }
+          .onDisappear { noticeBottom = 0 }
+          // Outermost, or the field has to share with it.
+          .layoutPriority(compact ? -0.5 : 0)
         if notice.kind != .reconnecting { Hairline() }
       }
       #if os(iOS)
         if compact {
           // Takes only the room every other part leaves, as a `Spacer` does.
-          puttingKeyboardAway(Color.clear.background { horizonOverWords(draft) })
+          puttingKeyboardAway(Color.clear.lightPlace(.room))
             .accessibilityHidden(true).layoutPriority(-1)
-          // Whole, on one line, or not at all: the field, its choices and the notice have the room first.
-          let headline = heading.padding(.horizontal, LLA.Metrics.margin)
-          ViewThatFits(in: .vertical) {
-            puttingKeyboardAway(headline)
-            puttingKeyboardAway(headline.lineLimit(1))
-            Color.clear.frame(height: 0).accessibilityHidden(true)
-          }
-          .frame(maxWidth: LLA.Metrics.column)
-          .layoutPriority(-0.75)
         }
       #endif
       if !compact { Spacer(minLength: 0) }
@@ -89,7 +142,15 @@ struct NewThreadView: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .coordinateSpace(.named(Self.space))
-    .background { if !compact { horizon(draft) } }
+    #if os(macOS)
+      .watchesPagePresses { pressed(at: $0) }
+    #else
+      .contentShape(Rectangle())
+      .simultaneousGesture(
+        SpatialTapGesture(coordinateSpace: .named(Self.space)).onEnded { pressed(at: $0.location) },
+        isEnabled: !compact)
+    #endif
+    .backgroundPreferenceValue(LightPlaces.self) { horizon($0) }
     .background(LLA.Color.bg)
     .slashCompletionsHost()
     #if os(macOS)
@@ -122,10 +183,22 @@ struct NewThreadView: View {
     .navigationTitle("New thread")
     #if os(iOS)
       .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        if compact { ToolbarItem(placement: .principal) { words.font(.headline).lineLimit(1) } }
+      }
     #endif
+    .background {
+      if greeting?.claim != nil {
+        GreetingWatch(model: model, greeting: $greeting, calendar: calendar)
+      }
+    }
     // The draft may have been made before the environments and connections loaded, or its choice may have
     // gone away since: keep what is still offered and fill in the rest.
     .onAppear {
+      if greeting == nil {
+        greeting = model.greeter.next(at: .now, calendar: calendar, work: model.workNow)
+      }
+      if changedStage == nil { changedStage = stage }
       draft.refreshChoices()
       focused = true
     }
@@ -165,27 +238,24 @@ struct NewThreadView: View {
 
   private static let space = "new-thread"
 
-  private func horizon(_ draft: NewThreadDraft) -> some View {
-    GeometryReader { room in
+  /// The page's light, behind it all. Its places come with the layout, not a pass later, so it moves in the same
+  /// movement as the field when the keyboard comes or goes.
+  private func horizon(_ places: [LightPlaces.Place: Anchor<CGRect>]) -> some View {
+    GeometryReader { page in
+      let plain = contrast == .increased || reduceTransparency
+      let room = places[.room].map { page[$0] }
+      let top =
+        compact
+        ? room.flatMap { room in
+          HorizonPlace.top(over: room.size, contrast: plain, reduceTransparency: plain).map { room.minY + $0 }
+        }
+        : HorizonPlace.top(
+          height: page.size.height, contentBottom: contentBottom, contrast: plain, reduceTransparency: plain)
       NewThreadHorizon(
-        top: HorizonPlace.top(
-          height: room.size.height, contentBottom: contentBottom,
-          contrast: contrast == .increased, reduceTransparency: reduceTransparency),
-        isShown: draft.text.isEmpty)
+        top: top, field: plain ? nil : places[.field].map { page[$0] }, isGathered: stage.isStarted,
+        shaded: !compact)
     }
   }
-
-  #if os(iOS)
-    /// The iPhone's: in the empty space itself, so it moves with the words as the keyboard comes and goes.
-    private func horizonOverWords(_ draft: NewThreadDraft) -> some View {
-      GeometryReader { room in
-        NewThreadHorizon(
-          top: HorizonPlace.top(
-            over: room.size, contrast: contrast == .increased, reduceTransparency: reduceTransparency),
-          isShown: draft.text.isEmpty, shaded: false)
-      }
-    }
-  #endif
 
   #if os(macOS)
     /// The veil (the window colour at 60% over the blurred view; a click on it closes) and the palette
@@ -226,13 +296,21 @@ struct NewThreadView: View {
     /// is room for both.
     private var choicesStepAside: Bool { typeSize.isAccessibilitySize && focused }
 
-    /// The empty space and the headline: the two places with nothing to press. Everything else on the screen
-    /// lies beside or over them, never inside, so it keeps its own touches.
+    /// The empty space, with nothing to press. Everything else on the screen lies beside or over it, never inside,
+    /// so it keeps its own touches.
     private func puttingKeyboardAway(_ content: some View) -> some View {
       content
         .contentShape(Rectangle())
-        .tapPutsKeyboardAway(while: focused)
-        .dragDownPutsKeyboardAway(while: focused)
+        .tapPutsKeyboardAway(while: leaves, leave)
+        .dragDownPutsKeyboardAway(while: leaves, leave)
+    }
+
+    /// There is something to put away: the keyboard, or a started page after a sheet or a menu took it.
+    private var leaves: Bool { focused || stage.isStarted }
+
+    private func leave() {
+      take(.keyboardPutAway)
+      putKeyboardAway()
     }
   #endif
 
@@ -256,10 +334,9 @@ struct NewThreadView: View {
         SharedRoom(least: draft.statusIsFailure ? 0 : SharedRoom.least) {
           ViewThatFits(in: .vertical) {
             HostNotice(message: notice)
-            ScrollView { HostNotice(message: notice) }.tapPutsKeyboardAway(while: focused)
+            ScrollView { HostNotice(message: notice) }.tapPutsKeyboardAway(while: leaves, leave)
           }
         }
-        .layoutPriority(-0.5)
       } else {
         HostNotice(message: notice)
       }
@@ -275,26 +352,35 @@ struct NewThreadView: View {
     VStack(alignment: .leading, spacing: 0) {
       #if os(iOS)
         if compact {
-          // The iPhone (D-288): the field in glass with no ＋, and its choices in the row under it, whose
-          // folder opens the "Start in" sheet.
+          // The iPhone (D-288): the field in glass with no ＋ and its choices inside, whose folder opens the
+          // "Start in" sheet.
           GlassComposer(
             text: Bindable(draft).text, placeholder: placeholder(draft), focused: $focused,
-            onSlashKey: { slash.handle($0, text: Bindable(draft).text) { chooseSlash(draft) } },
+            onSlashKey: takesKey,
             onReturn: { if draft.canSend { Task { await draft.send() } } }, onSwipe: { _ in },
-            sharesRoom: notice != nil || draft.statusIsFailure, hideKeyboard: putKeyboardAway
+            sharesRoom: notice != nil || draft.statusIsFailure, hideKeyboard: leave,
+            footerShown: showsOptions
           ) {
+            if !(choicesStepAside && slash.isShowing) {
+              ComposerChoicesRow(
+                model: model, .draft(draft), style: .phone, isShown: showsOptions,
+                isShort: notice != nil || draft.statusIsFailure,
+                openPlaces: { showingPlaces = true }
+              )
+              // 32 pt of the field for each 44 pt target: the rest is the margins over and under it.
+              .padding(.vertical, typeSize.isAccessibilitySize ? 0 : -6)
+            }
+          } trailing: {
             send(draft)
           }
+          .simultaneousGesture(TapGesture().onEnded { take(.fieldPressed) })
+          .modifier(FieldPlace(space: Self.space, frame: $fieldFrame))
           // Above, as in a thread: a short list that fit below would cover the choices.
           .slashCompletions(slash, placement: .above, leavesAtOnce: choicesStepAside) { chooseSlash(draft) }
-          .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
+          .onChange(of: draft.text) { old, new in textChanged(from: old, to: new) }
           .placeSheet(for: .draft(draft), isPresented: $showingPlaces)
-          if !(choicesStepAside && slash.isShowing) {
-            ComposerChoicesRow(
-              model: model, .draft(draft), style: .phone, openPlaces: { showingPlaces = true }
-            )
-            .padding(.top, LLA.Space.xs)
-          }
+          // The field first, then what became of a start: never an even share.
+          .layoutPriority(1)
           // Next to the keyboard, so in a small room it scrolls there.
           Group(subviews: statusLine(draft)) { line in
             if !line.isEmpty { SharedRoom { ScrollView { line }.scrollBounceBehavior(.basedOnSize) } }
@@ -313,12 +399,27 @@ struct NewThreadView: View {
   }
 
   private var heading: some View {
-    Text(Self.headline)
+    words
       .llaDisplay()
-      .multilineTextAlignment(compact ? .leading : .center)
-      .frame(maxWidth: .infinity, alignment: compact ? .leading : .center)
+      .multilineTextAlignment(.center)
+      .frame(maxWidth: .infinity)
       .padding(.horizontal, LLA.Space.xs)
       .padding(.bottom, LLA.Space.l)
+  }
+
+  /// The greeting, which does not name the page by itself: that is said before it.
+  private var words: some View {
+    let words = greeting?.text ?? " "
+    return Text(words)
+      .contentTransition(.opacity)
+      .accessibilityLabel("New thread. \(words)")
+      .accessibilityAddTraits(.isHeader)
+      .accessibilityIdentifier("new-thread-greeting")
+  }
+
+  private func textChanged(from old: String, to new: String) {
+    slash.textChanged(from: old, to: new)
+    if !new.isEmpty { take(.typed) }
   }
 
   /// The field and, under it, the row of choices (the Mac's small menus, the iPad's pickers) and the start
@@ -326,18 +427,19 @@ struct NewThreadView: View {
   @ViewBuilder private func field(_ draft: NewThreadDraft) -> some View {
     ComposerField(
       text: Bindable(draft).text, placeholder: placeholder(draft), focused: $focused,
-      onSlashKey: { slash.handle($0, text: Bindable(draft).text) { chooseSlash(draft) } },
+      onSlashKey: takesKey,
       onReturn: { if draft.canSend { Task { await draft.send() } } }
     ) {
       send(draft)
     }
-    // Below the field, over its choices, so the headline above never moves.
+    .modifier(FieldPlace(space: Self.space, frame: $fieldFrame))
+    // Below the field, over its choices, so the greeting above never moves.
     .slashCompletions(slash, placement: .below) { chooseSlash(draft) }
-    .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
+    .onChange(of: draft.text) { old, new in textChanged(from: old, to: new) }
     #if os(macOS)
       choiceLines(draft)
     #else
-      ComposerPickerRow(model: model, .draft(draft))
+      ComposerPickerRow(model: model, .draft(draft), isShown: showsOptions)
         .padding(.top, LLA.Space.s)
       statusLine(draft)
     #endif
@@ -354,7 +456,7 @@ struct NewThreadView: View {
         statusLine(draft).padding(.vertical, LLA.Space.xs)
       } else {
         ComposerChoicesRow(
-          model: model, .draft(draft), style: .mac, openPlaces: { placesOpen = true },
+          model: model, .draft(draft), style: .mac, isShown: showsOptions, openPlaces: { placesOpen = true },
           onChoice: { focused = true }
         )
         .padding(.top, LLA.Space.s)
@@ -429,5 +531,51 @@ struct NewThreadView: View {
       .padding(.horizontal, ComposerField<EmptyView>.textLeading)
       .padding(.top, LLA.Space.s)
       .accessibilityIdentifier("new-thread-reason")
+  }
+}
+
+/// The places on the page that its light goes by.
+private struct LightPlaces: PreferenceKey {
+  enum Place { case field, room }
+  static var defaultValue: [Place: Anchor<CGRect>] { [:] }
+  static func reduce(value: inout [Place: Anchor<CGRect>], nextValue: () -> [Place: Anchor<CGRect>]) {
+    value.merge(nextValue()) { $1 }
+  }
+}
+
+extension View {
+  fileprivate func lightPlace(_ place: LightPlaces.Place) -> some View {
+    anchorPreference(key: LightPlaces.self, value: .bounds) { [place: $0] }
+  }
+}
+
+/// The field's frame, for the light and for telling a press in it from one outside.
+private struct FieldPlace: ViewModifier {
+  let space: String
+  @Binding var frame: CGRect
+
+  func body(content: Content) -> some View {
+    content.lightPlace(.field).onGeometryChange(for: CGRect.self) {
+      $0.frame(in: .named(space))
+    } action: {
+      frame = $0
+    }
+  }
+}
+
+/// While the greeting speaks of the owner's work: words that stop being true give way, once, to the hour's plain ones.
+/// A view of its own, so only this reads every thread.
+private struct GreetingWatch: View {
+  let model: WorkspaceModel
+  @Binding var greeting: Greeting?
+  let calendar: Calendar
+
+  var body: some View {
+    let work = model.workNow
+    Color.clear.accessibilityHidden(true)
+      .onChange(of: work, initial: true) {
+        guard let said = greeting, !said.isTrue(of: work) else { return }
+        withAnimation(.easeInOut(duration: 0.3)) { greeting = Greeter.plain(at: .now, calendar: calendar) }
+      }
   }
 }
