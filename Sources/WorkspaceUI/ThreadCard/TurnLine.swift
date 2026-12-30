@@ -187,7 +187,8 @@ extension DenseTranscript {
       if line.canOpen, open.contains(key) {
         if case .failed(let cause?) = line.ending { entries.append(.cause(group: key, cause)) }
         entries += opened(
-          key: key, folded: work.folded, said: work.visible, plan: work.plan, turn: turn, timed: line.seconds != nil,
+          key: key, folded: work.folded, said: work.visible, plan: work.plan, turn: turn,
+          timed: line.seconds != nil,
           open: open, rows: rows)
       }
     }
