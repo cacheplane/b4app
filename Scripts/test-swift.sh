@@ -12,18 +12,20 @@ usage() {
 # Real discovery and preview deadlines also run while UI tests hold the main actor.
 # Keep the browser tests with the discovery fixtures so a slow preview has time to finish.
 # Run the serialized mirror suite here too. Its relay catch-ups need several main actor turns
-# before their deadlines, which the unbounded UI batch can starve under load.
+# before their deadlines, which the larger UI batch can starve under load.
 # The coordinator preview also needs to run outside the PostgreSQL-heavy batch.
 # The sidebar's synchronous press loop can occupy the main thread for the entire
-# deadline of a concurrent phone list test. Keep it in the bounded batch too.
+# deadline of a concurrent phone list test. Keep it with discovery too.
 discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)Tests|^WorkspaceUITests\.(ImportJourneyTests|SessionBrowserTests|MirrorModelTests|SidebarActionsTests)|^CoordinatorTests\.SessionDiscoveryTests'
 
 # These tests follow the Mac card frame by frame. Even the bounded discovery
 # batch kept its main thread busy for an entire animation on a hosted Mac.
 motion='^WorkspaceUITests\.ThreadCardViewTests/'
 # These fixtures need prompt main actor turns for network replies and layout.
-# Keep them away from the sidebar press loop and the unbounded UI batch.
+# Keep them away from the sidebar press loop and the larger UI batch.
 deadlines='^WorkspaceSyncTests\.PhonePreviewStatusTests/|^WorkspaceUITests\.(PhoneListViewsTests/|TranscriptScrollTests/openingAStepLeavesItsRowWhereItWas)'
+# Both version probes must fire a 200 ms timer before a five-second fake CLI exits.
+deadlines+='|^(ClaudeAdapterTests\.ClaudeInspectorTests|CodexAdapterTests\.CodexInspectorTests)/aVersionThatDoesNotAnswerIsNotIncompatible\('
 database='^(WorkspaceStorageTests|CoordinatorTests)\.'
 already_run="$database|$discovery|$motion|$deadlines"
 
@@ -37,7 +39,10 @@ if [[ $# == 1 && $1 == --ci ]]; then
     swift test --skip-build --filter "$motion" || status=1
   SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2 \
     swift test --skip-build --filter "$deadlines" || status=1
-  swift test --skip-build --skip "$already_run" || status=1
+  # Serialized suites still share the main actor with other suites. Leave room
+  # for the sign-out timer and the transcript's layout passes on hosted Macs.
+  SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 \
+    swift test --skip-build --skip "$already_run" || status=1
   B4APP_TIMING=1 swift test --skip-build --filter 'ParserTimingTests|CodeColouringTimingTests' || status=1
   exit "$status"
 fi

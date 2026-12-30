@@ -278,7 +278,8 @@ private let clean = ["PATH": "/usr/bin"]
     let dir = NSTemporaryDirectory() + "b4app-claude-\(UUID().uuidString)"
     try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
     let file = dir + "/claude"
-    try "#!/bin/sh\nsleep 5\n".write(toFile: file, atomically: true, encoding: .utf8)
+    // The fixture's PATH omits /bin. Replace the shell so cancellation stops the sleeper itself.
+    try "#!/bin/sh\nexec /bin/sleep 5\n".write(toFile: file, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file)
     let result = await ClaudeInspector.inspect(
       explicitPath: file, environment: clean, versionTimeout: .milliseconds(200))
