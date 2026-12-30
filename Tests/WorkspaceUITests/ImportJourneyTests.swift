@@ -7,6 +7,41 @@
   @testable import Coordinator
   @testable import WorkspaceUI
 
+  /// The fake Codex, but for a preview, which starts no process and so never meets its time limit.
+  private nonisolated struct PromptPreview: AgentAdapter, SessionDiscovering, SessionPreviewing {
+    let codex: any AgentAdapter & SessionDiscovering
+    var kind: ConnectionKind { .codex }
+
+    func previewSession(_ ref: NativeSessionRef) async throws -> ThreadPreview.Result {
+      PreviewText.pair("earlier question", "earlier answer")
+    }
+
+    func discoverSessions(expectedScope: String) async throws -> NativeSessionPage {
+      try await codex.discoverSessions(expectedScope: expectedScope)
+    }
+    func inspectConnection() async throws -> ConnectionInspection { try await codex.inspectConnection() }
+    func createSession(_ input: NewSessionInput) async throws -> NativeSessionRef {
+      try await codex.createSession(input)
+    }
+    func loadSession(_ ref: NativeSessionRef) async throws -> SessionSnapshot {
+      try await codex.loadSession(ref)
+    }
+    func sendTurn(_ ref: NativeSessionRef, input: TurnInput) async throws -> SubmissionReceipt {
+      try await codex.sendTurn(ref, input: input)
+    }
+    func interrupt(_ ref: NativeSessionRef, turn: ActiveTurnRef) async throws -> StopReceipt {
+      try await codex.interrupt(ref, turn: turn)
+    }
+    func respond(_ ref: RuntimeRequestRef, response: RuntimeResponse) async throws {
+      try await codex.respond(ref, response: response)
+    }
+    func reconcile(_ ref: NativeSessionRef, turn: ActiveTurnRef?) async throws -> ReconcileResult {
+      try await codex.reconcile(ref, turn: turn)
+    }
+    func events() -> AsyncStream<AdapterEvent> { codex.events() }
+    func dispose() async { await codex.dispose() }
+  }
+
   /// Drive the NSHostingView's actual accessibility controls through the command catalog,
   /// side sockets, and coordinator. A private home keeps the real provider homes out of tests.
   @MainActor struct ImportJourneyTests {
@@ -55,7 +90,8 @@
     }
 
     /// Claude's account is asked for twice around a read, 2.2 s each time here. Its preview is still being read when
-    /// another session is chosen, and that one's comes all the same.
+    /// another session is chosen, and that one's comes all the same. Codex's words come from `PromptPreview`, since
+    /// its fake's processes can take longer to start on a busy Mac than the three seconds its preview has.
     @Test func aSessionChosenWhileAnotherIsReadHasItsPreview() async throws {
       let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: home) }
@@ -81,7 +117,12 @@
       let h = try await ModelHarness.start(extraEnvironment: [
         "FAKE_CODEX_CWD": cwd.path, "FAKE_CLAUDE_PROJECTS": projects.path,
         "FAKE_CLAUDE_SLOW_AUTH_FILE": home.appendingPathComponent("slow").path,
-      ])
+      ]) { connection, environment, version, secrets in
+        let adapter = try SessionService.defaultAdapterFactory(connection, environment, version, secrets)
+        guard connection.kind == .codex else { return adapter }
+        let codex = try #require(adapter as? any AgentAdapter & SessionDiscovering)
+        return PromptPreview(codex: codex)
+      }
       do {
         let socket = h.coordinator.paths.socketPath
         let model = h.model
