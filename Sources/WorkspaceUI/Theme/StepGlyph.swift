@@ -13,14 +13,19 @@ enum StepGlyph: String, CaseIterable, Sendable {
     case .agent: return .agents
     case .step, .other: break
     }
-    switch row.item.type {
+    return of(row.item)
+  }
+
+  /// The kind of work one tool item is.
+  static func of(_ item: DisplayItem) -> StepGlyph {
+    switch item.type {
     case "subAgent", "collabAgentToolCall": return .agents
     case "commandExecution": return .command
     case "fileChange": return .edit
     case "imageView": return .read
     case "webSearch": return .web
     case "toolUse":
-      guard let name = row.item.payload["name"]?.stringValue else { return .tool }
+      guard let name = item.payload["name"]?.stringValue else { return .tool }
       switch name {
       case "Bash": return .command
       case "Edit", "Write", "MultiEdit", "NotebookEdit": return .edit
