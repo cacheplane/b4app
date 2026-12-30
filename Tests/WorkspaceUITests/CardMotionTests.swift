@@ -525,20 +525,33 @@
     @Test func aStepAskedForComesIntoViewInTheCard() async throws {
       let items = [F.user()] + Self.commands + [F.runs("now", "sleep 9", status: "inProgress", step: nil)]
       let model = try await model([F.turn()], items)
-      let screen = try await screen(model)
+      let screen = motionScreen(model)
       defer { screen.close() }
       try await screen.until("the card") { screen.has("card-doing") }
-      try await Task.sleep(for: .milliseconds(300))
+      try await prepareToFollow(screen)
       model.transcriptReveal = TranscriptReveal(threadId: "t1", itemId: "k15", serial: 1)
-      try await screen.until("its row") {
-        guard let card = frame(screen, "turn-card"), let row = text(screen, "Completed, echo 15,") else {
+      // The row can pass through the viewport while the other commands are opening. Read both
+      // bounds in one traversal and require the whole row to stay in view for the settling interval.
+      var visibleSince: ContinuousClock.Instant?
+      try await screen.until("command 15 to stay in the card") {
+        screen.window.window.displayIfNeeded()
+        let elements = screen.elements
+        guard let card = elements.first(where: { $0.identifier == "turn-card" })?.frame,
+          let row = elements.first(where: {
+            $0.label?.hasPrefix("Completed, echo 15,") == true && $0.frame != nil
+          })?.frame,
+          card.contains(row)
+        else {
+          visibleSince = nil
           return false
         }
-        return card.contains(row)
+        let now = ContinuousClock.now
+        guard let since = visibleSince else {
+          visibleSince = now
+          return false
+        }
+        return now - since >= .milliseconds(700)
       }
-      try await Task.sleep(for: .milliseconds(700))
-      let card = try #require(frame(screen, "turn-card"))
-      #expect(card.contains(try #require(text(screen, "Completed, echo 15,"))))
       await model.disconnect()
     }
 

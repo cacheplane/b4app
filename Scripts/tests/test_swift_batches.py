@@ -34,17 +34,18 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
         self.assertEqual(status, 0)
         status, ci = self.drive('--ci')
         self.assertEqual(status, 0)
-        self.assertEqual(len(local), 3)
-        self.assertEqual(len(ci), 4)
+        self.assertEqual(len(local), 4)
+        self.assertEqual(len(ci), 5)
         self.assertTrue(local[0].startswith('2 0 test -j 2 --filter '))
         self.assertEqual([line.split(' --', 1)[1].removeprefix('skip-build --') for line in local],
-                         [line.split(' --skip-build --')[1] for line in ci[:3]])
-        self.assertEqual([line.split()[0] for line in ci], ['8', '4', 'default', 'default'])
-        self.assertIn('1 test --skip-build --filter ParserTimingTests|CodeColouringTimingTests', ci[3])
+                         [line.split(' --skip-build --')[1] for line in ci[:4]])
+        self.assertEqual([line.split()[0] for line in ci], ['8', '4', '1', 'default', 'default'])
+        self.assertIn('1 test --skip-build --filter ParserTimingTests|CodeColouringTimingTests', ci[4])
         self.assertIn('CoordinatorTests', local[0])
         self.assertIn('SessionDiscoveryTests', local[1])
-        self.assertIn('--skip ', local[2])
-        self.assertTrue(all(line.startswith('2 0 test --skip-build ') for line in local[1:]))
+        self.assertTrue(local[2].endswith(r'--filter ^WorkspaceUITests\.ThreadCardViewTests/'))
+        self.assertIn('--skip ', local[3])
+        self.assertTrue(all(line.startswith('2 0 test --skip-build ') for line in (local[1], local[3])))
 
     def test_hosted_suites_run_once_in_their_batches(self):
         for mode in [(), ('--ci',)]:
@@ -65,15 +66,23 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
             self.assertEqual(batches('WorkspaceUITests.MirrorModelTests/aCatchUpAfterAMacRelinkResumesTheText()'), [1])
             self.assertEqual(batches('WorkspaceUITests.MirrorModelTests/aDeltaDoesNotReassignTheOpenThreadsDetail()'), [1])
             self.assertEqual(batches('WorkspaceUITests.SidebarActionsTests/newThreadDimsUnderAPressAsATileDoes(_:)'), [1])
-            self.assertEqual(batches('WorkspaceUITests.ThreadCardViewTests/aTurnsEndMovesTheReplyOnce()'), [1])
-            self.assertEqual(batches('WorkspaceUITests.PhoneListViewsTests/aCoveredListDoesNotFollowTheSelection(_:)'), [2])
-            self.assertEqual(batches('WorkspaceUITests.WorkspaceModelTests/other()'), [2])
-            self.assertEqual(batches('WorkspaceMirrorTests.StoreTests/other()'), [2])
+            for case in ('aTurnsEndMovesTheReplyOnce', 'anApprovalOpensAGapUnderItsStep',
+                         'aChangeOnTheWayTurnsRoundWithoutAJump'):
+                self.assertEqual(batches(f'WorkspaceUITests.ThreadCardViewTests/{case}()'), [2])
+            self.assertTrue(runs[2].startswith('1 0 test --skip-build --filter '))
+            self.assertEqual(batches('WorkspaceUITests.PhoneListViewsTests/aCoveredListDoesNotFollowTheSelection(_:)'), [3])
+            self.assertEqual(batches('WorkspaceUITests.WorkspaceModelTests/other()'), [3])
+            self.assertEqual(batches('WorkspaceMirrorTests.StoreTests/other()'), [3])
 
     def test_ci_preserves_failure_and_runs_remaining_batches(self):
         status, calls = self.drive('--ci', FAIL_ON='--skip ^(Codex')
         self.assertNotEqual(status, 0)
-        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(calls), 5)
+
+    def test_ci_keeps_a_motion_failure_and_runs_the_rest(self):
+        status, calls = self.drive('--ci', FAIL_ON=r'--filter ^WorkspaceUITests\.ThreadCardViewTests/')
+        self.assertNotEqual(status, 0)
+        self.assertEqual(len(calls), 5)
 
     def test_local_failure_never_tests_stale_outputs(self):
         status, calls = self.drive(FAIL_ON='-j')
