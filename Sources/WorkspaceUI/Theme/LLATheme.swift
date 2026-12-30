@@ -99,6 +99,8 @@ public enum LLA {
     public static let edgeAsksHighlight = Dynamic(light: 0x6F93FF, dark: 0xC4D4FF)
     public static let edgeFailedLine = Dynamic(light: 0xB8371D, dark: 0xE04C31)
     public static let edgeFailedHighlight = Dynamic(light: 0xFF9670, dark: 0xFFC9B0)
+    /// A project's capsule on the new-thread page: over a material, or by itself where nothing shows through.
+    static let capsule = Dynamic(light: 0xFFFFFF, dark: 0x222225)
     public static let codeBg = Dynamic(light: 0x0D0D0D, dark: 0x161617)
     public static let codeFg = Dynamic(light: 0xECECEC, dark: 0xECECEC)
     /// Code's colours (the Accent family): the card is dark in both modes, so each is one colour. Each
@@ -136,6 +138,7 @@ public enum LLA {
     public static let working = Palette.working.color
     /// The running accessory glyph.
     public static let workingGlyph = Palette.workingGlyph.color
+    static let capsule = Palette.capsule.color
     public static let codeBg = Palette.codeBg.color
     public static let codeFg = Palette.codeFg.color
     public static let codeKeyword = Palette.codeKeyword.color

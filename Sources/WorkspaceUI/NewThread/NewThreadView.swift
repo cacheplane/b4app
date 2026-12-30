@@ -31,6 +31,8 @@ struct NewThreadView: View {
   @State private var changedStage: NewThreadStage?
   /// Picked as the page opens, and kept while it is open.
   @State private var greeting: Greeting?
+  /// The projects' capsules on the horizon (not at a compact width).
+  @State private var capsules = CapsuleDesk()
   @Environment(\.calendar) private var calendar
   @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
   @Environment(\.colorSchemeContrast) private var contrast
@@ -87,6 +89,12 @@ struct NewThreadView: View {
     #if os(macOS)
       guard !placesOpen, !choosingFolder else { return }
     #endif
+    if capsules.shelf.open != nil {
+      if capsules.holds(point) { return }
+      capsules.shelf.close()
+      // It only closes, unless it was to write.
+      guard fieldFrame.contains(point) else { return }
+    }
     guard !slash.isShowing, !fieldFrame.isNull else { return }
     if fieldFrame.contains(point) { return take(.fieldPressed) }
     let options = CGRect(
@@ -95,9 +103,13 @@ struct NewThreadView: View {
     if point.y >= noticeBottom, !options.contains(point) { take(.pressedOutside) }
   }
 
-  /// The keys of the `/` list; then Esc rests a started page.
+  /// The keys of the `/` list; then Esc closes an open capsule, or rests a started page.
   private func takesKey(_ key: SlashKey) -> Bool {
     if slash.handle(key, text: Bindable(draft).text, choose: { chooseSlash(draft) }) { return true }
+    if key == .escape, capsules.shelf.open != nil {
+      capsules.shelf.close()
+      return true
+    }
     guard key == .escape, stage.isStarted else { return false }
     take(.escaped)
     #if os(iOS)
@@ -152,6 +164,15 @@ struct NewThreadView: View {
     #endif
     .backgroundPreferenceValue(LightPlaces.self) { horizon($0) }
     .background(LLA.Color.bg)
+    .overlay {
+      if !compact {
+        GeometryReader { page in
+          ProjectCapsulesView(
+            model: model, desk: capsules, isShown: !stage.isStarted, page: page.size,
+            contentBottom: contentBottom)
+        }
+      }
+    }
     .slashCompletionsHost()
     #if os(macOS)
       .blur(radius: placesOpen ? 8 : 0)

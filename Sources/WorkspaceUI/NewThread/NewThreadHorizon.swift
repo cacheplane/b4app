@@ -17,6 +17,12 @@ enum HorizonPlace {
     return height - top >= least ? top : nil
   }
 
+  /// The middle of the projects' capsules, which rest on the curve and go by the room alone: with no light they are
+  /// still there.
+  static func capsules(height: CGFloat, contentBottom: CGFloat?) -> CGFloat? {
+    top(height: height, contentBottom: contentBottom, contrast: false, reduceTransparency: false)
+  }
+
   /// The same on the iPhone (a compact width, D-415), whose field is at the bottom: low in the empty `room` over
   /// it, with the curve's lower ends clear of the field. A notice or a phone on its side can leave too little.
   static func top(over room: CGSize, contrast: Bool, reduceTransparency: Bool) -> CGFloat? {

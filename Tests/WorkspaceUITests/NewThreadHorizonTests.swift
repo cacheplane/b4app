@@ -42,6 +42,14 @@
       #expect(Self.top(height: 300, contentBottom: 245) == nil)
     }
 
+    /// They go by the room alone: with no light they are still there.
+    @Test func theCapsulesGoWhereTheCurveWould() {
+      #expect(HorizonPlace.capsules(height: 900, contentBottom: 520) == 675)
+      #expect(HorizonPlace.capsules(height: 700, contentBottom: 520) == 544)
+      #expect(HorizonPlace.capsules(height: 603, contentBottom: 540) == nil)
+      #expect(HorizonPlace.capsules(height: 900, contentBottom: nil) == nil)
+    }
+
     @Test func itIsNotDrawnWhereItWouldBeInTheWay() {
       #expect(Self.top(height: 900, contentBottom: 520, contrast: true) == nil)
       #expect(Self.top(height: 900, contentBottom: 520, reduceTransparency: true) == nil)

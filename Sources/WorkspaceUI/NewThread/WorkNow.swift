@@ -76,9 +76,11 @@ struct WorkNow: Equatable {
 }
 
 extension WorkspaceModel {
+  var knowsWork: Bool { link == .ready && (!relaysThroughHub || hubLinkPhase == .connected) }
+
   /// Nil while it is not known: until the list has loaded, and on a phone that cannot reach the hub.
   var workNow: WorkNow? {
-    guard link == .ready, !relaysThroughHub || hubLinkPhase == .connected else { return nil }
+    guard knowsWork else { return nil }
     return WorkNow.of(threads, environments: environments, dismissed: dismissedCardIds) {
       activeTurnLabel(for: $0) != nil
     }
