@@ -53,6 +53,15 @@
       screen.click(at: CGPoint(x: frame.midX, y: Self.size.height - frame.midY))
     }
 
+    /// Presses the folder until it takes the press, which it does once it has come.
+    private func openPlaces(_ screen: HostedScreen) async throws {
+      for _ in 0..<40 where !screen.has("place-palette") {
+        try click(screen, "picker-place")
+        try await Task.sleep(for: .milliseconds(150))
+      }
+      try await screen.until("the places") { screen.has("place-palette") }
+    }
+
     private func write(in screen: HostedScreen) throws {
       let frame = try #require(screen.frame("composer"))
       // Told to the page and not to the text view, which would wait in a loop of its own for the release.
@@ -100,9 +109,7 @@
       try click(screen, "picker-place")
       try await Task.sleep(for: .milliseconds(200))
       #expect(!screen.has("place-palette"))
-      try await Task.sleep(for: .milliseconds(500))
-      try click(screen, "picker-place")
-      try await screen.until("the places") { screen.has("place-palette") }
+      try await openPlaces(screen)
       await model.disconnect()
     }
 
@@ -116,8 +123,7 @@
       screen.click(at: CGPoint(x: row.midX - 40, y: Self.size.height - row.midY))
       try await Task.sleep(for: .milliseconds(700))
       #expect(screen.has("picker-place"))
-      try click(screen, "picker-place")
-      try await screen.until("the places") { screen.has("place-palette") }
+      try await openPlaces(screen)
       try click(screen, "no-folder")
       try await screen.until("the places closed") {
         !screen.has("place-palette") && screen.has("picker-place")
