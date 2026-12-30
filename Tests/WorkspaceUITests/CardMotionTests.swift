@@ -98,7 +98,7 @@
         if past > 30 || past > seconds && done.map({ now.at.timeIntervalSince($0) >= stands }) == true {
           return seen
         }
-        try await Task.sleep(for: .milliseconds(8))
+        await screen.passHalfAFrame()
       }
     }
 
@@ -225,13 +225,21 @@
     // entire animation. Require the same 300 ms of settling with the sampler
     // keeping up, before sending the event. Once sent, judge the first recording.
     private func prepareToFollow(_ screen: HostedScreen) async throws {
-      var start = ContinuousClock.now
-      var previous = start
-      try await screen.until("the card ready for frame sampling") {
+      let began = ContinuousClock.now
+      var start = began
+      var previous = began
+      var gaps: [Duration] = []
+      while previous - start < .milliseconds(300) {
+        guard previous - began < .seconds(60) else {
+          throw WorkspaceError(
+            .internalError, "the frames never kept up; the last came \(gaps.suffix(12)) apart")
+        }
+        screen.window.host.layoutSubtreeIfNeeded()
+        await screen.passHalfAFrame()
         let now = ContinuousClock.now
+        gaps.append(now - previous)
         if now - previous > .milliseconds(80) { start = now }
         previous = now
-        return now - start >= .milliseconds(300)
       }
     }
 

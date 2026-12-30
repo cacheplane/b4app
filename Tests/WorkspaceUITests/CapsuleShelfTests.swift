@@ -58,6 +58,26 @@ import WorkspaceProtocol
     #expect(shelf.notes.isEmpty)
   }
 
+  /// The note's clock goes by its turn: another in the same words has a time of its own.
+  @Test func aNoteInTheSameWordsIsAnother() {
+    var shelf = Self.shelf(Self.capsule("a", "Fix it", "2", "3"))
+    shelf.update([Self.capsule("a", "2", "3")], finished: ["Fix it"])
+    shelf.hover(true)
+    var again = Self.capsule("a", "2", "3")
+    again.agents[0].title = "Fix it"
+    shelf.update([again], finished: ["Fix it"])
+    shelf.update([Self.capsule("a", "3")], finished: ["Fix it", "2"])
+    let first = shelf.turn(of: "a")
+    shelf.endNote("a")
+    shelf.endNote("a")
+    #expect(shelf.notes == ["a": "Fix it finished"])
+    shelf.hover(false)
+    #expect(shelf.notes == ["a": "Fix it finished"], "The other's")
+    #expect(shelf.turn(of: "a") != first)
+    shelf.endNote("a")
+    #expect(shelf.notes.isEmpty)
+  }
+
   /// Nor does a capsule grow or shrink with how many agents it counts.
   @Test func theCountStaysUnderThePointer() {
     var shelf = Self.shelf(Self.capsule("a", "1", "2"), Self.capsule("b", "3"))

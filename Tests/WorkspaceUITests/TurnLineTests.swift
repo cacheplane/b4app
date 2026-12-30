@@ -161,6 +161,11 @@ import WorkspaceProtocol
     #expect(ending(F.ended(nil), Self.oneStep)?.ending == .unknown)
   }
 
+  @Test func anUnknownOutcomesStepsHaveNoTimes() {
+    #expect(planRows(F.ended(.failed), Self.timed).allSatisfy { $0.time != nil })
+    #expect(planRows(F.ended(.failed), Self.timed + [F.gaveUp()]).map(\.time) == [nil, nil, nil, nil])
+  }
+
   @Test func anOlderTurnsAgentsStillAtWorkAreItsLine() throws {
     let older = [F.user(), F.runs("c1"), F.agent("a1"), F.says("reply")]
     let turns = [F.ended(openWork: 1), F.turn("t2")]

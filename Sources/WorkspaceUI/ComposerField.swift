@@ -1,5 +1,11 @@
 import SwiftUI
 
+extension EnvironmentValues {
+  /// Brings the choices of a field that keeps them away until the owner writes: the field's own action, for VoiceOver,
+  /// Full Keyboard Access, Voice Control and Switch Control. Nil where they show.
+  @Entry var showComposerOptions: (@MainActor () -> Void)?
+}
+
 /// D-061: one rounded field in two shapes, for the thread composer and a new thread's first message.
 /// A compact width (the iPhone) draws `GlassComposer` instead (D-288), with the same editor.
 /// The box (any wider screen once the draft wraps) has the text on top and a tool

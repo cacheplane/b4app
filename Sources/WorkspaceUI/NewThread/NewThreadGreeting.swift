@@ -9,6 +9,8 @@ struct Greeting: Equatable {
     var threadIds: Set<String> = []
     /// It says how many there are.
     var isCounted = false
+    /// When the words are too old to be true ("just landed").
+    var until: Date?
   }
 
   var text: String
@@ -16,9 +18,9 @@ struct Greeting: Equatable {
   var claim: Claim?
 
   /// Whether the words still hold. Of work that is not known, only the clock's do.
-  func isTrue(of work: WorkNow?) -> Bool {
+  func isTrue(of work: WorkNow?, at now: Date = .now) -> Bool {
     guard let claim else { return true }
-    guard let work else { return false }
+    guard let work, claim.until.map({ now < $0 }) ?? true else { return false }
     if claim.kind == .quiet { return work.isQuiet }
     let items = work.items(claim.kind)
     if claim.isCounted { return items.count == claim.threadIds.count }
@@ -101,6 +103,8 @@ extension WorkNow {
     var kind: Greeting.Claim.Kind
     var threadId: String
     var turnId: String?
+    /// When a thread that waits last moved on: one that asks again in the same turn has more to say.
+    var at: Date?
   }
 
   private let random: (Range<Int>) -> Int
@@ -116,6 +120,15 @@ extension WorkNow {
   /// The first of the hour's set.
   static func plain(at now: Date, calendar: Calendar) -> Greeting {
     Greeting(text: hours(at: now, calendar).words[0])
+  }
+
+  /// What takes the place of words that are no longer true: the first of the hour's set, or the one after it.
+  func settle(at now: Date, calendar: Calendar) -> Greeting {
+    let set = Self.hours(at: now, calendar)
+    let text = set.words.first { $0 != last } ?? set.words[0]
+    left[set.from]?.removeAll { $0 == text }
+    last = text
+    return Greeting(text: text)
   }
 
   func next(at now: Date, calendar: Calendar, work: WorkNow?) -> Greeting {
@@ -146,6 +159,8 @@ extension WorkNow {
       for index in words.indices.dropFirst().reversed() { words.swapAt(index, random(0..<index + 1)) }
       if words.last == last { words.swapAt(0, words.count - 1) }
     }
+    // One left in the set may be what took a claim's place.
+    if words.count > 1, words.last == last { words.swapAt(0, words.count - 1) }
     let text = words.removeLast()
     left[set.from] = words
     return Greeting(text: text)
@@ -169,7 +184,10 @@ extension WorkNow {
       (.waiting, work.waiting), (.failed, work.failed), (.finished, work.finished),
     ]
     let all = kinds.map { kind, items in
-      items.map { News(kind: kind, threadId: $0.threadId, turnId: $0.turnId) }
+      items.map {
+        News(
+          kind: kind, threadId: $0.threadId, turnId: $0.turnId, at: kind == .waiting ? $0.at : nil)
+      }
     }
     told.formIntersection(all.joined())
     guard let index = all.firstIndex(where: { !told.isSuperset(of: $0) }) else { return nil }
@@ -185,7 +203,11 @@ extension WorkNow {
     func name(_ words: (String) -> String, _ claim: Greeting.Claim) {
       if let project { pool.append(Greeting(text: words(project), claim: claim)) }
     }
-    let plain: String
+    // The first that was not just said.
+    let plain: [Greeting]
+    func say(_ words: String...) -> [Greeting] {
+      words.map { Greeting(text: "\(count) \($0)", claim: counted) }
+    }
     switch kind {
     case .waiting:
       name({ "\($0) needs you" }, named)
@@ -195,18 +217,23 @@ extension WorkNow {
           { "\($0) has a question" },
           Greeting.Claim(kind: .question, threadIds: Set(asking.map(\.threadId))))
       }
-      plain = items.count == 1 ? "One needs you" : "\(count) need you"
+      plain = items.count == 1 ? say("needs you", "is waiting") : say("need you", "are waiting")
     case .failed:
       name({ "\($0) hit a snag" }, named)
-      plain = "\(count) hit a snag"
+      plain = say("hit a snag", "ran into trouble")
     default:
       name({ "Fresh from \($0)" }, named)
       if items.count == 1 { name({ "\($0) wrapped one up" }, named) }
-      let when = Self.when(items.map(\.at), now: now, calendar)
-      plain = "\(count) \(when ?? "finished")"
-      if items.count > 1, when != nil { pool.append(Greeting(text: plain, claim: counted)) }
+      var recent: [Greeting] = []
+      if let (words, until) = Self.when(items.map(\.at), now: now, calendar) {
+        var claim = counted
+        claim.until = until
+        recent = [Greeting(text: "\(count) \(words)", claim: claim)]
+      }
+      if items.count > 1 { pool += recent }
+      plain = recent + say("finished", "wrapped up")
     }
-    return pick(pool) ?? Greeting(text: plain, claim: counted)
+    return pick(pool) ?? plain.first { $0.text != last } ?? plain[0]
   }
 
   /// The one project that all of them are in.
@@ -215,16 +242,18 @@ extension WorkNow {
     return name
   }
 
-  private static func when(_ ends: [Date?], now: Date, _ calendar: Calendar) -> String? {
+  /// Words for when they all ended, if that says something, and until when it is so.
+  private static func when(_ ends: [Date?], now: Date, _ calendar: Calendar) -> (String, until: Date)? {
     let ends = ends.compactMap(\.self)
     guard let first = ends.min() else { return nil }
-    if now.timeIntervalSince(first) <= 3600 { return "just landed" }
+    if now.timeIntervalSince(first) < 3600 { return ("just landed", first.addingTimeInterval(3600)) }
     let today = calendar.startOfDay(for: now)
     guard (5..<12).contains(calendar.component(.hour, from: now)),
       let yesterday = calendar.date(byAdding: .day, value: -1, to: today),
-      let evening = calendar.date(bySettingHour: 22, minute: 0, second: 0, of: yesterday)
+      let evening = calendar.date(bySettingHour: 22, minute: 0, second: 0, of: yesterday),
+      let noon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: now)
     else { return nil }
-    return first >= evening ? "finished overnight" : nil
+    return first >= evening ? ("finished overnight", noon) : nil
   }
 
   /// What is under way, or that nothing is; nil when there is something to see to and nothing under way.

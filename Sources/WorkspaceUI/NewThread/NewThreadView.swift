@@ -29,6 +29,7 @@ struct NewThreadView: View {
   /// Nil until something has happened: the draft then says (its text is not read as this view is made, or the view
   /// over it would be drawn again for each letter).
   @State private var changedStage: NewThreadStage?
+  @State private var origin = PageOrigin()
   /// Picked as the page opens, and kept while it is open.
   @State private var greeting: Greeting?
   /// The projects' capsules on the horizon (not at a compact width).
@@ -40,12 +41,15 @@ struct NewThreadView: View {
   #if os(macOS)
     @State private var placesOpen: Bool
     @State private var choosingFolder = false
+    /// The thread list's popover stands over the page's edge.
+    @Environment(SidebarPeek.self) private var peek: SidebarPeek?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.floatsPalettes) private var floatsPalettes
   #endif
   /// How far Dynamic Type has grown the draft text; the send button follows it like the field does.
   @ScaledMetric(relativeTo: .callout) private var growth: CGFloat = 1
   #if os(iOS)
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
     /// The phone's "Start in" sheet, opened from the row's folder.
@@ -77,17 +81,23 @@ struct NewThreadView: View {
     #if os(macOS)
       let reachesByKey = voiceOver || NSApplication.shared.isFullKeyboardAccessEnabled
     #else
-      let reachesByKey = voiceOver
+      let reachesByKey = voiceOver || switchControl
     #endif
     return NewThreadStage.showsOptions(
       isStarted: stage.isStarted, needsFixing: draft.statusIsFailure || draft.optionsCanUnblock,
       reachesByKey: reachesByKey)
   }
 
+  /// The field's own way to them, while they do not show.
+  private var showOptions: (@MainActor () -> Void)? {
+    if showsOptions { return nil }
+    return { take(.fieldPressed) }
+  }
+
   /// A press on the page. The line over the field, and what is under the field, are neither the field nor outside it.
   private func pressed(at point: CGPoint) {
     #if os(macOS)
-      guard !placesOpen, !choosingFolder else { return }
+      guard !placesOpen, !choosingFolder, peek?.covers(origin.on(point)) != true else { return }
     #endif
     if capsules.shelf.open != nil {
       if capsules.holds(point) { return }
@@ -95,12 +105,15 @@ struct NewThreadView: View {
       // It only closes, unless it was to write.
       guard fieldFrame.contains(point) else { return }
     }
-    guard !slash.isShowing, !fieldFrame.isNull else { return }
+    guard !fieldFrame.isNull else { return }
+    if slash.isShowing, slash.frame.contains(point) { return }
     if fieldFrame.contains(point) { return take(.fieldPressed) }
     let options = CGRect(
       x: fieldFrame.minX, y: fieldFrame.maxY, width: fieldFrame.width,
       height: max((contentBottom ?? 0) - fieldFrame.maxY, 0))
-    if point.y >= noticeBottom, !options.contains(point) { take(.pressedOutside) }
+    guard point.y >= noticeBottom, !options.contains(point) else { return }
+    slash.close()
+    take(.pressedOutside)
   }
 
   /// The keys of the `/` list; then Esc closes an open capsule, or rests a started page.
@@ -154,14 +167,7 @@ struct NewThreadView: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .coordinateSpace(.named(Self.space))
-    #if os(macOS)
-      .watchesPagePresses { pressed(at: $0) }
-    #else
-      .contentShape(Rectangle())
-      .simultaneousGesture(
-        SpatialTapGesture(coordinateSpace: .named(Self.space)).onEnded { pressed(at: $0.location) },
-        isEnabled: !compact)
-    #endif
+    .modifier(HearsPresses(space: Self.space, isOn: !compact, origin: origin, press: pressed))
     .backgroundPreferenceValue(LightPlaces.self) { horizon($0) }
     .background(LLA.Color.bg)
     .overlay {
@@ -253,6 +259,7 @@ struct NewThreadView: View {
       #endif
       Task { await draft.openStartedThread() }
     }
+    .environment(\.showComposerOptions, showOptions)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("new-thread")
   }
@@ -555,6 +562,35 @@ struct NewThreadView: View {
   }
 }
 
+/// Where the page is in its window. Not a state of the view's: nothing is drawn by it.
+private final class PageOrigin {
+  var point = CGPoint.zero
+  func on(_ press: CGPoint) -> CGPoint { CGPoint(x: point.x + press.x, y: point.y + press.y) }
+}
+
+/// Says where the page is pressed, whatever takes the press.
+private struct HearsPresses: ViewModifier {
+  let space: String
+  let isOn: Bool
+  let origin: PageOrigin
+  let press: (CGPoint) -> Void
+
+  func body(content: Content) -> some View {
+    #if os(macOS)
+      content.watchesPagePresses(press)
+        .onGeometryChange(for: CGPoint.self) {
+          $0.frame(in: .global).origin
+        } action: {
+          origin.point = $0
+        }
+    #else
+      content.contentShape(Rectangle())
+        .simultaneousGesture(
+          SpatialTapGesture(coordinateSpace: .named(space)).onEnded { press($0.location) }, isEnabled: isOn)
+    #endif
+  }
+}
+
 /// The places on the page that its light goes by.
 private struct LightPlaces: PreferenceKey {
   enum Place { case field, room }
@@ -585,7 +621,7 @@ private struct FieldPlace: ViewModifier {
 }
 
 /// While the greeting speaks of the owner's work: words that stop being true give way, once, to the hour's plain ones.
-/// A view of its own, so only this reads every thread.
+/// Some are only true for a time. A view of its own, so only this reads every thread.
 private struct GreetingWatch: View {
   let model: WorkspaceModel
   @Binding var greeting: Greeting?
@@ -594,9 +630,19 @@ private struct GreetingWatch: View {
   var body: some View {
     let work = model.workNow
     Color.clear.accessibilityHidden(true)
-      .onChange(of: work, initial: true) {
-        guard let said = greeting, !said.isTrue(of: work) else { return }
-        withAnimation(.easeInOut(duration: 0.3)) { greeting = Greeter.plain(at: .now, calendar: calendar) }
+      .onChange(of: work, initial: true) { check() }
+      .task(id: greeting?.claim?.until) {
+        guard let until = greeting?.claim?.until,
+          (try? await Task.sleep(for: .seconds(max(until.timeIntervalSinceNow, 0) + 0.01))) != nil
+        else { return }
+        check()
       }
+  }
+
+  private func check() {
+    guard let said = greeting, !said.isTrue(of: model.workNow) else { return }
+    withAnimation(.easeInOut(duration: 0.3)) {
+      greeting = model.greeter.settle(at: .now, calendar: calendar)
+    }
   }
 }

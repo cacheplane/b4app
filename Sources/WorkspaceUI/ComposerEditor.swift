@@ -12,6 +12,7 @@
     let onReturn: () -> Void
     /// What VoiceOver's "Hide keyboard" does, offered while the draft has the cursor; nil offers none.
     var hideKeyboard: (() -> Void)?
+    @Environment(\.showComposerOptions) private var showOptions
 
     /// A vertical text field: it grows a line at a time to three, then scrolls, with no inner inset,
     /// so its text sits exactly at the padding above. The on-screen Return adds a line. A hardware
@@ -44,6 +45,7 @@
       .accessibilityLabel(placeholder)
       .accessibilityActions {
         if focused.wrappedValue, let hideKeyboard { Button("Hide keyboard", action: hideKeyboard) }
+        if let showOptions { Button("Show options", action: showOptions) }
       }
       .accessibilityIdentifier("composer")
     }

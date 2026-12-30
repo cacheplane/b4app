@@ -28,7 +28,7 @@ private func list(_ steps: [[String]]?) -> TaskList? {
   @Test func theRuleFollowsTheFixture() throws {
     // Only a query can tell that a turn has ended, or that a plan is a sub-agent's.
     let cases = try PlanCases.load().filter { !["sub-agent-only", "ended-turn"].contains($0.name) }
-    #expect(cases.count == 10)
+    #expect(cases.count == 12)
     for one in cases {
       #expect(PlanProgress.of(list(one.list), after: list(one.earlier)) == one.expected, "\(one.name)")
     }
