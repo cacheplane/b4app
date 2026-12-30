@@ -19,7 +19,7 @@ final class ErrorNoticeTests: XCTestCase {
       "LAYOUT_SHORTER": "\(shorter)",
     ].merging(extra) { $1 }
     app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)"]
-    app.launch()
+    app.launchQuietly()
     return app
   }
 

@@ -36,6 +36,8 @@ The Background screens (`LAYOUT_SCREEN=background`, thread-1 open among three ta
 
 The fixture app logs when its main thread stalls for more than a quarter of a second and where it was (`main stack`), when each touch reaches it, and how long each context menu took to make (`menu made`, with `menu stack` every 20 ms while it is made) (`Harness/FixtureTrace.swift`, lines starting `LAYOUT-TRACE` in the Simulator's log). CI keeps the full result bundle on every run. For failures, skips, retries and incomplete results, CI requests the fixture's last 30 minutes of logs as `layout-trace.log`. Collection takes at most 60 seconds. Near the job deadline it can be shortened or skipped to leave time for the result upload. CI warns and keeps any partial trace. A swipe that must end in the system's Back is `swipeBack` (`UITests/Waits.swift`): Back finishes only once the page is past the middle of the screen.
 
+Tests launch the app with `launchQuietly()` (`UITests/Waits.swift`), never `launch()`: otherwise Xcode has the app write a copy of every log line to stderr on the thread that answers XCTest, which made each look at the screen slower (D-423). The result bundle's app output is nearly empty for it; the lines are in the Simulator's log. `test_ios_layout_simulator.py` checks it.
+
 The script fails when xcodebuild fails or when the run executed no test. To run one journey:
 
 ```sh
