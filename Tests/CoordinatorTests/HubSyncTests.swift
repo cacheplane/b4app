@@ -20,6 +20,13 @@ private let code = "BCDF2345"
 private let unauthorized = HubError(
   kind: "request_error", code: "unauthorized", message: "Unauthorized.", status: 401)
 
+private let ceilingNotice =
+  "The hub is not accepting more history from this account. Work on this Mac is unaffected, and history not yet at the hub stays on this Mac."
+private func storageCeiling(retryAfterMs: Int?) -> HubError {
+  HubError(
+    kind: "request_error", code: "storage_ceiling", message: "x", status: 403, retryAfterMs: retryAfterMs)
+}
+
 /// A ChangeRecord as the change log would hold it (the type has no public memberwise init).
 private func record(
   _ seq: Int, _ table: String, _ op: String, rowId: String = "r1", column: String? = nil, value: JSONValue?
@@ -806,6 +813,164 @@ private struct HubHarness {
     _ = try db.saveDraft(threadId: "t1", text: "and after")
     _ = try await hub.pushNow()
     #expect(await secrets.reads == 1, "the push, the pull, and later pushes share one read")
+    await hub.stop()
+    try db.close()
+  }
+
+  // MARK: - The hub's storage ceiling
+
+  /// A store with one thread `t1`, joined to a fake hub with nothing left to push. The sync is not
+  /// started unless asked, so no timer, write nudge, or pull runs beside the test's own calls.
+  private func joinedSync(
+    started: Bool = false
+  ) async throws -> (db: WorkspaceDatabase, fake: FakeHubAPI, hub: HubSync) {
+    let db = try WorkspaceDatabase.temporary()
+    _ = try db.insertConnection(Connection(id: "c1", kind: .codex, label: "Codex", target: "/bin/codex"))
+    _ = try db.insertThread(
+      ConversationThread(
+        id: "t1", connectionId: "c1", nativeThreadId: "n1", nativeScope: "s", title: "T", context: "/tmp"))
+    let fake = FakeHubAPI()
+    await fake.addEnrollmentCode(code, enrolled)
+    let hub = HubSync(
+      database: db, secretStore: MemorySecretStore(), eventLog: EventLog(), makeAPI: { _, _ in fake })
+    if started { await hub.start() }
+    _ = try await hub.join(url: "http://127.0.0.1:8080", code: code, deviceName: "Mac")
+    try #require(try db.unsyncedChangeCount() == 0)
+    return (db, fake, hub)
+  }
+
+  /// With and without the hub's hint: without one the hold is an hour.
+  @Test(arguments: [3_600_000, nil] as [Int?])
+  func storageCeilingKeepsTheQueueAndHoldsBackgroundPushes(retryAfterMs: Int?) async throws {
+    let (db, fake, hub) = try await joinedSync()
+    await fake.setPushError(storageCeiling(retryAfterMs: retryAfterMs))
+    _ = try db.saveDraft(threadId: "t1", text: "past the ceiling")
+    let queued = try db.unsyncedChanges(limit: 10)
+    try #require(!queued.isEmpty)
+    let before = await fake.pushCalls
+
+    await hub.backgroundPush(reason: "write")
+    #expect(await fake.pushCalls == before + 1)
+    #expect(try db.unsyncedChanges(limit: 10) == queued)
+    #expect(try await hub.status().lastError == ceilingNotice)
+
+    await hub.backgroundPush(reason: "timer")
+    await hub.backgroundPush(reason: "write")
+    await hub.nudge()
+    // Past the nudge's 250 ms.
+    try await Task.sleep(for: .milliseconds(600))
+    #expect(await fake.pushCalls == before + 1)
+    #expect(try db.unsyncedChanges(limit: 10) == queued)
+    #expect(try await hub.status().lastError == ceilingNotice)
+    await hub.stop()
+    try db.close()
+  }
+
+  @Test func aStorageCeilingHoldEndsAfterTheHintAndClearsOnSuccess() async throws {
+    let (db, fake, hub) = try await joinedSync()
+    await fake.setPushError(storageCeiling(retryAfterMs: 50))
+    _ = try db.saveDraft(threadId: "t1", text: "past the ceiling")
+    let before = await fake.pushCalls
+    await hub.backgroundPush(reason: "write")
+    #expect(try await hub.status().lastError == ceilingNotice)
+
+    try await Task.sleep(for: .milliseconds(200))
+    await fake.setPushError(nil)
+    await hub.backgroundPush(reason: "timer")
+    #expect(await fake.pushCalls == before + 2)
+    #expect(try db.unsyncedChanges(limit: 10).isEmpty)
+    #expect(try await hub.status().lastError == nil)
+    await hub.stop()
+    try db.close()
+  }
+
+  @Test func anExplicitPushStillTriesDuringAHoldAndItsSuccessEndsIt() async throws {
+    let (db, fake, hub) = try await joinedSync()
+    let refusal = storageCeiling(retryAfterMs: 3_600_000)
+    await fake.setPushError(refusal)
+    _ = try db.saveDraft(threadId: "t1", text: "past the ceiling")
+    let before = await fake.pushCalls
+    await hub.backgroundPush(reason: "write")
+    await #expect(throws: refusal) { try await hub.pushNow() }
+    #expect(await fake.pushCalls == before + 2)
+
+    await fake.setPushError(nil)
+    _ = try await hub.pushNow()
+    #expect(try await hub.status().lastError == nil)
+    // The hour is not waited out once the hub has accepted a push.
+    _ = try db.saveDraft(threadId: "t1", text: "room again")
+    await hub.backgroundPush(reason: "write")
+    #expect(await fake.pushCalls == before + 4)
+    #expect(try db.unsyncedChangeCount() == 0)
+    await hub.stop()
+    try db.close()
+  }
+
+  @Test func aBackgroundPushWaitingBehindTheRefusedOneIsHeldToo() async throws {
+    let (db, fake, joining) = try await joinedSync()
+    let link = try #require(try db.hubLink())
+    await joining.stop()
+    let secrets = GatedSecretStore()
+    await secrets.put(try #require(SecretRef(rawValue: link.tokenRef)), value: enrolled.token)
+    await secrets.hold()
+    await fake.setPushError(storageCeiling(retryAfterMs: 3_600_000))
+    _ = try db.saveDraft(threadId: "t1", text: "past the ceiling")
+    let before = await fake.pushCalls
+
+    let hub = HubSync(
+      database: db, secretStore: secrets, eventLog: EventLog(),
+      makeAPI: { _, token in TokenReadingAPI(fake: fake, token: token) })
+    await hub.start()
+    let pushes = (0..<3).map { _ in Task { await hub.backgroundPush(reason: "write") } }
+    await secrets.heldRead()
+    // Time for every push to be under way or waiting while the token read is held open.
+    try await Task.sleep(for: .milliseconds(500))
+    await secrets.release()
+    for push in pushes { await push.value }
+    #expect(await fake.pushCalls == before + 1)
+    await hub.stop()
+    try db.close()
+  }
+
+  @Test func pullsContinueDuringAHoldAndKeepItsNotice() async throws {
+    let (db, fake, hub) = try await joinedSync(started: true)
+    await fake.setDevices([
+      DeviceInfo(id: "dev-mac", name: "Mac", platform: "macos"),
+      DeviceInfo(id: "dev-phone", name: "Phone", platform: "ios"),
+    ])
+    await fake.setPushError(storageCeiling(retryAfterMs: 3_600_000))
+    _ = try db.saveDraft(threadId: "t1", text: "past the ceiling")
+    await hub.backgroundPush(reason: "write")
+    #expect(try await hub.status().lastError == ceilingNotice)
+
+    func rename(_ title: String, ahead: UInt64) async throws {
+      let next = (await fake.stored.last?.hubSeq ?? 0) + 1
+      await fake.append([
+        StoredChange(
+          hubSeq: next, deviceId: "dev-phone", deviceSeq: next, wall: Int(epochMillis()), table: "threads",
+          rowId: "t1", op: "update", column: "title", value: .string(title),
+          hlc: HLC(millis: epochMillis() + ahead, counter: 0, deviceId: "dev-phone").rawValue)
+      ])
+      let deadline = ContinuousClock.now + .seconds(30)
+      while try db.listThreads(.init()).first?.title != title, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      #expect(try db.listThreads(.init()).first?.title == title)
+    }
+    try await rename("From the phone", ahead: 60_000)
+    #expect(try await hub.status().lastError == ceilingNotice)
+
+    // A pull that fails and recovers shows its own error in between, then the notice again: with the
+    // pushes held, no push would put it back.
+    await fake.untilPulling()
+    await fake.setFailNextPull(HubError(kind: "transport", code: "transport", message: "offline", status: 0))
+    try await rename("After an outage", ahead: 120_000)
+    let deadline = ContinuousClock.now + .seconds(10)
+    while try await hub.status().lastError != ceilingNotice, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(try await hub.status().lastError == ceilingNotice)
+    #expect(try db.unsyncedChangeCount() > 0)
     await hub.stop()
     try db.close()
   }

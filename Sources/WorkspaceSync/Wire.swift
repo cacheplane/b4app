@@ -299,11 +299,27 @@ public struct MeResponse: Codable, Sendable, Equatable {
   public var onboarded: Bool
   /// Every sign-in method of the user, oldest first.
   public var identities: [Identity]
+  /// What the account may use, by key (`storage.retainedBytes`); a `null` value is no limit. Nil from a
+  /// hub older than entitlements.
+  public var entitlements: [String: Int?]?
+  /// What the account uses now. Nil from a hub older than metering.
+  public var usage: Usage?
+
+  public struct Usage: Codable, Sendable, Equatable {
+    public var storedBytes: Int
+    /// When the hub last recounted `storedBytes`, exactly as it sent it; nil when it never has.
+    public var recountedAt: String?
+
+    public init(storedBytes: Int, recountedAt: String? = nil) {
+      self.storedBytes = storedBytes
+      self.recountedAt = recountedAt
+    }
+  }
 
   public init(
     deviceId: String, deviceName: String, platform: String, org: OrgInfo, user: UserInfo, createdAt: String,
     fullName: String? = nil, onboarded: Bool = true, identities: [Identity] = [], userId: String? = nil,
-    orgId: String? = nil
+    orgId: String? = nil, entitlements: [String: Int?]? = nil, usage: Usage? = nil
   ) {
     self.deviceId = deviceId
     self.userId = userId
@@ -316,10 +332,13 @@ public struct MeResponse: Codable, Sendable, Equatable {
     self.createdAt = createdAt
     self.onboarded = onboarded
     self.identities = identities
+    self.entitlements = entitlements
+    self.usage = usage
   }
 
   private enum CodingKeys: String, CodingKey {
     case deviceId, userId, orgId, deviceName, platform, org, user, createdAt, onboarded, identities
+    case entitlements, usage
   }
 
   private enum UserKeys: String, CodingKey { case username, displayName, fullName }
@@ -340,6 +359,8 @@ public struct MeResponse: Codable, Sendable, Equatable {
     createdAt = try container.decode(String.self, forKey: .createdAt)
     onboarded = try container.decodeIfPresent(Bool.self, forKey: .onboarded) ?? true
     identities = try container.decodeIfPresent([Identity].self, forKey: .identities) ?? []
+    entitlements = try container.decodeIfPresent([String: Int?].self, forKey: .entitlements)
+    usage = try container.decodeIfPresent(Usage.self, forKey: .usage)
   }
 
   /// Writes `fullName` as `null` when unset, as the hub does.
@@ -358,6 +379,8 @@ public struct MeResponse: Codable, Sendable, Equatable {
     try container.encode(createdAt, forKey: .createdAt)
     try container.encode(onboarded, forKey: .onboarded)
     try container.encode(identities, forKey: .identities)
+    try container.encodeIfPresent(entitlements, forKey: .entitlements)
+    try container.encodeIfPresent(usage, forKey: .usage)
   }
 }
 
@@ -530,7 +553,7 @@ public struct HubError: Error, Sendable, Equatable, CustomStringConvertible {
   public var code: String
   public var message: String
   public var status: Int
-  /// How long the hub asks the caller to wait, on a `rate_limited` answer.
+  /// How long the hub asks the caller to wait, on a `rate_limited` or `storage_ceiling` answer.
   public var retryAfterMs: Int?
   /// `details.reason`: on a `merge_refused` answer `same_account`, `has_mac`, or `shared_org`; on a
   /// passkey sign-in's `credential_rejected`, `unknownCredential` or nothing.
@@ -540,6 +563,8 @@ public struct HubError: Error, Sendable, Equatable, CustomStringConvertible {
 
   /// The `credential_rejected` reason that says no account holds the asserted passkey.
   public static let unknownCredential = "unknown_credential"
+  /// The code of a push refused (403) because the account is at its storage ceiling.
+  public static let storageCeiling = "storage_ceiling"
 
   public init(
     kind: String, code: String, message: String, status: Int, retryAfterMs: Int? = nil, reason: String? = nil,

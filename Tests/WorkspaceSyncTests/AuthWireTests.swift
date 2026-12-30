@@ -115,6 +115,34 @@ import WorkspaceProtocol
     #expect(me.orgId == nil && me.userId == nil)
   }
 
+  @Test func meDecodesWithAndWithoutEntitlementsAndUsage() throws {
+    let account = #"""
+      "deviceId":"d","deviceName":"Mac","platform":"macos","org":{"slug":"o","name":"O"},
+      "user":{"username":"u","displayName":"U"},"createdAt":"2026-12-30T12:00:00.000000Z"
+      """#
+    let older = try JSONCoding.decoder.decode(MeResponse.self, from: Data("{\(account)}".utf8))
+    #expect(older.entitlements == nil && older.usage == nil)
+
+    let json = Data(
+      """
+      {\(account),
+       "entitlements":{"storage.retainedBytes":26843545600,"history.servedDays":null},
+       "usage":{"storedBytes":1234,"recountedAt":"2026-12-30T11:00:00.000000Z"}}
+      """.utf8)
+    let me = try JSONCoding.decoder.decode(MeResponse.self, from: json)
+    #expect(me.entitlements?["storage.retainedBytes"] == .some(.some(26_843_545_600)))
+    // Present and null (no limit), which is not the same as absent.
+    #expect(me.entitlements?["history.servedDays"] == .some(.none))
+    #expect(me.entitlements?.keys.contains("history.servedDays") == true)
+    #expect(me.usage?.storedBytes == 1234)
+    #expect(me.usage?.recountedAt == "2026-12-30T11:00:00.000000Z")
+    #expect(try JSONCoding.decoder.decode(MeResponse.self, from: JSONCoding.encoder.encode(me)) == me)
+
+    let neverRecounted = Data(#"{\#(account),"usage":{"storedBytes":0,"recountedAt":null}}"#.utf8)
+    let fresh = try JSONCoding.decoder.decode(MeResponse.self, from: neverRecounted)
+    #expect(fresh.usage == MeResponse.Usage(storedBytes: 0, recountedAt: nil))
+  }
+
   @Test func identityRoundTrips() throws {
     let identity = try roundTrips(Identity.self, "identity")
     #expect(identity.kind == "passkey" && identity.lastUsedAt == nil)
