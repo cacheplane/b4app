@@ -399,7 +399,9 @@
           let result: ThreadPreview.Result = try await withClient(row.source, preview: true) {
             client, hello in
             guard hello.sessionPreviewVersion == 1 else { return .unavailable }
-            let excerpt = try await self.retryCapacity {
+            let excerpt = try await self.retryCapacity(
+              for: SessionPreviewBudget.clientTimeout(for: row.source.kind)
+            ) {
               try await client.request(
                 ThreadPreview.self, params,
                 options: .init(timeout: SessionPreviewBudget.clientTimeout(for: row.source.kind)))
