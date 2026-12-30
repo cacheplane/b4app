@@ -10,6 +10,7 @@ pub mod accounts;
 pub mod ceremonies;
 pub mod changes;
 pub mod devices;
+pub mod entitlements;
 pub mod instances;
 pub mod migrate;
 pub mod orgs;
@@ -79,6 +80,9 @@ pub enum Error {
     /// Deleting a user is only implemented for the owner of a personal org.
     #[error("the account belongs to a shared org")]
     SharedOrg,
+    /// An entitlement key this build does not define.
+    #[error("unknown entitlement {0}")]
+    UnknownEntitlement(String),
 }
 
 /// Why [`Error::MergeRefused`] refused, as `merge_refused`'s `details.reason` names it.

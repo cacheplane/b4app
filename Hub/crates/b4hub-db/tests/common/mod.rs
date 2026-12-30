@@ -6,8 +6,9 @@
 use std::time::Duration;
 
 use b4hub_core::change::{table_spec, Change, SYNCED_TABLES};
+use b4hub_core::entitlements::{Allowance, Source, STORAGE_RETAINED_BYTES};
 use b4hub_db::devices::{self, AuthedDevice, Platform};
-use b4hub_db::{changes, orgs, Db};
+use b4hub_db::{changes, entitlements, orgs, Db};
 use serde_json::{json, Value};
 use sqlx::types::Uuid;
 use sqlx::{PgConnection, PgPool};
@@ -301,16 +302,28 @@ pub async fn migrate_to_latest(pool: &PgPool) {
 
 /// Assigns `device`'s user a `storage.retainedBytes` of `value`.
 pub async fn assign_user_ceiling(admin: &Db, device: &AuthedDevice, value: i64) {
-    sqlx::query(
-        "INSERT INTO entitlement_assignments (org_id, user_id, key, value) \
-         VALUES ($1, $2, 'storage.retainedBytes', $3)",
+    entitlements::assign(
+        admin,
+        device.org_id,
+        Some(device.user_id),
+        STORAGE_RETAINED_BYTES,
+        Allowance::from_stored(Some(value)),
+        None,
+        None,
     )
-    .bind(device.org_id)
-    .bind(device.user_id)
-    .bind(value)
-    .execute(&admin.pool)
     .await
     .unwrap();
+}
+
+/// The effective `storage.retainedBytes` of `device`'s user, and where it came from.
+pub async fn retained(app: &Db, device: &AuthedDevice) -> (Allowance, Source) {
+    entitlements::effective(app, device.org_id, device.user_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.key == STORAGE_RETAINED_BYTES)
+        .map(|e| (e.allowance, e.source))
+        .unwrap()
 }
 
 /// The rows of `table` in every org; `admin` is the cluster superuser, which bypasses row-level
