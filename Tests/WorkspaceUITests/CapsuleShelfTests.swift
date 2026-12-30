@@ -1,0 +1,135 @@
+import Testing
+import WorkspaceProtocol
+
+@testable import WorkspaceUI
+
+/// What of the capsules is open, held still and just finished.
+@Suite struct CapsuleShelfTests {
+  private static func capsule(_ id: String, _ agents: String..., needs: ThreadState? = nil) -> ProjectCapsule
+  {
+    ProjectCapsule(
+      id: id, title: id,
+      agents: agents.map { ProjectCapsule.Agent(id: $0, title: $0, state: needs ?? .working) })
+  }
+
+  private static func shelf(_ capsules: ProjectCapsule...) -> CapsuleShelf {
+    var shelf = CapsuleShelf()
+    shelf.update(capsules, finished: [])
+    return shelf
+  }
+
+  @Test func nothingMovesUnderThePointer() {
+    var shelf = Self.shelf(Self.capsule("a", "1"), Self.capsule("b", "2"))
+    shelf.hover(true)
+    shelf.update(
+      [Self.capsule("b", "2", needs: .approve), Self.capsule("a", "1"), Self.capsule("aa", "3")], finished: []
+    )
+    #expect(shelf.capsules.map(\.id) == ["a", "b"])
+    #expect(shelf.capsules[1].needs == .approve)
+    shelf.hover(false)
+    #expect(shelf.capsules.map(\.id) == ["b", "a", "aa"])
+  }
+
+  /// One that left would move the others too, and so would a capsule widening to say what finished.
+  @Test func noneGoesUnderThePointer() {
+    var shelf = Self.shelf(Self.capsule("a", "1"), Self.capsule("b", "2"), Self.capsule("c", "3"))
+    shelf.hover(true)
+    shelf.update([Self.capsule("c", "3")], finished: ["1"])
+    #expect(shelf.capsules.map(\.id) == ["a", "b", "c"] && shelf.notes.isEmpty)
+    shelf.press("a")
+    #expect(shelf.open == nil, "Nothing is in it")
+    shelf.hover(false)
+    #expect(shelf.capsules.map(\.id) == ["a", "c"] && shelf.notes == ["a": "1 finished"])
+  }
+
+  @Test func norWhileOneIsOpen() {
+    var shelf = Self.shelf(Self.capsule("a", "1"), Self.capsule("b", "2"))
+    shelf.press("a")
+    shelf.update([Self.capsule("b", "2", needs: .approve), Self.capsule("a", "1")], finished: [])
+    #expect(shelf.capsules.map(\.id) == ["a", "b"] && shelf.open == "a")
+  }
+
+  @Test func theOrderIsPutRightAfter() {
+    var shelf = Self.shelf(Self.capsule("a", "1"), Self.capsule("b", "2"))
+    shelf.hover(true)
+    shelf.press("a")
+    shelf.update([Self.capsule("b", "2", needs: .approve), Self.capsule("a", "1")], finished: [])
+    shelf.close()
+    #expect(shelf.capsules.map(\.id) == ["a", "b"], "The pointer is still there")
+    shelf.hover(false)
+    #expect(shelf.capsules.map(\.id) == ["b", "a"])
+  }
+
+  @Test func aFinishIsSaid() {
+    var shelf = Self.shelf(Self.capsule("a", "Fix the login bug", "2"))
+    shelf.update([Self.capsule("a", "2")], finished: ["Fix the login bug"])
+    #expect(shelf.notes == ["a": "Fix the login bug finished"])
+    shelf.endNote("a")
+    #expect(shelf.notes.isEmpty && shelf.capsules.map(\.id) == ["a"])
+  }
+
+  @Test func aLongTitleIsCutInItsNote() {
+    let title = String(repeating: "x", count: 40)
+    var shelf = Self.shelf(Self.capsule("a", title, "2"))
+    shelf.update([Self.capsule("a", "2")], finished: [title])
+    #expect(shelf.notes["a"] == String(repeating: "x", count: 31) + "… finished")
+  }
+
+  @Test func twoAtOnceAreCounted() {
+    var shelf = Self.shelf(Self.capsule("a", "1", "2", "3", "4"))
+    shelf.update([Self.capsule("a", "3", "4")], finished: ["1", "2"])
+    #expect(shelf.notes == ["a": "2 finished"])
+    shelf.update([Self.capsule("a", "4")], finished: ["1", "2", "3"])
+    #expect(shelf.notes == ["a": "3 finished"])
+  }
+
+  @Test func theLastAgentsCapsuleStaysForItsNote() {
+    var shelf = Self.shelf(Self.capsule("a", "1"), Self.capsule("b", "2"))
+    shelf.update([Self.capsule("b", "2")], finished: ["1"])
+    #expect(shelf.capsules.map(\.id) == ["a", "b"] && shelf.capsules[0].agents.isEmpty)
+    #expect(shelf.notes == ["a": "1 finished"])
+    shelf.update([Self.capsule("b", "2")], finished: ["1"])
+    #expect(shelf.capsules.count == 2, "Another update does not take it")
+    shelf.endNote("a")
+    #expect(shelf.capsules.map(\.id) == ["b"] && shelf.notes.isEmpty)
+  }
+
+  @Test func openingThePageSaysNothing() {
+    var shelf = CapsuleShelf()
+    shelf.update([], finished: ["1", "2"])
+    #expect(shelf.notes.isEmpty && shelf.capsules.isEmpty)
+  }
+
+  @Test func aStopOrAFailureIsNoFinish() {
+    var shelf = Self.shelf(Self.capsule("a", "1", "2"), Self.capsule("b", "3"))
+    shelf.update([Self.capsule("a", "2")], finished: [])
+    #expect(shelf.notes.isEmpty && shelf.capsules.map(\.id) == ["a"])
+  }
+
+  /// Its box closes by itself, and what finished is still said.
+  @Test func anEmptiedProjectCloses() {
+    var shelf = Self.shelf(Self.capsule("a", "1"))
+    shelf.press("a")
+    shelf.update([], finished: ["1"])
+    #expect(shelf.open == nil && shelf.notes == ["a": "1 finished"])
+    shelf.press("a")
+    #expect(shelf.open == nil, "Nothing is in it")
+  }
+
+  @Test func pressingAgainCloses() {
+    var shelf = Self.shelf(Self.capsule("a", "1"))
+    shelf.press("a")
+    #expect(shelf.open == "a")
+    shelf.press("a")
+    #expect(shelf.open == nil)
+  }
+
+  @Test func pressingAnotherOpensThat() {
+    var shelf = Self.shelf(Self.capsule("a", "1"), Self.capsule("b", "2"))
+    shelf.press("a")
+    shelf.press("b")
+    #expect(shelf.open == "b")
+    shelf.press(CapsuleShelf.more)
+    #expect(shelf.open == CapsuleShelf.more)
+  }
+}
