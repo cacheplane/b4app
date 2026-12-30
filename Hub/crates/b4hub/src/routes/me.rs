@@ -21,7 +21,7 @@ use b4hub_db::accounts::{
     self, Deletion, Identity, IdentitySummary, Principal, Removal, SealedAppleToken,
     SealedAppleTokens,
 };
-use b4hub_db::{ceremonies, devices};
+use b4hub_db::{ceremonies, devices, entitlements, usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -383,7 +383,8 @@ pub async fn delete_me(
 // ---- Shapes ----
 
 /// `GET /v1/me`'s answer for `device`: the enrollment-era fields unchanged, plus the user's full
-/// name, whether they have onboarded, and their identities.
+/// name, whether they have onboarded, their identities, what they are allowed (`null` is
+/// unlimited), and the bytes the hub stores for them.
 async fn describe(state: &AppState, device: &AuthedDevice) -> Result<Value, ApiError> {
     // The device was valid a moment ago; if it is gone now it was revoked in between.
     let info = devices::me(&state.db, device.org_id, device.device_id)
@@ -391,6 +392,13 @@ async fn describe(state: &AppState, device: &AuthedDevice) -> Result<Value, ApiE
         .ok_or_else(ApiError::unauthorized)?;
     let principal = Principal::from(**device);
     let identities = accounts::list_identities(&state.db, principal).await?;
+    let entitlements: serde_json::Map<String, Value> =
+        entitlements::effective(&state.db, principal.org_id, principal.user_id)
+            .await?
+            .into_iter()
+            .map(|effective| (effective.key.to_string(), effective.allowance.to_json()))
+            .collect();
+    let usage = usage::usage(&state.db, principal.org_id, principal.user_id).await?;
     Ok(json!({
         "deviceId": info.device_id.to_string(),
         "userId": principal.user_id.to_string(),
@@ -406,6 +414,8 @@ async fn describe(state: &AppState, device: &AuthedDevice) -> Result<Value, ApiE
         "createdAt": info.created_at,
         "onboarded": info.onboarded,
         "identities": identities.iter().map(identity_json).collect::<Vec<_>>(),
+        "entitlements": entitlements,
+        "usage": { "storedBytes": usage.stored_bytes, "recountedAt": usage.recounted_at },
     }))
 }
 

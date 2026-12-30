@@ -1,13 +1,16 @@
 //! `POST /v1/changes` (upload a batch) and `GET /v1/changes` (the long-poll feed).
 
+use std::collections::HashMap;
 use std::future::Future;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-use axum::extract::{DefaultBodyLimit, RawQuery, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, RawQuery, State};
+use axum::http::request::Parts;
 use axum::routing::{post, MethodRouter};
 use axum::Json;
 use b4hub_core::change::{Change, Page, MAX_PULL_LIMIT, MAX_PUSH_CHANGES};
-use b4hub_db::changes;
+use b4hub_db::{changes, devices};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -35,6 +38,83 @@ pub struct PushRequest {
     pub changes: Vec<Change>,
 }
 
+/// How long after logging a user's refused push the next one is logged.
+const CEILING_LOG_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// When each user's push was last logged as refused at the ceiling, so a Mac that keeps retrying
+/// costs one line an hour. In memory, per instance; it holds only the users logged in the last
+/// hour.
+#[derive(Debug, Default)]
+pub struct CeilingLog(Mutex<HashMap<Uuid, Instant>>);
+
+impl CeilingLog {
+    /// True when no refusal of `user_id` was logged within the hour before `now`, and then records
+    /// this one.
+    pub fn should_log(&self, user_id: Uuid, now: Instant) -> bool {
+        let mut logged = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        logged.retain(|_, at| now.saturating_duration_since(*at) < CEILING_LOG_INTERVAL);
+        if logged.contains_key(&user_id) {
+            return false;
+        }
+        logged.insert(user_id, now);
+        true
+    }
+
+    /// Logs that `device`'s push was refused, unless one of its user's was logged within the hour.
+    fn refused(&self, device: &devices::AuthedDevice, stored_bytes: i64, ceiling: u64) {
+        if self.should_log(device.user_id, Instant::now()) {
+            tracing::warn!(
+                org = %device.org_id,
+                user = %device.user_id,
+                device = %device.device_id,
+                stored_bytes,
+                ceiling,
+                "refused a push at the storage ceiling"
+            );
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+}
+
+/// An extractor that refuses a Mac's push while its account is at its retention ceiling. Put it
+/// after `AuthedDevice`, `SyncProtocol` and `WritesAllowed` (whose refusals win) and before the
+/// body extractor, so a refused batch is never read. It takes no lock, so it only saves work:
+/// `changes::push_for_protocol` decides.
+#[derive(Debug, Clone, Copy)]
+pub struct UnderCeiling;
+
+impl FromRequestParts<AppState> for UnderCeiling {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<UnderCeiling, ApiError> {
+        // The handler's `AuthedDevice` left itself here; a handler without one authenticates now.
+        let device = match parts.extensions.get::<AuthedDevice>() {
+            Some(device) => *device,
+            None => AuthedDevice::from_request_parts(parts, state).await?,
+        };
+        match changes::at_ceiling(&state.db, &device).await? {
+            Some((stored_bytes, ceiling)) => {
+                state.ceiling_log.refused(&device, stored_bytes, ceiling);
+                Err(ApiError::storage_ceiling(stored_bytes, ceiling))
+            }
+            None => Ok(UnderCeiling),
+        }
+    }
+}
+
 /// The `/v1/changes` method router: `POST` pushes (with the larger body limit) and `GET` pulls.
 pub fn route() -> MethodRouter<AppState> {
     post(push)
@@ -47,6 +127,7 @@ async fn push(
     device: AuthedDevice,
     SyncProtocol(protocol): SyncProtocol,
     WritesAllowed: WritesAllowed,
+    UnderCeiling: UnderCeiling,
     ApiJson(request): ApiJson<PushRequest>,
 ) -> Result<Json<Value>, ApiError> {
     if request.changes.len() > MAX_PUSH_CHANGES {
@@ -56,8 +137,18 @@ async fn push(
     }
     // A value over the size limit and a malformed clock are not refused here: `changes::push`
     // rejects each on its own, so the rest of the batch still lands and the client's queue moves.
-    let mut outcome =
-        changes::push_for_protocol(&state.db, &device, &request.changes, protocol).await?;
+    let mut outcome = changes::push_for_protocol(&state.db, &device, &request.changes, protocol)
+        .await
+        .inspect_err(|error| {
+            // The ceiling was reached after `UnderCeiling` let the request through.
+            if let b4hub_db::Error::StorageCeiling {
+                stored_bytes,
+                ceiling,
+            } = error
+            {
+                state.ceiling_log.refused(&device, *stored_bytes, *ceiling);
+            }
+        })?;
     // After the commit, so a woken pull finds the changes: this instance's pulls at once, the
     // other instances' through the database. A failed announce costs their pulls at most their
     // wait, so it is logged rather than failing a push that has landed.
@@ -321,6 +412,21 @@ mod tests {
         let (page, ()) = tokio::join!(poll, stop);
         assert!(page.unwrap().changes.is_empty());
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn users_refused_over_an_hour_ago_are_forgotten() {
+        let log = CeilingLog::default();
+        let start = Instant::now();
+        for n in 0..50 {
+            assert!(log.should_log(Uuid::from_u128(n), start));
+        }
+        assert_eq!(log.len(), 50);
+        // A call that logs nothing itself drops them too.
+        let recent = Uuid::from_u128(1000);
+        assert!(log.should_log(recent, start + Duration::from_secs(1)));
+        assert!(!log.should_log(recent, start + CEILING_LOG_INTERVAL));
+        assert_eq!(log.len(), 1);
     }
 
     fn parse(query: &str) -> Result<PullParams, ApiError> {

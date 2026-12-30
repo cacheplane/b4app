@@ -226,15 +226,18 @@ fn kind(value: &Value) -> &'static str {
     }
 }
 
+/// The timestamps a route answers as null until there is one.
+const NULLABLE: [&str; 2] = [".lastUsedAt", ".recountedAt"];
+
 /// Asserts `real` (what a route answered) has the keys and value types of `example` (the
-/// fixture). `lastUsedAt` may be a string or null; every other type must match. Every object
+/// fixture). A [`NULLABLE`] one may be a string or null; every other type must match. Every object
 /// must have exactly the same keys, and every element of an array is held to the example's first
 /// (an empty example array means an empty answer).
 fn same_shape(path: &str, real: &Value, example: &Value) {
     match (real, example) {
         (Value::Null, Value::Null) => {}
         (Value::Null, Value::String(_)) | (Value::String(_), Value::Null)
-            if path.ends_with(".lastUsedAt") => {}
+            if NULLABLE.iter().any(|field| path.ends_with(field)) => {}
         (Value::Object(real), Value::Object(example)) => {
             let mut real_keys: Vec<_> = real.keys().collect();
             let mut example_keys: Vec<_> = example.keys().collect();
@@ -274,23 +277,16 @@ fn shape_rejects_an_empty_array_in_place_of_a_nonempty_example() {
 }
 
 #[test]
-fn shape_accepts_only_the_nullable_last_used_at_type() {
-    same_shape(
-        "identity.lastUsedAt",
-        &json!("2026-11-01T12:00:00Z"),
-        &Value::Null,
-    );
-    same_shape(
-        "identity.lastUsedAt",
-        &Value::Null,
-        &json!("2026-11-01T12:00:00Z"),
-    );
-    assert!(std::panic::catch_unwind(|| same_shape(
-        "identity.lastUsedAt",
-        &json!(42),
-        &Value::Null
-    ))
-    .is_err());
+fn shape_accepts_only_a_string_or_null_for_the_nullable_timestamps() {
+    for path in ["identity.lastUsedAt", "me.usage.recountedAt"] {
+        let at = json!("2026-11-01T12:00:00Z");
+        same_shape(path, &at, &Value::Null);
+        same_shape(path, &Value::Null, &at);
+        assert!(
+            std::panic::catch_unwind(|| same_shape(path, &json!(42), &Value::Null)).is_err(),
+            "{path}"
+        );
+    }
 }
 
 fn bearer(token: &str) -> String {

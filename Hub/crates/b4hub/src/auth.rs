@@ -52,6 +52,9 @@ impl FromRequestParts<AppState> for AuthedDevice {
                 tracing::warn!(%error, "could not record last_seen_at");
             }
         }
+        // For a later extractor of the same request that needs the principal, so the token is
+        // looked up once.
+        parts.extensions.insert(AuthedDevice(device));
         Ok(AuthedDevice(device))
     }
 }
