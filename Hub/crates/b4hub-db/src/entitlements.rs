@@ -1,5 +1,6 @@
 //! Entitlement assignments (`entitlement_assignments`, tenant-private) and the hub's defaults
-//! (`hub_settings`, which only the owner role may write), resolved to what a user is allowed.
+//! (`hub_settings`), resolved to what a user is allowed. Only the owner role may write either; the
+//! serving role may also delete assignments, with their account.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

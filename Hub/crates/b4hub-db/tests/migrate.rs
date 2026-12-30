@@ -79,17 +79,24 @@ async fn migration_grants_retry_catalog_collision_and_keep_restricted_tables_rea
         .await
         .unwrap();
     assert_eq!(attempts, 3); // failed transaction's first DDL, then both DDLs after retry
-    let permissions: (bool, bool, bool, bool, bool) = sqlx::query_as(
+    let permissions: (bool, bool, bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as(
         "SELECT has_table_privilege('b4hub_app','orgs','INSERT'), \
          has_table_privilege('b4hub_app','_sqlx_migrations','SELECT'), \
          has_table_privilege('b4hub_app','_sqlx_migrations','INSERT'), \
          has_table_privilege('b4hub_app','hub_settings','SELECT'), \
-         has_table_privilege('b4hub_app','hub_settings','UPDATE')",
+         has_table_privilege('b4hub_app','hub_settings','UPDATE'), \
+         has_table_privilege('b4hub_app','entitlement_assignments','SELECT'), \
+         has_table_privilege('b4hub_app','entitlement_assignments','DELETE'), \
+         has_table_privilege('b4hub_app','entitlement_assignments','INSERT'), \
+         has_table_privilege('b4hub_app','entitlement_assignments','UPDATE')",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(permissions, (true, true, false, true, false));
+    assert_eq!(
+        permissions,
+        (true, true, false, true, false, true, true, false, false)
+    );
     pool.close().await;
 }
 

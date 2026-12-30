@@ -100,6 +100,39 @@ async fn repeated_updates_count_the_final_size_once(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn an_update_of_the_same_size_leaves_the_usage_row_alone(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    push(&app, &d, &message()).await;
+    let bytes = sum_row_bytes(&admin, &d).await;
+    // The transaction that last wrote the row, and where that version of it is.
+    let version = || async {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT xmin::text, ctid::text FROM user_usage WHERE user_id = $1",
+        )
+        .bind(d.user_id)
+        .fetch_one(&admin.pool)
+        .await
+        .unwrap()
+    };
+    let title = |seq, text: &str| update(seq, "threads", "thread-1", "title", Some(json!(text)));
+
+    let before = version().await;
+    push(&app, &d, &[title(4, "Modified")]).await;
+    let thread = row(&app, &d, "threads", "id", "thread-1").await.unwrap();
+    assert_eq!(thread["title"], "Modified");
+    assert_eq!(sum_row_bytes(&admin, &d).await, bytes);
+    assert_eq!(version().await, before);
+    assert!(usage::recount(&app, d.org_id).await.unwrap().is_empty());
+
+    // One byte more is written.
+    let before = version().await;
+    push(&app, &d, &[title(5, "Modified.")]).await;
+    assert_ne!(version().await, before);
+    assert_eq!(recorded(&app, &d).await, bytes + 1);
+}
+
+#[sqlx::test(migrations = false)]
 async fn skipped_lost_and_duplicate_changes_move_nothing(pool: PgPool) {
     let (admin, app) = migrated(&pool).await;
     let ada = enrolled(&admin, &app, "ada").await;

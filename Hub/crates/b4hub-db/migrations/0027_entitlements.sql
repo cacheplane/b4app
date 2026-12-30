@@ -17,6 +17,13 @@
 -- nothing when no tenant is set, so a migration that changes synced rows, or the columns of a
 -- synced table, must end by recomputing usage for the rows it touched, as the backfill below does.
 -- There is no delete trigger: only deleting an account removes a synced row, and its usage goes too.
+
+-- This file runs in one transaction and locks every synced table. Without a limit it would queue
+-- behind a long read or write, and every later statement on that table would queue behind it, so
+-- all sync would stall. With one, a lock not granted in 10 s fails the migration, which rolls back
+-- whole, and the operator runs it again. The limit is on each wait, not on the backfill.
+SET LOCAL lock_timeout = '10s';
+
 CREATE TABLE entitlement_assignments (
     id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id     uuid NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
@@ -61,6 +68,10 @@ BEGIN
     delta := b4hub_row_bytes(to_jsonb(NEW));
     IF TG_OP = 'UPDATE' THEN
         delta := delta - b4hub_row_bytes(to_jsonb(OLD));
+        -- An insert always writes, so a user with a synced row has a usage row.
+        IF delta = 0 THEN
+            RETURN NULL;
+        END IF;
     END IF;
     INSERT INTO user_usage (org_id, user_id, stored_bytes) VALUES (NEW.org_id, NEW.user_id, delta)
     ON CONFLICT (org_id, user_id) DO UPDATE SET stored_bytes = user_usage.stored_bytes + EXCLUDED.stored_bytes;

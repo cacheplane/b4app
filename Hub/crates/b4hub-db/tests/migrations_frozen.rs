@@ -118,7 +118,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "0027_entitlements.sql",
-        "99cf861184f93fe79c15535d83439e97696cd38b5b8b6b5aa211fe9626cbbbeb",
+        "20368e8ce192204259e5d69bbc40e36e5613cbfd903e0e7217c55ded2f57a9fa",
     ),
 ];
 

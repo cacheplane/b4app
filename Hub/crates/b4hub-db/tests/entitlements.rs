@@ -114,6 +114,40 @@ async fn backfill_matches_the_size_function(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_lock_not_granted_in_time_fails_the_migration_whole(pool: PgPool) {
+    let (admin, app, device) = common::migrated_through_then_pushed(&pool, 26).await;
+    // A long read of one synced table, as a slow query or a backup holds it.
+    let mut reader = admin.pool.begin().await.unwrap();
+    sqlx::query("SELECT count(*) FROM \"threads\"")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    let error = tokio::time::timeout(
+        Duration::from_secs(60),
+        common::try_migrate_to_latest(&pool),
+    )
+    .await
+    .expect("the migration waits no longer than its lock timeout")
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("canceling statement due to lock timeout"),
+        "{error}"
+    );
+    let status = b4hub_db::migrate::status(&admin).await.unwrap();
+    assert_eq!((status.applied.last(), status.pending), (Some(&26), 1));
+
+    // Once the reader is gone, running it again is all it takes.
+    reader.rollback().await.unwrap();
+    common::migrate_to_latest(&pool).await;
+    assert_eq!(
+        common::stored_bytes(&app, &device).await,
+        common::sum_row_bytes(&admin, &device).await
+    );
+}
+
+#[sqlx::test(migrations = false)]
 async fn nothing_configured_is_unlimited(pool: PgPool) {
     let (admin, app) = migrated(&pool).await;
     let d = enrolled(&admin, &app, "ada").await;
@@ -489,6 +523,50 @@ async fn app_role_cannot_write_defaults(pool: PgPool) {
         entitlements::defaults(&app).await.unwrap().get(key),
         Some(&Allowance::Limit(300))
     );
+}
+
+#[sqlx::test(migrations = false)]
+async fn app_role_reads_and_deletes_assignments_but_cannot_write_them(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    let key = STORAGE_RETAINED_BYTES;
+    let raise = || {
+        entitlements::assign(
+            &app,
+            d.org_id,
+            Some(d.user_id),
+            key,
+            Allowance::Unlimited,
+            None,
+            None,
+        )
+    };
+    // In its own tenant, whether or not there is a row to replace. The message tells a missing
+    // privilege from a row-level-security refusal, which has the same SQLSTATE.
+    let refused = |error: String| {
+        assert!(
+            error.contains("permission denied for table entitlement_assignments"),
+            "{error}"
+        );
+    };
+    refused(raise().await.unwrap_err().to_string());
+    common::assign_user_ceiling(&admin, &d, 300).await;
+    refused(raise().await.unwrap_err().to_string());
+    let mut tx = app.tenant_tx(d.org_id).await.unwrap();
+    let update = sqlx::query("UPDATE entitlement_assignments SET value = NULL")
+        .execute(&mut *tx)
+        .await;
+    refused(update.unwrap_err().to_string());
+    drop(tx);
+
+    assert_eq!(
+        common::retained(&app, &d).await,
+        (Allowance::Limit(300), Source::User)
+    );
+    // Deleting an account deletes its assignments as this role.
+    assert!(entitlements::remove(&app, d.org_id, Some(d.user_id), key)
+        .await
+        .unwrap());
 }
 
 #[sqlx::test(migrations = false)]

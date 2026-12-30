@@ -405,10 +405,13 @@ pub async fn migrated_through_then_pushed(pool: &PgPool, through: i64) -> (Db, D
 /// Applies what [`migrated_through_then_pushed`] left out, through the hub's own runner and as the
 /// same owner.
 pub async fn migrate_to_latest(pool: &PgPool) {
+    try_migrate_to_latest(pool).await.unwrap();
+}
+
+/// [`migrate_to_latest`], returning the runner's error.
+pub async fn try_migrate_to_latest(pool: &PgPool) -> b4hub_db::Result<()> {
     let (owner, password) = OWNER;
-    b4hub_db::migrate::run(&url_as(pool, owner, password), &app_url(pool, APP_PASSWORD))
-        .await
-        .unwrap();
+    b4hub_db::migrate::run(&url_as(pool, owner, password), &app_url(pool, APP_PASSWORD)).await
 }
 
 /// Assigns `device`'s user a `storage.retainedBytes` of `value`.
