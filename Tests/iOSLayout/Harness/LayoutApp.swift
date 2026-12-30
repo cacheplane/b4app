@@ -570,7 +570,7 @@ struct LayoutApp: App {
           if screen.hasPrefix("background") { NavigationLayoutsMark().frame(width: 1, height: 1) }
         }
         .overlay(alignment: .topTrailing) {
-          if screen.hasPrefix("background") { DrawnScreensMark().frame(width: 1, height: 1) }
+          if screen.hasPrefix("background") { DrawnScreensMark(model: model).frame(width: 1, height: 1) }
         }
         .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
@@ -682,7 +682,14 @@ struct LayoutApp: App {
             }
             listen("\(name)-mid-slide") {
               DrawnScreens.restart()
-              DrawnScreens.midSlide = { mac.delete(id) }
+              DrawnScreens.holdNextSlide {
+                mac.delete(id)
+                Task {
+                  while !DrawnScreens.isGone(id, from: model) { try? await Task.sleep(for: .milliseconds(5)) }
+                  DrawnScreens.noteDone("deleted")
+                  DrawnScreens.letGo()
+                }
+              }
             }
           }
           listen("delete-working") { mac.delete("thread-5") }

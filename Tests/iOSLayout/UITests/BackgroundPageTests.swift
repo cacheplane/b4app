@@ -377,15 +377,18 @@ final class BackgroundPageTests: XCTestCase {
     XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.\(name)"), 0)
   }
 
-  /// Posts what the harness does in the middle of the next slide, once the one that brought this screen is
-  /// over: on a busy Mac its title is there while it still slides in, and Back does nothing yet.
-  @MainActor private func armForTheNextSlide(_ app: XCUIApplication, _ name: String) {
+  /// Posts what the harness does in the middle of the next slide, once the screen titled `title` stands alone:
+  /// on a busy Mac its title is there before the slide that brings it has begun, or while it still slides in,
+  /// and Back does nothing yet.
+  @MainActor private func armForTheNextSlide(_ app: XCUIApplication, from title: String, _ name: String) {
     let drawn = element(app, "fixture.drawn-screens")
     let deadline = Date.now.addingTimeInterval(30)
-    while Date.now < deadline, screens(drawn).last?.contains(" + ") != false {
+    var seen = screens(drawn)
+    while Date.now < deadline, seen.last != title {
       pause(afterLookStartedAt: .now, atLeast: 0.1)
+      seen = screens(drawn)
     }
-    XCTAssertEqual(screens(drawn).last?.contains(" + "), false, "A slide does not end: \(screens(drawn))")
+    XCTAssertEqual(seen.last, title, "\(title) does not come to stand alone: \(seen)")
     post(name)
     pause(afterLookStartedAt: .now, atLeast: 0.5)
   }
@@ -527,6 +530,13 @@ final class BackgroundPageTests: XCTestCase {
     return screens
   }
 
+  /// The deletion came while two screens slid past each other, by what the app drew.
+  @MainActor private func assertDeletedMidSlide(_ screens: [String], line: UInt = #line) {
+    XCTAssertTrue(
+      screens.contains { $0.hasPrefix("deleted over ") && $0.contains(" + ") },
+      "Not deleted during the slide: \(screens)", line: line)
+  }
+
   /// Leaves the page as the owner does, by the button or from the edge.
   @MainActor private func leaveThePage(_ app: XCUIApplication, swiping: Bool) {
     if swiping { swipeBack(app, fromX: 2, y: app.frame.height * 0.5) } else { tapBack(app) }
@@ -588,25 +598,26 @@ final class BackgroundPageTests: XCTestCase {
   }
 
   /// Deleted while a slide is under way: the owner's Back from the page, one let go of early, and one
-  /// from the thread to the list let go of early.
+  /// from the thread to the list let go of early. No slide is over until the app has the deletion
+  /// and its shell is asked for the list (`DrawnScreens.holdNextSlide`), however slow the Mac is.
   @MainActor func testAThreadDeletedInTheMiddleOfASlideGoesToTheList() {
     let tapped = launchIntoThePage()
-    armForTheNextSlide(tapped, "delete-first-mid-slide")
+    armForTheNextSlide(tapped, from: "Background", "delete-first-mid-slide")
     tapBack(tapped)
-    assertTheList(tapped, "as its page slid away")
+    assertDeletedMidSlide(assertTheList(tapped, "as its page slid away"))
     tapped.terminate()
 
     let onThePage = launchIntoThePage()
-    armForTheNextSlide(onThePage, "delete-first-mid-slide")
+    armForTheNextSlide(onThePage, from: "Background", "delete-first-mid-slide")
     swipeBackHalfway(onThePage)
-    assertTheList(onThePage, "in a swipe on its page let go of early")
+    assertDeletedMidSlide(assertTheList(onThePage, "in a swipe on its page let go of early"))
     onThePage.terminate()
 
     let onTheThread = launchIntoThePage()
     leaveThePage(onTheThread, swiping: false)
-    armForTheNextSlide(onTheThread, "delete-first-mid-slide")
+    armForTheNextSlide(onTheThread, from: first.1, "delete-first-mid-slide")
     swipeBackHalfway(onTheThread)
-    assertTheList(onTheThread, "in a swipe to the list let go of early")
+    assertDeletedMidSlide(assertTheList(onTheThread, "in a swipe to the list let go of early"))
   }
 
   /// The thread goes as Back slides to the list, and before that slide ends another is chosen in the list:
@@ -616,7 +627,7 @@ final class BackgroundPageTests: XCTestCase {
   @MainActor func testAThreadOpenedAsTheListSlidesInStaysOpen() {
     let app = launchIntoThePage()
     leaveThePage(app, swiping: false)
-    armForTheNextSlide(app, "delete-first-open-second-mid-slide")
+    armForTheNextSlide(app, from: first.1, "delete-first-open-second-mid-slide")
     tapBack(app)
     let drawn = element(app, "fixture.drawn-screens")
     let deadline = Date.now.addingTimeInterval(30)
