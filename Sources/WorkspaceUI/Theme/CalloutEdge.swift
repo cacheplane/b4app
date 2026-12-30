@@ -388,8 +388,7 @@ private struct CalloutEdgeDrawing: ViewModifier {
   ) -> some View {
     if let breath {
       let light = light()
-      BreathingLight(from: breath.from, isMoving: breath.isMoving) { light.padding(reach.insets) }
-        .padding(reach.insets.negated)
+      BreathingLight(from: breath.from, isMoving: breath.isMoving, reach: reach.insets) { light }
     } else {
       light()
     }

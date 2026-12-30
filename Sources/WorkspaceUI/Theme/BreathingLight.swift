@@ -8,6 +8,9 @@ struct BreathingLight<Content: View> {
   let from: Date
   /// Off where nobody can see it, and then it stops as it is; on again, it is where it would have been.
   let isMoving: Bool
+  /// How far the light goes past this view on each side. The view itself is no larger than the card, whose frame
+  /// for VoiceOver would grow with it.
+  var reach = EdgeInsets()
   @ViewBuilder let content: Content
 
   @MainActor func move(_ layer: CALayer) {
@@ -43,7 +46,14 @@ struct BreathingLight<Content: View> {
 
   /// The hosted view has no surroundings but these.
   fileprivate func root(_ environment: EnvironmentValues) -> AnyView {
-    AnyView(content.environment(\.self, environment))
+    AnyView(content.padding(reach).environment(\.self, environment))
+  }
+
+  fileprivate static func spread(_ bounds: CGRect, by reach: EdgeInsets) -> CGRect {
+    CGRect(
+      x: bounds.minX - reach.leading, y: bounds.minY - reach.top,
+      width: bounds.width + reach.leading + reach.trailing,
+      height: bounds.height + reach.top + reach.bottom)
   }
 }
 
@@ -66,16 +76,21 @@ enum CalloutEdgeBreath {
   extension BreathingLight: NSViewRepresentable {
     final class Stage: NSView {
       let host = NSHostingView(rootView: AnyView(EmptyView()))
+      var reach = EdgeInsets() { didSet { if reach != oldValue { needsLayout = true } } }
 
       init() {
         super.init(frame: .zero)
         wantsLayer = true
         host.safeAreaRegions = []
         host.sizingOptions = []
-        host.autoresizingMask = [.width, .height]
         addSubview(host)
       }
       required init?(coder: NSCoder) { nil }
+      override var isFlipped: Bool { true }
+      override func layout() {
+        super.layout()
+        host.frame = BreathingLight.spread(bounds, by: reach)
+      }
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
       override func isAccessibilityElement() -> Bool { false }
       override func accessibilityChildren() -> [Any]? { [] }
@@ -83,6 +98,7 @@ enum CalloutEdgeBreath {
 
     func makeNSView(context: Context) -> Stage { Stage() }
     func updateNSView(_ view: Stage, context: Context) {
+      view.reach = reach
       view.host.rootView = root(context.environment)
       if let layer = view.layer { move(layer) }
     }
@@ -94,6 +110,7 @@ enum CalloutEdgeBreath {
   extension BreathingLight: UIViewRepresentable {
     final class Stage: UIView {
       let host = UIHostingController(rootView: AnyView(EmptyView()))
+      var reach = EdgeInsets() { didSet { if reach != oldValue { setNeedsLayout() } } }
 
       init() {
         super.init(frame: .zero)
@@ -101,14 +118,18 @@ enum CalloutEdgeBreath {
         accessibilityElementsHidden = true
         host.safeAreaRegions = []
         host.view.backgroundColor = .clear
-        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         addSubview(host.view)
       }
       required init?(coder: NSCoder) { nil }
+      override func layoutSubviews() {
+        super.layoutSubviews()
+        host.view.frame = BreathingLight.spread(bounds, by: reach)
+      }
     }
 
     func makeUIView(context: Context) -> Stage { Stage() }
     func updateUIView(_ view: Stage, context: Context) {
+      view.reach = reach
       view.host.rootView = root(context.environment)
       move(view.layer)
     }
