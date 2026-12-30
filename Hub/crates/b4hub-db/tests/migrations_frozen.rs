@@ -116,6 +116,10 @@ const PINNED: &[(&str, &str)] = &[
         "0026_device_lifecycle.sql",
         "ba58441c80f587eabcbd687e36e44b05821c5b469489d74205434e2aaa338f19",
     ),
+    (
+        "0027_entitlements.sql",
+        "99cf861184f93fe79c15535d83439e97696cd38b5b8b6b5aa211fe9626cbbbeb",
+    ),
 ];
 
 #[test]
