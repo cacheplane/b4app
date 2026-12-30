@@ -660,8 +660,9 @@ The authenticated device, the org and user it belongs to, and the account's sign
   holds a Mac to. A hub whose operator has set nothing answers `null` for all three.
 - `usage.storedBytes` is the bytes the hub stores for the user across the synced tables, deleted
   rows included, since the hub keeps them. `usage.recountedAt` is when that number was last
-  recomputed from the rows (daily), or `null` if it never was. The number can be wrong until the
-  next recount after a write the hub did not count, such as a migration's.
+  recomputed from the rows, or `null` if it never was; every hub instance does that when it starts,
+  so on every deploy, and then daily. After a write the hub did not count, such as a migration's,
+  the number can be wrong, even negative, until the next recount: decode it as a signed integer.
 
 `entitlements` and `usage` are additive, as is the `storage_ceiling` error: a client that predates
 them ignores the fields, and none of the three needs a `B4-Protocol` change.
