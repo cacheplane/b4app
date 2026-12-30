@@ -117,6 +117,8 @@ public enum LLA {
     static let skyNight = SkyTones(line: 0x5A55B8, light: 0xB9B4F2)
     static let skyDawn = SkyTones(line: 0x8A5BB0, light: 0xF0B6D6)
     static let skySunrise = SkyTones(line: 0xE88A4A, light: 0xFFE0B0)
+    /// Between a sunrise or a sunset and what is before and after: straight there they pass the red of a failure.
+    static let skyRose = SkyTones(line: 0xE9ACB8, light: 0xFFE2D6)
     static let skyGold = SkyTones(line: 0xD9B26A, light: 0xFFF1D2)
     static let skyDay = SkyTones(line: 0x8FB6CF, light: 0xF2F8FB)
     static let skySunset = SkyTones(line: 0xD9628F, light: 0xFFC48A)

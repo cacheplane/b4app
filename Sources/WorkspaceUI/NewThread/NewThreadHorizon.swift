@@ -46,6 +46,7 @@ struct NewThreadHorizon: View {
   var shaded = true
   /// The moment whose sky it has; nil for now, kept up by the minute.
   var moment: Date?
+  @State private var held = HeldTop()
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   /// The curve's ellipse, in widths of the screen, and how far its ends there are under its top.
@@ -77,6 +78,9 @@ struct NewThreadHorizon: View {
       reduceMotion ? .easeOut(duration: 0.2) : .timingCurve(0.65, 0, 0.35, 1, duration: Self.travels),
       value: isGathered
     )
+    // The first is in its place at once, whatever else moves then.
+    .transaction { if held.isFirst { $0.animation = nil } }
+    .onChange(of: top, initial: true) { held.take(top) }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     // What it draws outside itself would count in the screen's own frame.
     .clipped()
@@ -85,8 +89,10 @@ struct NewThreadHorizon: View {
   }
 
   private func light(_ progress: Double) -> some View {
-    GatheringLight(
-      progress: progress, top: top ?? 0, field: field ?? .zero, hasTop: top != nil, hasField: field != nil,
+    let place = held.place(top, isGathered: isGathered)
+    return GatheringLight(
+      progress: progress, top: place?.top ?? 0, field: field ?? .zero, hasTop: place?.isDrawn == true,
+      hasField: field != nil,
       shaded: shaded, moment: moment)
   }
 }
@@ -119,9 +125,27 @@ private struct GatheringLight: View, Animatable {
         let line = HorizonGather.at(
           min(max(progress, 0), 1), top: hasTop ? top : nil, page: size, field: hasField ? field : nil,
           spot: sky.spot)
-        if let line { draw(line, sky, in: size, context) }
+        guard let line else { return }
+        draw(line, sky, in: size, context)
+        if line.gathered < 1 { fade(line, in: size, context) }
       }
     }
+  }
+
+  /// At rest its glow and its ends are gone by the page's own ends, which would cut them off.
+  private func fade(_ line: HorizonGather, in size: CGSize, _ context: GraphicsContext) {
+    guard size.height > 0 else { return }
+    var context = context
+    context.blendMode = .destinationIn
+    let end = Color.black.opacity(line.gathered)
+    let (top, bottom) = (min(48 / size.height, 0.5), min(28 / size.height, 0.5))
+    context.fill(
+      Path(CGRect(origin: .zero, size: size)),
+      with: .linearGradient(
+        Gradient(stops: [
+          .init(color: end, location: 0), .init(color: .black, location: top),
+          .init(color: .black, location: 1 - bottom), .init(color: end, location: 1),
+        ]), startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
   }
 
   private func draw(_ line: HorizonGather, _ sky: HorizonSky, in size: CGSize, _ context: GraphicsContext) {
