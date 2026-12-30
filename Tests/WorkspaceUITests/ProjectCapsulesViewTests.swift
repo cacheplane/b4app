@@ -38,16 +38,30 @@
       working("four", ListFixture.docs),
     ]
 
+    /// A page narrower than its window, since a test's window keeps its size.
+    @Observable final class PageWidth {
+      var width: CGFloat?
+      init(_ width: CGFloat? = nil) { self.width = width }
+    }
+
+    private struct Sized<Content: View>: View {
+      let width: PageWidth
+      @ViewBuilder let content: Content
+      var body: some View { content.frame(width: width.width) }
+    }
+
     private func page(
       _ threads: [ConversationThread] = three, environments: [WorkEnvironment] = [], size: CGSize = size,
-      reduceTransparency: Bool = false, active: Bool = true
+      reduceTransparency: Bool = false, reduceMotion: Bool = false, active: Bool = true,
+      width: PageWidth = PageWidth()
     ) async throws -> (WorkspaceModel, HostedScreen) {
       let model = try await ListFixture.model()
       model.environments += environments
       model.threads = threads
       let screen = HostedScreen(
-        NewThreadView(model: model).environment(\.appearsActive, active)
-          .environment(\._accessibilityReduceTransparency, reduceTransparency), size: size)
+        Sized(width: width) { NewThreadView(model: model) }.environment(\.appearsActive, active)
+          .environment(\._accessibilityReduceTransparency, reduceTransparency)
+          .environment(\._accessibilityReduceMotion, reduceMotion), size: size)
       try await screen.until("the field") { screen.has("send") }
       return (model, screen)
     }
@@ -177,6 +191,28 @@
       model.threads = [Self.finished("Fix the login bug")]
       try await screen.until("its note") { ((try? frame(screen, id).width) ?? 0) > width + 60 }
       try await screen.until("no capsule") { !screen.has(id) }
+      await model.disconnect()
+    }
+
+    /// Its capsule is as wide as its words at once, and nothing slides.
+    @Test func aFinishMovesNothingUnderReduceMotion() async throws {
+      SystemMotion.on()
+      let (model, screen) = try await page([Self.working("Fix the login bug")], reduceMotion: true)
+      defer { screen.close() }
+      let id = Self.id(ListFixture.b4app)
+      try await screen.until("the capsule") { screen.has(id) }
+      let width = try frame(screen, id).width
+      model.threads = [Self.finished("Fix the login bug")]
+      var widths: [CGFloat] = []
+      let start = ContinuousClock.now
+      while ContinuousClock.now - start < .milliseconds(700) {
+        screen.window.host.layoutSubtreeIfNeeded()
+        if let now = try? frame(screen, id).width { widths.append(now) }
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      let wide = try #require(widths.last)
+      #expect(wide > width + 60)
+      #expect(widths.allSatisfy { abs($0 - width) < 1 || abs($0 - wide) < 1 })
       await model.disconnect()
     }
 
@@ -327,6 +363,22 @@
       try await open(screen, "more", showing: "w-p6")
       #expect(screen.elements.contains { $0.label == "project-6" })
       #expect(!screen.has("capsule-agent-w-p0"))
+      await model.disconnect()
+    }
+
+    /// The window widens under the open "+n" until every project has its capsule.
+    @Test func theRestCloseWhenAllFit() async throws {
+      let projects = (0..<5).map { WorkEnvironment(id: "p\($0)", name: "project-\($0)", manual: true) }
+      let width = PageWidth(WindowColumns.middleFloor)
+      let (model, screen) = try await page(
+        projects.map { Self.working("w-\($0.id)", $0.id) }, environments: projects,
+        size: CGSize(width: 1100, height: 800), width: width)
+      defer { screen.close() }
+      try await open(screen, "more", showing: "w-p4")
+      width.width = nil
+      try await screen.until("every capsule", timeout: .seconds(10)) {
+        projects.allSatisfy { screen.has(Self.id($0.id)) }
+      }
       await model.disconnect()
     }
 

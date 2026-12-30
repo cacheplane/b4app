@@ -181,4 +181,12 @@ import WorkspaceProtocol
       content: 150, top: 600, page: CGSize(width: 360, height: 800), contentBottom: 400)
     #expect(narrow.width == 312)
   }
+
+  @Test func anAgentThatIsDoneSaysSo() {
+    func doing(_ state: ThreadState) -> String {
+      ProjectCapsules.doing(.init(id: "1", title: "1", state: state), kind: nil, step: "Changing files")
+    }
+    #expect(doing(.finished) == "Finished")
+    #expect(doing(.quiet) == "")
+  }
 }

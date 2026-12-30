@@ -9,6 +9,10 @@ struct ProjectCapsule: Equatable, Identifiable {
     var title: String
     var state: ThreadState
     var progress: PlanProgress?
+
+    var needsOwner: Bool { [.approve, .reply, .failed].contains(state) }
+    /// One that has ended is here only until its capsule may change (`CapsuleShelf`).
+    var isAtWork: Bool { state == .working || needsOwner }
   }
 
   var id: String
@@ -16,8 +20,10 @@ struct ProjectCapsule: Equatable, Identifiable {
   /// Whoever needs the owner first (`Attention.ordered`).
   var agents: [Agent]
 
-  /// The most pressing state that needs the owner. An agent that is here and not at work is one of those.
-  var needs: ThreadState? { agents.lazy.map(\.state).filter { $0 != .working }.min() }
+  /// The most pressing state that needs the owner.
+  var needs: ThreadState? { agents.lazy.filter(\.needsOwner).map(\.state).min() }
+
+  var isAtWork: Bool { agents.contains(where: \.isAtWork) }
 
   /// How far the plans there are have got; nil with none.
   var progress: Double? {
@@ -34,9 +40,10 @@ struct ProjectCapsule: Equatable, Identifiable {
 
   /// "hub, 2 agents, one needs you".
   var spoken: String {
-    guard !agents.isEmpty else { return title }
-    let waiting = agents.count { $0.state != .working }
-    return "\(title), \(agents.count) \(agents.count == 1 ? "agent" : "agents")"
+    let count = agents.count(where: \.isAtWork)
+    guard count > 0 else { return title }
+    let waiting = agents.count(where: \.needsOwner)
+    return "\(title), \(count) \(count == 1 ? "agent" : "agents")"
       + ProjectCapsules.needing(waiting)
   }
 }
@@ -77,7 +84,12 @@ enum ProjectCapsules {
 
   /// What an agent is doing or wants. Never a command or a path.
   static func doing(_ agent: ProjectCapsule.Agent, kind: RuntimeRequestKind?, step: String?) -> String {
-    guard agent.state != .working else { return step ?? "Working" }
+    switch agent.state {
+    case .working: return step ?? "Working"
+    case .finished: return "Finished"
+    case .quiet: return ""
+    case .approve, .reply, .failed: break
+    }
     let wants = WaitingThreads.wants(agent.state, kind: kind)
     return wants.prefix(1).uppercased() + wants.dropFirst()
   }

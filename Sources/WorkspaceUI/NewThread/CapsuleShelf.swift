@@ -1,6 +1,6 @@
 /// Which capsules stand on the new-thread page, which one is open, and what just finished in them. While the pointer is
-/// on them or one is open, none comes, goes or changes place, and nothing is said that would move one; what each says
-/// of its agents is still kept up.
+/// on them or one is open, none comes, goes or changes place or width, nor does an agent in one; how each is doing is
+/// still kept up.
 struct CapsuleShelf: Equatable {
   /// The id of the "+3" capsule, which holds the projects that do not fit.
   static let more = "more"
@@ -10,19 +10,20 @@ struct CapsuleShelf: Equatable {
   private(set) var open: String?
   /// As they are now, whatever is held.
   private var latest: [ProjectCapsule] = []
+  private var finished: Set<String> = []
   /// The titles of what finished in each, until that has been said.
   private var finishes: [String: [String]] = [:]
+  /// What was being said as the pointer came or one opened; nil with neither.
+  private var held: [String: [String]]?
   private var isUnderPointer = false
 
   private var isHeld: Bool { isUnderPointer || open != nil }
 
   /// What a capsule says for a moment in place of its project: "Fix the login bug finished", or "2 finished".
   var notes: [String: String] {
-    isHeld
-      ? [:]
-      : finishes.mapValues { titles in
-        titles.count > 1 ? "\(titles.count) finished" : "\(Self.cut(titles[0])) finished"
-      }
+    (held ?? finishes).mapValues { titles in
+      titles.count > 1 ? "\(titles.count) finished" : "\(Self.cut(titles[0])) finished"
+    }
   }
 
   private static func cut(_ title: String) -> String {
@@ -33,10 +34,13 @@ struct CapsuleShelf: Equatable {
   mutating func update(_ now: [ProjectCapsule], finished: Set<String>) {
     let there = Set(now.flatMap(\.agents).map(\.id))
     for capsule in capsules {
-      let done = capsule.agents.filter { !there.contains($0.id) && finished.contains($0.id) }
+      let done = capsule.agents.filter {
+        $0.isAtWork && !there.contains($0.id) && finished.contains($0.id)
+      }
       if !done.isEmpty { finishes[capsule.id, default: []] += done.map(\.title) }
     }
     latest = now
+    self.finished = finished
     arrange()
   }
 
@@ -47,8 +51,9 @@ struct CapsuleShelf: Equatable {
 
   mutating func press(_ id: String) {
     if open == id { return close() }
-    guard id == Self.more || capsules.contains(where: { $0.id == id && !$0.agents.isEmpty }) else { return }
+    guard id == Self.more || capsules.contains(where: { $0.id == id && $0.isAtWork }) else { return }
     open = id
+    arrange()
   }
 
   mutating func close() {
@@ -57,16 +62,20 @@ struct CapsuleShelf: Equatable {
   }
 
   mutating func endNote(_ id: String) {
-    finishes[id] = nil
+    let said = held?[id]?.count ?? finishes[id]?.count ?? 0
+    let left = Array((finishes[id] ?? []).dropFirst(said))
+    finishes[id] = left.isEmpty ? nil : left
     arrange()
   }
 
   private mutating func arrange() {
     if isHeld {
-      capsules = capsules.map { was in latest.first { $0.id == was.id } ?? was.emptied }
-      if capsules.contains(where: { $0.id == open && $0.agents.isEmpty }) { close() }
+      if held == nil { held = finishes }
+      capsules = capsules.map(inPlace)
+      if capsules.contains(where: { $0.id == open && !$0.isAtWork }) { close() }
       return
     }
+    held = nil
     var now = latest
     // One whose last agent finished stays where it was until that has been said.
     for (place, was) in capsules.enumerated()
@@ -74,6 +83,23 @@ struct CapsuleShelf: Equatable {
       now.insert(was.emptied, at: min(place, now.count))
     }
     capsules = now
+  }
+
+  /// Its agents where they were, as they are now; those that have come are last, once no width hangs on their count.
+  private func inPlace(_ was: ProjectCapsule) -> ProjectCapsule {
+    let now = latest.first { $0.id == was.id }?.agents ?? []
+    var capsule = was
+    capsule.agents = was.agents.map { agent in
+      if let same = now.first(where: { $0.id == agent.id }) { return same }
+      var over = agent
+      if agent.isAtWork { over.state = finished.contains(agent.id) ? .finished : .quiet }
+      return over
+    }
+    if open != nil {
+      let there = Set(was.agents.map(\.id))
+      capsule.agents += now.filter { !there.contains($0.id) }
+    }
+    return capsule
   }
 }
 

@@ -42,6 +42,49 @@ import WorkspaceProtocol
     #expect(shelf.capsules.map(\.id) == ["a", "c"] && shelf.notes == ["a": "1 finished"])
   }
 
+  /// Taking it back would narrow its capsule, and the row is centred.
+  @Test func whatIsBeingSaidStaysUnderThePointer() {
+    var shelf = Self.shelf(Self.capsule("a", "1", "2", "3"), Self.capsule("b", "4"))
+    shelf.update([Self.capsule("a", "2", "3"), Self.capsule("b", "4")], finished: ["1"])
+    shelf.hover(true)
+    #expect(shelf.notes == ["a": "1 finished"])
+    shelf.update([Self.capsule("a", "3"), Self.capsule("b", "4")], finished: ["1", "2"])
+    #expect(shelf.notes == ["a": "1 finished"], "What is new is said afterwards")
+    shelf.endNote("a")
+    #expect(shelf.notes == ["a": "1 finished"], "Its time is up, but the pointer is there")
+    shelf.hover(false)
+    #expect(shelf.notes == ["a": "2 finished"])
+    shelf.endNote("a")
+    #expect(shelf.notes.isEmpty)
+  }
+
+  /// Nor does a capsule grow or shrink with how many agents it counts.
+  @Test func theCountStaysUnderThePointer() {
+    var shelf = Self.shelf(Self.capsule("a", "1", "2"), Self.capsule("b", "3"))
+    shelf.hover(true)
+    shelf.update([Self.capsule("a", "2"), Self.capsule("b", "3", "4")], finished: ["1"])
+    #expect(shelf.capsules.map(\.label) == ["a 2", "b"])
+    shelf.hover(false)
+    #expect(shelf.capsules.map(\.label) == ["a", "b 2"])
+  }
+
+  /// A press meant for one agent never opens another.
+  @Test func anOpenOnesRowsStayInPlace() {
+    var shelf = Self.shelf(Self.capsule("a", "1", "2", "3", "4"))
+    shelf.press("a")
+    var now = Self.capsule("a", "3", "2", "5")
+    now.agents[0].state = .approve
+    shelf.update([now], finished: ["1"])
+    #expect(shelf.capsules[0].agents.map(\.id) == ["1", "2", "3", "4", "5"])
+    #expect(shelf.capsules[0].agents.map(\.state) == [.finished, .working, .approve, .quiet, .working])
+    #expect(shelf.capsules[0].needs == .approve)
+    #expect(shelf.capsules[0].spoken == "a, 3 agents, one needs you")
+    shelf.update([now], finished: ["1"])
+    shelf.close()
+    #expect(shelf.capsules[0].agents.map(\.id) == ["3", "2", "5"])
+    #expect(shelf.notes == ["a": "1 finished"], "Said once")
+  }
+
   @Test func norWhileOneIsOpen() {
     var shelf = Self.shelf(Self.capsule("a", "1"), Self.capsule("b", "2"))
     shelf.press("a")

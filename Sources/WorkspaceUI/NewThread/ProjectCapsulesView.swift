@@ -108,7 +108,11 @@ struct ProjectCapsulesView: View {
     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     .onChange(of: model.projectWork, initial: true) { _, work in
       desk.shelf.update(work.capsules, finished: work.finished)
-      if shelf.open == CapsuleShelf.more, rest(fitting).allSatisfy(\.agents.isEmpty) { desk.shelf.close() }
+    }
+    // Its projects are done, or have room for capsules of their own.
+    .onChange(of: shelf.open == CapsuleShelf.more && !rest(fitting).contains(where: \.isAtWork)) {
+      _, isOver in
+      if isOver { desk.shelf.close() }
     }
     .onChange(of: isShown && top != nil) { _, isThere in
       if !isThere { desk.shelf.close() }
@@ -167,8 +171,8 @@ struct ProjectCapsulesView: View {
     .fixedSize()
     .contentShape(Rectangle())
     .onHover { desk.shelf.hover($0) }
-    .animation(.easeOut(duration: 0.3), value: notes)
-    .animation(.easeOut(duration: 0.3), value: shelf.capsules.map(\.id))
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: notes)
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: shelf.capsules.map(\.id))
     // Nothing says so when what is under the pointer goes.
     .onDisappear { desk.shelf.hover(false) }
   }
@@ -228,7 +232,7 @@ private struct RestOfThem {
 
   init(_ projects: [ProjectCapsule]) {
     title = "\(projects.count) more \(projects.count == 1 ? "project" : "projects")"
-    let waiting = projects.reduce(0) { $0 + $1.agents.count { $0.state != .working } }
+    let waiting = projects.reduce(0) { $0 + $1.agents.count(where: \.needsOwner) }
     spoken = title + ProjectCapsules.needing(waiting)
     needs = projects.compactMap(\.needs).min()
   }
@@ -262,7 +266,13 @@ private struct AgentMark: View {
   let isTurning: Bool
 
   /// Blue for what asks and red for what failed, as the cards' edges.
-  static func color(_ state: ThreadState) -> Color { state == .failed ? LLA.Color.danger : LLA.Color.accent }
+  static func color(_ state: ThreadState) -> Color {
+    switch state {
+    case .failed: LLA.Color.danger
+    case .approve, .reply: LLA.Color.accent
+    case .finished, .working, .quiet: LLA.Color.muted
+    }
+  }
 
   var body: some View {
     if state == .working {
@@ -428,7 +438,7 @@ private struct CapsuleAgentRow: View {
           .foregroundStyle(LLA.Color.ink).lineLimit(1)
         Spacer(minLength: LLA.Space.s)
         Text(doing).font(LLAFont.sans(12, relativeTo: .callout))
-          .foregroundStyle(agent.state == .working ? LLA.Color.muted : AgentMark.color(agent.state))
+          .foregroundStyle(AgentMark.color(agent.state))
           .lineLimit(1).fixedSize()
           .contentTransition(.opacity)
           .animation(.easeOut(duration: 0.2), value: doing)
@@ -440,7 +450,7 @@ private struct CapsuleAgentRow: View {
     }
     .buttonStyle(.plain)
     .onHover { isOver = $0 }
-    .accessibilityLabel("\(agent.title), \(doing)")
+    .accessibilityLabel(doing.isEmpty ? agent.title : "\(agent.title), \(doing)")
     .accessibilityIdentifier("capsule-agent-\(agent.id)")
     .modifier(ReadsAgent(model: model, id: agent.id, isWorking: agent.state == .working))
   }
