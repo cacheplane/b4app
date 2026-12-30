@@ -85,6 +85,16 @@ import WorkspaceProtocol
     #expect(shelf.notes == ["a": "1 finished"], "Said once")
   }
 
+  /// The projects behind "+3" are one under another: an agent more in one would move the rows of the next.
+  @Test func theRestTakeNoNewRowsWhileOpen() {
+    var shelf = Self.shelf(Self.capsule("a", "1"), Self.capsule("b", "2"))
+    shelf.press(CapsuleShelf.more)
+    shelf.update([Self.capsule("a", "1", "3"), Self.capsule("b", "2", "4")], finished: [])
+    #expect(shelf.capsules.map { $0.agents.map(\.id) } == [["1"], ["2"]])
+    shelf.close()
+    #expect(shelf.capsules.map { $0.agents.map(\.id) } == [["1", "3"], ["2", "4"]])
+  }
+
   @Test func norWhileOneIsOpen() {
     var shelf = Self.shelf(Self.capsule("a", "1"), Self.capsule("b", "2"))
     shelf.press("a")

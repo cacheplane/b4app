@@ -85,7 +85,8 @@ struct CapsuleShelf: Equatable {
     capsules = now
   }
 
-  /// Its agents where they were, as they are now; those that have come are last, once no width hangs on their count.
+  /// Its agents where they were, as they are now; those that have come are last in an open one, and wait
+  /// where they would widen a capsule or move the rows of the next project behind "+3".
   private func inPlace(_ was: ProjectCapsule) -> ProjectCapsule {
     let now = latest.first { $0.id == was.id }?.agents ?? []
     var capsule = was
@@ -95,7 +96,7 @@ struct CapsuleShelf: Equatable {
       if agent.isAtWork { over.state = finished.contains(agent.id) ? .finished : .quiet }
       return over
     }
-    if open != nil {
+    if open == was.id {
       let there = Set(was.agents.map(\.id))
       capsule.agents += now.filter { !there.contains($0.id) }
     }
