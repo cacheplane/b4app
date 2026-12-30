@@ -21,8 +21,7 @@ discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)
 # These tests follow the Mac card frame by frame. Even the bounded discovery
 # batch kept its main thread busy for an entire animation on a hosted Mac.
 motion='^WorkspaceUITests\.ThreadCardViewTests/'
-# These turn motion on for their whole process (SystemMotion.on), and draw enough to slow the card's frames when
-# they run before them, so they have a process of their own.
+# These turn motion on for their whole process (SystemMotion.on), so they have one of their own.
 movement='^WorkspaceUITests\.(CalloutEdgeWindowTests|LayerMotionTests|NewThreadHorizonTests|ProjectCapsulesViewTests)/'
 # These fixtures need prompt main actor turns for network replies and layout.
 # Keep them away from the sidebar press loop and the larger UI batch.

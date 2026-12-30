@@ -205,6 +205,19 @@
       }
     }
 
+    /// About half a frame's time with the main thread awake throughout, for a test that follows a movement. An app with
+    /// nothing to do sleeps between timers, and macOS may wake one in the background late: what Core Animation
+    /// moves gives the main thread nothing to do.
+    func passHalfAFrame() async {
+      keepAwake()
+      await Task.yield()
+    }
+
+    private func keepAwake() {
+      let end = CACurrentMediaTime() + 0.008
+      while CACurrentMediaTime() < end { _ = RunLoop.main.run(mode: .default, before: .distantPast) }
+    }
+
     /// Synchronous by design: `RunLoop.run` is unavailable from async code.
     private func turnRunLoop() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
   }

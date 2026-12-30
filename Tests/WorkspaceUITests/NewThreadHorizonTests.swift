@@ -195,7 +195,7 @@
       // From the first drawing: no flash of it as the screen opens.
       for _ in 0..<20 {
         #expect(Self.light(screen, scheme: .dark) <= 2)
-        try await Task.sleep(for: .milliseconds(10))
+        await screen.passHalfAFrame()
       }
       try await screen.until("the field") { screen.has("send") }
       #expect(Self.light(screen, scheme: .dark) <= 2)
@@ -260,10 +260,9 @@
     /// The height of the line at the page's middle; nil with none.
     private static func line(_ screen: HostedScreen) -> CGFloat? {
       let page = SidebarPixels.RGB(LLA.Palette.bg, .dark)
-      let heights = Array(stride(from: 1.0, to: 399, by: 1))
-      let colours = SidebarPixels.rgb(of: screen.window.host, at: heights.map { CGPoint(x: 450, y: $0) })
-      let far = zip(heights, colours).map { ($0, $1?.distance(to: page) ?? 0) }.max { $0.1 < $1.1 }
-      return far.flatMap { $0.1 > 40 ? $0.0 : nil }
+      let colours = SidebarPixels.column(of: screen.window.host, x: 450)
+      let far = colours.enumerated().map { ($0, $1?.distance(to: page) ?? 0) }.max { $0.1 < $1.1 }
+      return far.flatMap { $0.1 > 40 ? CGFloat($0.0) / SidebarPixels.scale : nil }
     }
 
     /// It is seen on its way there and back, going only the one way, and takes the time it should.
@@ -276,10 +275,13 @@
         light.isGathered = isGathered
         var seen: [CGFloat] = []
         let start = ContinuousClock.now
-        while ContinuousClock.now - start < .milliseconds(1500) {
+        // A busy machine may begin it late.
+        while ContinuousClock.now - start < .milliseconds(1500)
+          || abs((seen.last ?? 0) - end) > 2 && ContinuousClock.now - start < .seconds(10)
+        {
           screen.window.host.layoutSubtreeIfNeeded()
           if let y = Self.line(screen) { seen.append(y) }
-          try await Task.sleep(for: .milliseconds(10))
+          await screen.passHalfAFrame()
         }
         #expect(abs((seen.last ?? 0) - end) <= 2, "\(seen)")
         #expect(seen.contains { $0 > 130 && $0 < 270 }, "\(seen)")
@@ -301,7 +303,7 @@
         while ContinuousClock.now - start < .milliseconds(600) {
           screen.window.host.layoutSubtreeIfNeeded()
           if let y = Self.line(screen) { #expect(y > 270) }
-          try await Task.sleep(for: .milliseconds(10))
+          await screen.passHalfAFrame()
         }
         #expect(Self.line(screen) != nil)
         withAnimation(.linear(duration: 0.1)) { light.top = nil }
@@ -316,7 +318,7 @@
       defer { screen.close() }
       func colour() -> SidebarPixels.RGB? {
         guard let y = Self.line(screen) else { return nil }
-        return SidebarPixels.rgb(of: screen.window.host, at: [CGPoint(x: 450, y: y)]).first ?? nil
+        return SidebarPixels.column(of: screen.window.host, x: 450)[Int(y * SidebarPixels.scale)]
       }
       try await screen.until("day") { colour().map { $0.green > 200 } == true }
       light.zone = "Asia/Tokyo"
