@@ -44,7 +44,11 @@
 
   /// Drive the NSHostingView's actual accessibility controls through the command catalog,
   /// side sockets, and coordinator. A private home keeps the real provider homes out of tests.
-  @MainActor struct ImportJourneyTests {
+  ///
+  /// Serialized because SwiftUI has one field editor for the text fields of every window in the process. A second
+  /// sheet that focuses its search field takes the editor from the first, which commits the text marked there. A
+  /// suite that focuses a SwiftUI text field must not run beside this one.
+  @Suite(.serialized) @MainActor struct ImportJourneyTests {
     @Test func recentsAndProjects() async throws {
       let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: home) }
