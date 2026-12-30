@@ -26,6 +26,27 @@ another submission.
 | G4 | Opt into automatic private previews. | A burst creates bounded work with test-only privileges. A failed preview leaves the published deployment alone. |
 | G5 | Trust repeat deployments. | Verify update and recovery limits, deletion, cost controls, signed builds and unaided repeat use. |
 
+## 29 December 2026 · Self-service private beta
+
+[Decision D-416](../decisions/D-416-self-service-beta.md) ·
+[Operator guide](../../Preview/hosted/BETA.md) ·
+[Verification](../verification/2026-12-29-self-service-beta.md)
+
+An invited tester should be able to open the Mac build, redeem a single-use
+code, save a folder, opt into previews and observe the revision without a
+terminal. The operator controls the project grant, eligible workspace,
+cost and availability window. Each rehearsal uses one synthetic owner.
+
+| Parallel P0 workstream | This increment | Release gate |
+| --- | --- | --- |
+| Mac | Build a separate Developer ID app and CLI with a pinned HTTPS service. Check enrollment and recovery from a second registration. | Observe an unassisted tester install a quarantined download, enroll two physical Macs, hand off writing and recover edits. |
+| Services | Separate the web and worker hosts. Move the ledger to private PostgreSQL. Restore a pinned database and source backup without either app identity. | Agree retention and deletion policy, schedule recovery drills, alert an operator on missed backups and test regional loss. |
+| Deployment | Supervise one authorized project. Bound the preview lifetime and spend. Reconcile receipts and confirm an empty dedicated workspace before deleting the stack. | Automate grant issuance after informed consent, exercise credential rotation under interruption and alert on overdue cleanup. |
+| iOS | Let an invited Mac share a short-lived status code. Verify generation, freshness, failure states, rotation and session revocation. | Observe physical camera, lock, offline and VoiceOver behavior and measure unaided completion. |
+
+Record tester friction, time to first saved revision and time to preview.
+Keep always-on AWS agent runners and Mac-asleep execution deferred.
+
 ## 29 December 2026 · Isolated hosted private beta
 
 [Decision D-408](../decisions/D-408-isolated-hosted-beta.md) ·

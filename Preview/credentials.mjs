@@ -4,7 +4,7 @@ import { check, required } from './common.mjs'
 
 // The operator mounts a private file outside the watched source. Open without
 // following a link or blocking on a FIFO, and validate the actual descriptor.
-async function mountedKey(path) {
+export async function privateText(path) {
   check((await realpath(path)) === path)
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
@@ -40,7 +40,7 @@ async function mountedKey(path) {
 async function readKey({ LANGSMITH_API_KEY: direct, B4_PREVIEW_LANGSMITH_KEY_FILE: path }) {
   try {
     check((direct === undefined) !== (path === undefined))
-    const key = path === undefined ? required(direct) : await mountedKey(required(path))
+    const key = path === undefined ? required(direct) : await privateText(required(path))
     check(/^[!-~]{20,4096}$/.test(key))
     return key
   } catch {

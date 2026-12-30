@@ -28,7 +28,7 @@ struct Harness {
   let events: EventCollector
 
   static func start(
-    paths: PlatformPaths? = nil, extraEnvironment: [String: String] = [:],
+    paths: PlatformPaths? = nil, extraEnvironment: [String: String] = [:], flavor: Flavor = .current,
     secretStore: any SecretStore = MemorySecretStore(), checkRetryDelays: [Duration] = [.zero, .zero],
     adapterFactory: SessionService.AdapterFactory? = nil, threadDeleteSweep: Duration = .zero,
     backgroundTaskTiming: BackgroundTaskService.Timing = .init()
@@ -46,7 +46,7 @@ struct Harness {
     let outcome = try await Coordinator.startSignedIn(
       options: CoordinatorOptions(
         paths: paths, environment: env, secretStore: secretStore, adapterFactory: adapterFactory,
-        checkRetryDelays: checkRetryDelays, threadDeleteSweep: threadDeleteSweep,
+        flavor: flavor, checkRetryDelays: checkRetryDelays, threadDeleteSweep: threadDeleteSweep,
         backgroundTaskTiming: backgroundTaskTiming))
     guard case .running(let coordinator) = outcome else {
       throw WorkspaceError(.internalError, "expected running")
@@ -2474,5 +2474,51 @@ actor EventCollector {
       ThreadReconcile.self, ThreadReconcile.Params(threadId: thread.id), options: mutation())
     #expect(merged.items.map(\.id) == items.map(\.id))
     await h.stop()
+  }
+}
+
+@Suite struct CodexAuthenticationBoundaryTests {
+  @Test(arguments: Flavor.allCases)
+  func codexLoginAndExistingSessionsWorkWithEveryHub(_ flavor: Flavor) async throws {
+    let paths = try temporaryPaths()
+    try TestAccount.register(paths, hubURL: flavor.hubURL.absoluteString)
+    let harness = try await Harness.start(paths: paths, flavor: flavor)
+    do {
+      let connection = try await harness.addCodex()
+      #expect(connection.authStatus == .authenticated)
+      let thread = try await harness.newThread(connection)
+      #expect(thread.nativeScope == "owner@example.com")
+      let login = try await harness.client.request(
+        ConnectionLogin.self, .init(connectionId: connection.id),
+        options: .init(operationId: UUID().uuidString))
+      #expect(login.loginId == "login_1")
+    } catch {
+      await harness.stop()
+      throw error
+    }
+    await harness.stop()
+  }
+
+  @Test func explicitAPIModeReachesTheAccountScopedAdapter() async throws {
+    let harness = try await Harness.start(extraEnvironment: [
+      "B4APP_CODEX_AUTH": "api", "FAKE_CODEX_ACCOUNT": "apiKey",
+    ])
+    do {
+      let connection = try await harness.addCodex()
+      #expect(connection.authStatus == .authenticated)
+      #expect(connection.nativeScope == "apiKey")
+      let thread = try await harness.newThread(connection)
+      #expect(thread.nativeScope == "apiKey")
+      let failure = await #expect(throws: WorkspaceError.self) {
+        try await harness.client.request(
+          ConnectionLogin.self, .init(connectionId: connection.id),
+          options: .init(operationId: UUID().uuidString))
+      }
+      #expect(failure?.code == .authModeConflict)
+    } catch {
+      await harness.stop()
+      throw error
+    }
+    await harness.stop()
   }
 }

@@ -13,6 +13,20 @@ private func connection(
 }
 
 @Suite struct ConnectionCardTests {
+  @MainActor @Test func apiModeDropsCachedAndLateSubscriptionUsage() async throws {
+    let model = try await Phone.macModel(ScriptedTransport())
+    let event = try AdapterEvent.usageChanged(
+      connectionId: "c", reading: UsageReading(blocked: true, observedAt: "2026-11-01T18:00:00.000Z"))
+    model.merge(connection(.codex))
+    model.applyUsage(event)
+    #expect(model.usage["c"]?.reading?.blocked == true)
+    model.merge(connection(.codex, scope: "apiKey"))
+    #expect(model.usage["c"] == nil)
+    model.applyUsage(event)
+    #expect(model.usage["c"] == nil)
+    await model.disconnect()
+  }
+
   @Test func subtitleNamesThePlanAndAccount() {
     let reading = UsageReading(planType: "pro", observedAt: "2026-11-01T18:00:00.000Z")
     #expect(
@@ -22,6 +36,12 @@ private func connection(
     #expect(
       ConnectionSummary.subtitle(connection(.claude, scope: nil), reading: nil, check: nil) == "Not signed in"
     )
+  }
+
+  @Test func apiBillingHidesAPreviousSubscriptionLimit() {
+    let api = connection(.codex, scope: "apiKey")
+    let previous = UsageReading(blocked: true, planType: "pro", observedAt: "2026-11-01T18:00:00.000Z")
+    #expect(ConnectionSummary.subtitle(api, reading: previous, check: nil) == "OpenAI API billing")
   }
 
   @Test func subtitleShowsTheTryWhileChecking() {

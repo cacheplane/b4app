@@ -4,7 +4,19 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
 base=$PWD
-out="$base/dist/Agent Workspace (Hosted).app"
+# shellcheck disable=SC1091
+. Preview/hosted/mac.sh
+configuration=Debug
+origin=
+out="$hosted_app"
+if [[ $# -ne 0 ]]; then
+  if [[ $# != 2 || "$1" != --origin ]] || ! valid_hosted_origin "$2"; then
+    hosted_error "Use build-mac.sh [--origin <approved HTTPS origin>]."
+  fi
+  origin=$2
+  configuration=Release-Local
+  out="$base/dist/private-beta/Agent Workspace (Hosted).app"
+fi
 if [[ -e "$out" || -L "$out" ]]; then
   echo "Quit the hosted app and move the previous hosted bundle aside first." >&2
   exit 1
@@ -25,7 +37,7 @@ pg_version=$(sed -n 's/^PG_VERSION="\(.*\)"/\1/p' Scripts/fetch-postgres.sh)
 work=$(mktemp -d "${TMPDIR:-/tmp}/b4-hosted-mac.XXXXXX")
 clean_hosted_build() {
   # Xcode automatically registers its scratch build product. Only unregister this temporary copy.
-  local scratch="$work/derived/Build/Products/Debug/Agent Workspace.app"
+  local scratch="$work/derived/Build/Products/$configuration/Agent Workspace.app"
   local lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
   if [[ -d "$scratch" && -x "$lsregister" ]]; then
     "$lsregister" -u "$scratch" >/dev/null 2>&1 || true
@@ -43,14 +55,14 @@ mkdir -p B4App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
 cp Package.resolved B4App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
 for scheme in B4App-macOS agent-workspace; do
   echo "Building $scheme for the private Mac beta"
-  xcodebuild build -project B4App.xcodeproj -scheme "$scheme" -configuration Debug \
+  xcodebuild build -project B4App.xcodeproj -scheme "$scheme" -configuration "$configuration" \
     -destination 'platform=macOS,arch=arm64' -jobs 2 -quiet \
     -derivedDataPath "$work/derived" -clonedSourcePackagesDirPath "$work/packages" \
     -skipPackageUpdates -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
     CODE_SIGNING_ALLOWED=NO CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= MARKETING_VERSION="$version"
 done
 
-products="$work/derived/Build/Products/Debug"
+products="$work/derived/Build/Products/$configuration"
 app="$products/Agent Workspace.app"
 contents="$app/Contents"
 [[ "$(plutil -extract B4AppFlavor raw -o - "$contents/Info.plist")" == hosted &&
@@ -62,6 +74,11 @@ contents="$app/Contents"
   exit 1
 }
 plutil -replace CFBundleDisplayName -string 'B4 Hosted Beta' "$contents/Info.plist"
+if [[ -n "$origin" ]]; then
+  plutil -insert B4HostedOrigin -string "$origin" "$contents/Info.plist"
+  plutil -insert B4HostedConfiguration -string "$configuration" "$contents/Info.plist"
+  plutil -replace NSHumanReadableCopyright -string 'Private beta for invited testers.' "$contents/Info.plist"
+fi
 mkdir -p "$contents/SharedSupport" "$contents/Helpers"
 ditto "$base/.build/postgres" "$contents/SharedSupport/postgres"
 cp "$products/agent-workspace" "$contents/Helpers/"
@@ -76,8 +93,13 @@ codesign --force --timestamp=none --sign - --identifier com.cacheplane.b4app.hos
   "$contents/Helpers/agent-workspace"
 codesign --force --timestamp=none --sign - "$app"
 codesign --verify --deep --strict "$app"
-mkdir -p "$base/dist"
+mkdir -p "$(dirname "$out")"
 ditto "$app" "$out"
 cd "$base"
-Preview/hosted/mac.sh verify
+hosted_app=$out
+if [[ -n "$origin" ]]; then
+  verify_direct_app "$origin"
+else
+  verify_hosted_app
+fi
 echo "Built $out for local use on this Mac."

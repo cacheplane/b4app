@@ -543,6 +543,11 @@ public final class WorkspaceModel {
   public internal(set) var onboardingFailure: String?
   /// The flavour's site, Apple flag, and badge; the app sets it (`WorkspaceUI` cannot read `Flavor`).
   public var signInConfiguration: SignInConfiguration = .local
+  #if os(macOS)
+    /// Only the in-process hosted coordinator can mint a project status code.
+    @ObservationIgnored public var hostedPhoneCode:
+      (@Sendable (UUID, String) async throws -> HostedPhoneCode)?
+  #endif
   /// Re-evaluate the app's rollout policy when the signed-in account changes.
   public var allowsProtocolExecution: (String?) -> Bool = { _ in false }
   public var allowsProtocolRelay: () -> Bool = { false }
@@ -2571,6 +2576,7 @@ public final class WorkspaceModel {
   }
 
   func merge(_ connection: Connection) {
+    if ConnectionSummary.usesCodexAPI(connection) { usage[connection.id] = nil }
     if let index = connections.firstIndex(where: { $0.id == connection.id }) {
       connections[index] = connection
     } else {
@@ -2892,6 +2898,7 @@ public final class WorkspaceModel {
   /// hold message text), or timer of it may stay, or write into the next account's store.
   func forgetWorkspace() {
     #if os(macOS)
+      HostedCodeReference.eraseAll(for: self)
       importBrowser?.close()
     #endif
     stopThreadOpen()

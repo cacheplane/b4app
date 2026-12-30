@@ -22,6 +22,76 @@
         treeSha256: nil, previewState: preview ? "failed" : nil, message: "Fixture")
     }
 
+    @Test func hostedPhoneCodeNeedsASavedProjectAndTheSameSignedInAccount() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let origin = try #require(HubURL.hostedOrigin("https://preview.test.b4.run"))
+      let account = AccountStatus.Account(
+        id: "one", displayName: "Tester", orgName: "Test", hubURL: origin.absoluteString)
+      model.applyAccountStatus(.init(state: .signedIn, account: account))
+      let session = ProjectSyncSession(model: model)
+      let saved = ProjectSyncReceipt(
+        id: id, project: folder.path, preview: true, phase: .saved, generation: 2,
+        treeSha256: String(repeating: "a", count: 64), previewState: "ready", message: "")
+      transport.script(
+        .projectSyncStatus, [.result(try JSONValue(encoding: ProjectSyncListing(projects: [saved])))])
+      await session.refresh()
+      let expected = id
+      let text = "b4s_" + String(repeating: "X", count: 43)
+      model.hostedPhoneCode = { project, accountID in
+        guard project == expected, accountID == "one" else {
+          throw WorkspaceError(.authRequired, "Wrong account.")
+        }
+        let expiry = Int(Date().timeIntervalSince1970) + 850
+        return try JSONDecoder().decode(
+          HostedPhoneCode.self, from: Data(#"{"code":"\#(text)","expiresAt":\#(expiry)}"#.utf8))
+      }
+      #expect(!session.canShowPhoneCode(saved))
+      model.signInConfiguration = .init(
+        siteDomain: "hosted.invalid", appleSignIn: false, badge: nil, enrollmentOnly: true,
+        hostedOrigin: origin)
+      #expect(!session.canShowPhoneCode(receipt(.watching)))
+      let initial = try #require(await session.issuePhoneCode(saved))
+      #expect(initial.read() == text)
+      #expect(QRCode.image(for: text) != nil && transport.recorded(.hubPair).isEmpty)
+      // A failed replacement must not leave the prior capability available, even to retained views.
+      let issue = model.hostedPhoneCode
+      model.hostedPhoneCode = { _, _ in throw CancellationError() }
+      #expect(await session.issuePhoneCode(saved) == nil)
+      #expect(initial.read() == nil)
+      model.hostedPhoneCode = issue
+      let active = try #require(await session.issuePhoneCode(saved))
+      model.applyAccountStatus(.init(state: .signedOut))
+      #expect(active.read() == nil)
+      #expect(await session.issuePhoneCode(saved) == nil)
+      session.close()
+      #expect(!session.canShowPhoneCode(saved))
+      await model.disconnect()
+    }
+
+    @Test func hostedCodeReferencesAreOpaqueExpiringAndIsolatedByPresentation() {
+      let expiry = Date().addingTimeInterval(600)
+      let owner = NSObject()
+      let other = NSObject()
+      let entered = "BCDF2345"
+      let invite = HostedCodeReference(entered, expiresAt: expiry, owner: owner)
+      let dismissed = HostedCodeReference(entered, expiresAt: expiry, owner: owner)
+      let active = HostedCodeReference(entered, expiresAt: expiry, owner: other)
+      #expect(invite.id != dismissed.id)
+      #expect(!String(reflecting: invite).contains(entered))
+      #expect(Set(Mirror(reflecting: invite).children.compactMap(\.label)) == ["id", "expiresAt"])
+      dismissed.erase()
+      #expect(dismissed.read() == nil)
+      #expect(invite.consume() == entered)
+      #expect(invite.consume() == nil)
+      let replacement = HostedCodeReference(entered, expiresAt: expiry, owner: owner)
+      HostedCodeReference.eraseAll(for: owner)
+      #expect(replacement.read() == nil && active.read() == entered)
+      #expect(active.read(at: expiry) == nil)
+      // Even a subsequent clock correction cannot revive a discarded code.
+      #expect(active.read(at: expiry.addingTimeInterval(-1)) == nil)
+    }
+
     @Test func transferBindsOnlyTheDisplayedBackupAndDoesNotStartSync() async throws {
       let transport = ScriptedTransport()
       let model = try await connected(transport)

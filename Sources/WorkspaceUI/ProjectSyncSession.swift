@@ -98,6 +98,36 @@
       projects[index] = result
     }
 
+    var phoneOrigin: URL? { model.signInConfiguration.hostedOrigin }
+
+    func canShowPhoneCode(_ project: ProjectSyncReceipt) -> Bool {
+      guard let origin = model.signInConfiguration.hostedOrigin else { return false }
+      return isCurrent && model.accountState == .signedIn && !model.relaysThroughHub
+        && model.link == .ready && model.hostedPhoneCode != nil
+        && model.accountStatus?.account?.hubURL == origin.absoluteString
+        && projects.contains(project) && project.treeSha256 != nil && project.generation > 0
+    }
+
+    @ObservationIgnored private weak var issuedPhoneCode: HostedCodeReference?
+
+    /// Only return a disposable reference to the sheet. Never retain a credential on the session.
+    func issuePhoneCode(_ project: ProjectSyncReceipt) async -> HostedCodeReference? {
+      issuedPhoneCode?.erase()
+      guard !working, !Task.isCancelled, canShowPhoneCode(project),
+        let issue = model.hostedPhoneCode, let accountID = model.accountStatus?.account?.id
+      else { return nil }
+      working = true
+      defer { working = false }
+      guard let answer = try? await issue(project.id, accountID), !Task.isCancelled,
+        canShowPhoneCode(project), accountID == model.accountStatus?.account?.id,
+        answer.isValid(at: Date())
+      else { return nil }
+      let reference = HostedCodeReference(
+        answer.code, expiresAt: Date(timeIntervalSince1970: Double(answer.expiresAt)), owner: model)
+      issuedPhoneCode = reference
+      return reference
+    }
+
     func browse(more: Bool = false) async {
       guard folder == nil, history == nil else { return }
       let after = more ? backups?.nextAfter : nil
@@ -269,6 +299,7 @@
     }
 
     func close() {
+      issuedPhoneCode?.erase()
       closed = true
       projects = []
       backups = nil

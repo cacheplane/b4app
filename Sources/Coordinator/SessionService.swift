@@ -79,7 +79,10 @@ public actor SessionService {
   /// Harness adapters; historical B4 and the staged protocol runtime cannot execute here.
   public static let defaultAdapterFactory: AdapterFactory = { connection, environment, version, secrets in
     switch connection.kind {
-    case .codex: return CodexAdapter(connection: connection, environment: environment, clientVersion: version)
+    case .codex:
+      let mode = try CodexAuthentication.resolve(environment: environment)
+      return CodexAdapter(
+        connection: connection, environment: environment, clientVersion: version, authentication: mode)
     case .claude:
       return ClaudeAdapter(connection: connection, environment: environment, clientVersion: version)
     case .b4: throw SessionService.legacyProtocolReadOnlyError

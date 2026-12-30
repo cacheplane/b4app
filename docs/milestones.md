@@ -2,6 +2,14 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## Self-service project beta (2026-12-29)
+
+The [invitation flow](../Preview/hosted/BETA.md) joins the Mac build,
+backup operator, supervised preview worker and read-only phone target.
+The [verification record](verification/2026-12-29-self-service-beta.md)
+separates the automated rehearsal from physical hardware and tester feedback.
+A continuing service and external invitations still require review.
+
 ## Isolated hosted project beta (2026-12-29)
 
 The [four workstreams](roadmaps/2026-12-26-B4run-projects.md#29-december-2026--isolated-hosted-private-beta)
@@ -201,6 +209,7 @@ Every item that is open, blocked or partial, and the parts of finished items tha
 - VoiceOver hears a refused answer (D-378, amends D-344, extends D-279): the words drawn under a request's buttons are spoken once when its answer is refused, or may have been lost, on the Mac and the phone. A question's refused answer that leaves a failed turn is heard once, by whichever arrives first. Signing out also forgets a question's half-written answer and which threads were seen, and "Coordinator is not connected." no longer shows an earlier failure in its place. `implemented` and `fixture-tested` (`SidebarAnswerTests`, `PhoneCardAnswerTests`, `SidebarModelTests`; `docs/verification/2026-12-26-refused-answers-and-sign-out.md`). Not checked: VoiceOver by ear.
 - The iPhone's covered list reads no times (D-379, completes D-347): under a thread the minutes of its rows, cards and collapsed projects stop, and its return reads the times at once. `implemented` and `fixture-tested` (`PhoneListViewsTests`; `docs/verification/2026-12-26-refused-answers-and-sign-out.md`). Not looked at in the Simulator.
 - The [B4 Thread stream reader](verification/2026-12-24-thread-stream-compatibility.md) accepts 0.0.20 through 0.0.22 (D-355, fixture-tested). Signed phone verification remains deferred.
+- Layout CI (D-414): [scope fixtures and Back transition](verification/2026-12-29-layout-ci.md) passed locally. Hosted verification pending.
 - CI: the ten-minute wall clock not met (runner waits); D-283's failure rate of about 2% not shown to move in 12 runs.
 - Documentation authoring: `docs-record` cannot record until a B4 or Agent Protocol thread can take a turn.
 - On screen, never exercised: the Quit dialog; the rename alert; B4 projects Start, Stop and Remove (D-231); the Mac's right-click Delete menu; marks' motion, hover, the arrival trace and shortcuts (D-204); typing Return in the Mac composer (D-219); the place palette's hover, Tab, ⌘O and folder panel (D-209); the palette's drag, pull and remembered place since D-244 removed their smoke tests (D-216); the key hints, selection motion and picker parts in the running app (D-221, D-222, D-226, D-228); D-251, D-253 and D-254 in the app; the Claude Code and B4 request cards and the phone's card (D-248, D-250); the Mac sidebar's Reduce Motion in the running app (D-341); anything with VoiceOver (D-279, R14.1).
@@ -243,6 +252,12 @@ Manual verification runs archive explicitly recorded native IDs with `Scripts/ar
 - [x] Window close without duplicating or cancelling a turn. Window close keeps the coordinator alive (`implemented`); turn dedupe by `operationId` `fixture-tested`; a second send during a running Codex or Claude Code turn no longer refuses but joins it (D-277, `SteerTests`, live in `docs/verification/2026-12-11-send-during-turn-live.md`), and `turn_active` still refuses a send while a turn is submitting, stopping or reconciling.
 
 Exit gate status: closed. (1) A real `item/commandExecution/requestApproval` was answered live on 2026-10-31 (`docs/verification/2026-10-31-m3-b4-local-and-remote-conversation.md`, "Live Codex approval") and again on 2026-12-11. (2) The packaged Finder launch passed live in M6 (`docs/verification/2026-10-31-m6-package-and-accept.md`, A01).
+
+### Codex authentication modes (2026-12-29)
+
+The installed Codex ChatGPT login remains the default on all builds.
+API billing requires explicit selection. Adapter and coordinator tests use
+fixtures. Live API inference remains unverified.
 
 ## M2: Claude Code
 

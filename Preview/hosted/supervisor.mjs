@@ -1,0 +1,217 @@
+// A process supervises one reviewed grant. No project scan or provider default.
+import { setTimeout as sleep } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
+import { readRegular } from '../build/io.mjs'
+import { check, required } from '../common.mjs'
+import { tick, validateGrant } from '../control.mjs'
+import { controlCredential, privateText } from '../credentials.mjs'
+import { withLedger } from '../db.mjs'
+import { attempts } from '../rollback.mjs'
+import { budget } from '../spend.mjs'
+import { workerServices } from '../worker.mjs'
+import { ACCOUNT, instanceCredentials } from './instance.mjs'
+import { inventory } from './provider-inventory.mjs'
+
+const readOnly = (command) => command === 'status' || command === 'receipts'
+const local = 'fixture-only'
+const live = 'private-b4run-us'
+
+export function gate(env, grant, { send, build, credentials, command = 'step' } = {}) {
+  check(readOnly(command) || ['step', 'drain'].includes(command))
+  check(grant.modelTree === undefined && env.OPENAI_API_KEY === undefined)
+  // A dedicated workspace supports the inventory verifier's nine trace companions.
+  check(grant.maxSubmissions <= 3 || command !== 'step')
+  const url = required(env.B4_PREVIEW_DATABASE_URL)
+  if (env.B4_PREVIEW_SUPERVISOR === local) {
+    check(/^postgres:\/\/(b4p_[a-f0-9]{32})_worker@127\.0\.0\.1:\d{5}\/\1$/.test(url))
+    check(/^http:\/\/127\.0\.0\.1:\d+$/.test(required(env.B4_PREVIEW_LOCAL_S3)))
+    check(credentials === undefined && env.B4_HOSTED_WORKSPACE === undefined)
+    check(readOnly(command) || (typeof send === 'function' && send !== fetch))
+    return { send, build }
+  }
+  check(env.B4_PREVIEW_SUPERVISOR === live && env.B4_HOSTED_WORKSPACE === grant.workspace)
+  check(send === undefined && credentials === undefined && build === undefined)
+  check(env.AWS_REGION === 'us-east-2' && (env.AWS_DEFAULT_REGION ?? 'us-east-2') === 'us-east-2')
+  check(env.B4_HOSTED_ACCOUNT_ID === ACCOUNT && (env.AWS_EC2_METADATA_V1_DISABLED ?? 'true') === 'true')
+  for (const name of Object.keys(env)) {
+    if (['AWS_REGION', 'AWS_DEFAULT_REGION', 'AWS_EC2_METADATA_V1_DISABLED'].includes(name)) continue
+    check(!/^(AWS_|PG|LANGSMITH_|OPENAI_|B4HUB_|DATABASE_URL|CI$|GITHUB_ACTIONS$)/i.test(name))
+    check(!/^(B4_PREVIEW_LOCAL_S3|B4_PROJECT_TEST_|B4_HOSTED_PROVIDER)/i.test(name))
+    check(!/^NODE_(OPTIONS|DEBUG|USE_ENV_PROXY|TLS_REJECT_UNAUTHORIZED)/i.test(name))
+    check(!/^(HTTPS?|ALL)_PROXY$/i.test(name))
+  }
+  check(/^postgres:\/\/b4preview_worker:[^@\/?#\s]+@[a-z0-9.-]+\.us-east-2\.rds\.amazonaws\.com:5432\/b4preview\?sslmode=verify-full$/.test(url))
+  const bucket = /^(b4-preview-[a-f0-9]{12})-data$/.exec(required(env.B4_PREVIEW_BUCKET))
+  check(bucket)
+  if (!readOnly(command)) required(env.B4_PREVIEW_LANGSMITH_KEY_FILE)
+  const role = bucket[1] + '-worker'
+  return { send: fetch, credentials: () => instanceCredentials({ account: ACCOUNT, role }) }
+}
+
+async function bind(env, options) {
+  const path = required(env.B4_PREVIEW_GRANT)
+  const { paused, ...scope } = JSON.parse(await privateText(path))
+  const report = JSON.parse(await readRegular(required(env.B4_PREVIEW_REPORT)))
+  const approval = validateGrant({ ...scope, paused }, report, env.B4_PREVIEW_BUILD_IMAGE)
+  const optionsForWorker = gate(env, scope, options)
+  return { path, scope, approval, optionsForWorker }
+}
+
+async function ledger(db, grant) {
+  const jobs = attempts(await db.list())
+  const scoped = jobs.filter(({ receipt }) =>
+    receipt.grant === grant.id && receipt.workspace === grant.workspace,
+  )
+  return { scoped, usage: budget(grant, jobs, scoped) }
+}
+
+function summary(state, { usage }, companions) {
+  const { expired, submissions, submissionsRemaining, outstandingServers, unconfirmed, spend } = usage
+  return {
+    state, expired, submissions, submissionsRemaining, outstandingServers, unconfirmed,
+    reservedCents: spend.reservedCents, remainingCents: spend.remainingCents,
+    nextCents: spend.nextCents, overdue: spend.overdue,
+    ...(companions === undefined ? {} : { companions }),
+  }
+}
+
+// Only the explicit private export includes identifiers. Never serialize a
+// raw receipt, source archive, seed, signed URL or provider response.
+function audit(grant, scoped) {
+  return {
+    grant: grant.id, project: grant.project, workspace: grant.workspace,
+    receipts: scoped.map(({ generation, state, requestId, sourceGeneration, receipt: r }) => ({
+      generation, state, requestId, sourceGeneration, name: r.name, server: r.id, revision: r.revision,
+      intent: r.intent, stage: r.stage, tree: r.tree, assistants: r.assistants?.length,
+      reservedAt: r.reservation?.reservedAt, retireAt: r.reservation?.retireAt,
+      reservedCents: r.reservation?.cents,
+    })),
+  }
+}
+
+function inactive({ usage, scoped }, head) {
+  if (usage.unconfirmed || usage.spend.overdue || usage.outstandingServers >= 2) return false
+  if (scoped.some((j) => j.receipt.id && ['failed', 'superseded'].includes(j.state))) return false
+  return !['queued', 'building'].includes(head)
+}
+
+async function pass(env, { path, scope, approval, optionsForWorker }, command = 'step') {
+  const raw = await privateText(path)
+  const { paused, ...current } = JSON.parse(raw)
+  // A watch may only toggle the pause bit. A new identity, budget, expiry,
+  // workspace or source policy requires a separately reviewed restart.
+  check(isDeepStrictEqual(current, scope) && (paused === undefined || typeof paused === 'boolean'))
+  const grant = { ...scope, paused }
+  const ids = [grant.org, grant.owner, grant.project]
+  const result = await withLedger(env.B4_PREVIEW_DATABASE_URL, ids, async (db) => {
+    const before = await ledger(db, grant)
+    if (command === 'receipts') return audit(grant, before.scoped)
+    const { usage } = before
+    const head = await db.authority()
+    let stop
+    if (usage.expired) stop = 'expired'
+    else if (paused || !head?.preview) stop = 'paused'
+    else if (!head.authorized) stop = 'unauthorized'
+    const idle = head?.preview_state ?? 'idle'
+    if (command === 'status') return summary(stop ?? idle, before)
+    const explicit = command === 'drain'
+    const removing = explicit || !!stop
+    // No provider activity while idle. The next claim rechecks authorization
+    // in SQL even when a new head arrives between these observations.
+    if (!explicit && stop && !usage.outstandingServers && !usage.unconfirmed)
+      return summary(stop, before)
+    if (!removing && inactive(before, idle)) return summary(idle, before)
+    if (!removing && !usage.outstandingServers && !usage.unconfirmed) {
+      if (usage.spend.remainingCents === null) return summary('spend-unavailable', before)
+      if (!usage.submissionsRemaining || usage.spend.remainingCents < usage.spend.nextCents)
+        return summary('budget-reached', before)
+    }
+
+    let key, catalog
+    const stillApproved = async () => raw === await privateText(path) && await key.current()
+    try {
+      key = await controlCredential(env)
+      catalog = inventory(grant.workspace, { apiKey: key.apiKey, current: stillApproved }, optionsForWorker.send)
+      await catalog.identify()
+      if (!removing && !usage.submissions) await catalog.empty()
+    } catch {
+      return summary('preflight-unavailable', before)
+    }
+    check(await stillApproved())
+    const services = workerServices(env, grant, approval, key, stillApproved, {
+      ...optionsForWorker, supervised: !explicit, creating: !removing,
+    })
+    const state = await tick(db, services, removing ? 'drain' : 'work')
+    const after = await ledger(db, grant)
+    if (!removing) return summary(state, after)
+    if (state !== 'drained' || after.usage.outstandingServers || after.usage.unconfirmed)
+      return summary('unconfirmed', after)
+    // Final trace cleanup is a separate operator action. Never automatically
+    // replay a trace DELETE after a lost acknowledgement or assume a trial empty.
+    if (!explicit) return summary(stop, after)
+    const removed = after.scoped.filter((j) => j.state === 'removed').map((j) => j.receipt)
+    try {
+      check(await stillApproved())
+      return summary(state, after, await catalog.cleanup(removed))
+    } catch {
+      return summary('inventory-unconfirmed', after)
+    }
+  })
+  return result === 'busy' ? { state: 'busy' } : result
+}
+
+export async function step(env, options = {}) {
+  return pass(env, await bind(env, options), options.command)
+}
+
+export async function supervise(env, options = {}) {
+  env = { ...env }
+  const { signal, report = () => {}, delay = sleep } = options
+  check(options.command === undefined)
+  const bound = await bind(env, options)
+  const deadline = Date.parse(bound.scope.expiresAt)
+  let previous, last, backoff = 5000
+  while (!signal?.aborted) {
+    try {
+      last = await pass(env, bound)
+    } catch {
+      last = { state: 'unavailable' }
+    }
+    const next = JSON.stringify(last)
+    if (next !== previous) report(last)
+    previous = next
+    if (last.state === 'expired' || Date.now() >= deadline + 120000 || signal?.aborted) break
+    const retry = ['unavailable', 'preflight-unavailable', 'dependencies-unavailable'].includes(last.state)
+    const wait = deadline > Date.now() ? Math.min(backoff, deadline - Date.now()) : backoff
+    try {
+      await delay(Math.max(1, wait), undefined, { signal })
+    } catch (error) {
+      if (!signal?.aborted) throw error
+    }
+    backoff = retry ? Math.min(30000, backoff * 2) : 5000
+  }
+  return last
+}
+
+if (import.meta.main) {
+  try {
+    const [, , command] = process.argv
+    check(process.argv.length === 3 && process.env.B4_PREVIEW_SUPERVISOR === live)
+    const report = (value) => console.log(JSON.stringify(value))
+    const stop = new AbortController()
+    process.once('SIGTERM', () => stop.abort())
+    process.once('SIGINT', () => stop.abort())
+    const result = command === 'watch'
+      ? await supervise(process.env, { report, signal: stop.signal })
+      : await step(process.env, { command })
+    if (command === 'receipts' && result.state === 'busy') process.exitCode = 2
+    else if (command !== 'watch') report(result)
+    if (
+      !readOnly(command) && !stop.signal.aborted &&
+      !['ready', 'idle', 'paused', 'expired', 'drained'].includes(result.state)
+    ) process.exitCode = 2
+  } catch {
+    console.error('Supervisor unavailable. Keep the grant, seed and ledger for recovery.')
+    process.exitCode = 1
+  }
+}

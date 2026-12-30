@@ -6,7 +6,8 @@ COPY Preview/hub Preview/hub
 ENV CARGO_TARGET_DIR=/build CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 RUN cargo build -j 4 --locked --manifest-path Preview/hub/Cargo.toml --example fixture && \
     cargo build -j 4 --locked --manifest-path Hub/Cargo.toml -p b4hub --bin b4hub && \
-    strip /build/debug/examples/fixture /build/debug/b4hub
+    cargo build -j 4 --locked --manifest-path Preview/hub/Cargo.toml --bin b4-project-hub && \
+    strip /build/debug/examples/fixture /build/debug/b4hub /build/debug/b4-project-hub
 
 FROM node:24-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates caddy postgresql openssl curl && \
@@ -14,7 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app/Preview
 COPY Preview/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund && npm cache clean --force
-COPY --from=rust /build/debug/examples/fixture /build/debug/b4hub /usr/local/bin/
+COPY --from=rust /build/debug/examples/fixture /build/debug/b4hub /build/debug/b4-project-hub /usr/local/bin/
 COPY Preview/*.mjs ./
 COPY Preview/build/*.mjs ./build/
 COPY Preview/example ./example

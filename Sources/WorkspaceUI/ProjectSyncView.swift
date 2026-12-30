@@ -9,6 +9,7 @@
     @State private var finding = false
     @State private var projectID = ""
     @State private var pausing: ProjectSyncReceipt?
+    @State private var phoneProject: ProjectSyncReceipt?
     @Environment(\.dismiss) private var dismiss
 
     init(model: WorkspaceModel) {
@@ -95,6 +96,9 @@
       .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) {
         if case .success(let url) = $0 { session.choose(url) }
       }
+      .sheet(item: $phoneProject) { project in
+        HostedPhoneCodeSheet(session: session, project: project)
+      }
       .alert(
         "Pause project sync?",
         isPresented: .init(
@@ -120,7 +124,7 @@
             return
           }
           if session.folder == nil, session.history == nil, session.backups == nil, pausing == nil, !choosing,
-            !finding,
+            !finding, phoneProject == nil,
             !session.working, session.failure == nil
           {
             await session.refresh()
@@ -205,8 +209,106 @@
             Text("Last snapshot \(digest)").font(LLAFont.codeSmall)
               .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
           }
+          if session.canShowPhoneCode(project) {
+            Button("Show phone code…") { phoneProject = project }
+              .buttonStyle(.llaOutline)
+              .accessibilityLabel("Show phone status code for \(project.project)")
+          }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+      }
+    }
+  }
+
+  private struct HostedPhoneCodeSheet: View {
+    let session: ProjectSyncSession
+    let project: ProjectSyncReceipt
+    @Environment(\.dismiss) private var dismiss
+    @State private var reference: HostedCodeReference?
+    @State private var closed = false
+    @State private var requested = false
+    @State private var failure: String?
+    @State private var revealed = false
+
+    private func clear() {
+      reference?.erase()
+      reference = nil
+      revealed = false
+    }
+
+    private func close() {
+      closed = true
+      clear()
+      dismiss()
+    }
+
+    var body: some View {
+      VStack(alignment: .leading, spacing: LLA.Space.m) {
+        Text("View project status on iPhone").llaTitle()
+        Text(verbatim: B4ProjectSummary.folder(project.project)).font(LLAFont.bodyStrong)
+        if let origin = session.phoneOrigin { Text(verbatim: origin.absoluteString).llaSmallMuted() }
+        if let reference, session.canShowPhoneCode(project), let code = reference.read() {
+          Text("Scan in the private beta app. Keep this code private.").llaSmallMuted()
+          if let image = QRCode.image(for: code) {
+            Image(decorative: image, scale: 1).interpolation(.none).resizable()
+              .frame(width: 196, height: 196).frame(maxWidth: .infinity)
+              .privacySensitive()
+          }
+          Text("Expires \(reference.expiresAt, style: .time)")
+            .llaSmallMuted()
+          Button(revealed ? "Hide code" : "Reveal for manual entry") { revealed.toggle() }
+            .buttonStyle(.llaLink)
+          if revealed {
+            Text(verbatim: code).font(LLAFont.codeSmall).privacySensitive()
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        } else if let failure {
+          Text(failure).font(LLAFont.small).foregroundStyle(LLA.Color.danger)
+        } else if requested {
+          ProgressView("Creating code…")
+        } else {
+          Text(
+            "Anyone with this code can read this project’s status for 15 minutes. Creating a code replaces the previous one. The phone cannot read source files or make changes."
+          )
+          .llaSmallMuted().fixedSize(horizontal: false, vertical: true)
+        }
+        HStack {
+          Spacer()
+          Button(requested ? "Done" : "Cancel") { close() }.keyboardShortcut(.cancelAction)
+            .buttonStyle(.llaSecondary)
+          if !requested {
+            Button("Create code") { requested = true }.buttonStyle(.llaPrimary)
+          }
+        }
+      }
+      .padding(LLA.Space.xl)
+      .frame(width: 440)
+      .background(LLA.Color.bg)
+      .task(id: requested) {
+        guard requested, !closed else { return }
+        defer { clear() }
+        guard let issued = await session.issuePhoneCode(project) else {
+          failure = "Couldn’t confirm the code. Check your connection and the saved project."
+          return
+        }
+        defer { issued.erase() }
+        guard !closed, !Task.isCancelled else { return }
+        reference = issued
+        while !closed, session.canShowPhoneCode(project), issued.read() != nil {
+          let remaining = max(0, issued.expiresAt.timeIntervalSinceNow)
+          do { try await Task.sleep(for: .seconds(min(1, remaining))) } catch { return }
+        }
+        failure = "This code is no longer available. Close this sheet to request another."
+      }
+      .onChange(of: session.canShowPhoneCode(project)) { _, allowed in
+        if !allowed { close() }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+        close()
+      }
+      .onDisappear {
+        closed = true
+        clear()
       }
     }
   }

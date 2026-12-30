@@ -4,6 +4,26 @@ public enum HubURL {
   /// Reserved for the private Mac beta's Session Manager port forward.
   package static let hostedBeta = URL(string: "http://127.0.0.1:18083")!
 
+  /// Only these exact HTTPS origins may be baked into a private beta build.
+  /// Never take the destination from a code, environment variable or account.
+  public static func hostedOrigin(_ value: String) -> URL? {
+    guard
+      value == "https://preview.test.b4.run"
+        || value.wholeMatch(of: #/https://[a-z0-9]{10}\.execute-api\.us-east-2\.amazonaws\.com/#) != nil
+    else { return nil }
+    return URL(string: value)
+  }
+
+  /// The Hub's operator-issued one-time code. Reject unrelated credentials before sending anything.
+  package static func hostedInvite(_ input: String) -> String? {
+    let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard value.utf8.count == 8, value.utf8.allSatisfy({ $0 < 128 }) else { return nil }
+    let code = value.uppercased()
+    return code.wholeMatch(of: /[BCDFGHJKLMNPQRSTVWXZ23456789]{8}/) == nil ? nil : code
+  }
+
+  package static func hostedMacLabel() -> String { "Beta Mac \(UUID().uuidString.prefix(8))" }
+
   private static let loopbackHosts: Set<String> = ["localhost", "127.0.0.1", "::1"]
 
   /// Accepts `https://` anywhere and `http://` only for `localhost`, `127.0.0.1`, and `::1`. The

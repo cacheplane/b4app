@@ -70,7 +70,10 @@ extension SessionService {
 
   /// A runtime reported its plan windows: keep the latest per connection.
   func storeUsage(_ event: AdapterEvent) throws {
-    guard let reading = try event.payload["reading"]?.decode(UsageReading.self) else { return }
+    guard let current = try db.connection(id: event.connectionId),
+      current.kind != .codex || current.nativeScope != "apiKey",
+      let reading = try event.payload["reading"]?.decode(UsageReading.self)
+    else { return }
     try db.saveUsage(connectionId: event.connectionId, reading: reading)
     syncUsage(connectionId: event.connectionId)
   }
@@ -89,6 +92,8 @@ extension SessionService {
   func refreshUsage(connectionId: String, adapter: any AgentAdapter) async {
     guard let reporter = adapter as? any UsageReporting,
       let reading = try? await reporter.readUsage(),
+      let current = try? db.connection(id: connectionId),
+      current.kind != .codex || current.nativeScope != "apiKey",
       (try? db.saveUsage(connectionId: connectionId, reading: reading)) != nil,
       let event = try? AdapterEvent.usageChanged(connectionId: connectionId, reading: reading)
     else { return }

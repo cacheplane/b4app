@@ -12,6 +12,11 @@ mkdir -p "$ctx/Preview/"{build,hosted}
 cp Preview/{package.json,package-lock.json,*.mjs} "$ctx/Preview/"
 cp Preview/build/*.mjs "$ctx/Preview/build/"
 cp Preview/hosted/{Dockerfile,Caddyfile,start.sh,actions.sh,instance.mjs,provider*.mjs,recovery*.mjs} "$ctx/Preview/hosted/"
+if [[ "${2:-}" == --beta ]]; then
+    cp Preview/hub/src/*.rs "$ctx/Preview/hub/src/"
+
+    cp Preview/hosted/{Beta.Caddyfile,beta-web.sh,supervisor.mjs} "$ctx/Preview/hosted/"
+fi
 export DOCKER_CONFIG="$ctx/empty"
 mkdir "$DOCKER_CONFIG"
 export DOCKER_HOST="unix://${B4_PREVIEW_DOCKER_SOCKET:-/var/run/docker.sock}"

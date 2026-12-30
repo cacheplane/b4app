@@ -13,6 +13,10 @@ struct OnboardingContent: Equatable {
   var logOut = ScreenElement(id: "onboarding.logOut", text: SignInCopy.notYou)
 
   init(model: WorkspaceModel) {
+    if model.signInConfiguration.hostedOrigin != nil {
+      prompt.text = "Choose a test name for this beta profile."
+      label.text = "Test name"
+    }
     if case .needsOnboarding(let prefill?) = model.accountState {
       name = ScreenElement(id: "onboarding.name", text: prefill)
     } else {
@@ -66,7 +70,7 @@ public struct OnboardingView: View {
         .padding(.bottom, 5)
         .accessibilityHidden(true)
       LLAField(content.label.text, text: $name)
-        .textContentType(.name)
+        .textContentType(model.signInConfiguration.hostedOrigin == nil ? .name : nil)
         .focused($nameFocused)
         .onSubmit(submit)
         .accessibilityLabel(content.label.text)

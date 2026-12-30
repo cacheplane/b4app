@@ -21,6 +21,7 @@ struct SignInContent: Equatable {
   /// The buttons, unless the "Create a new account?" question stands in their place.
   var apple: ScreenElement?
   var passkey: ScreenElement?
+  var invite: ScreenElement?
   var buttonsEnabled = true
   var confirmation: ScreenElement?
   var createAccount: ScreenElement?
@@ -42,8 +43,17 @@ struct SignInContent: Equatable {
     }
     if configuration.enrollmentOnly {
       title.text = "Connect this Mac"
-      intro.text = "With the private tunnel open, run Preview/hosted/mac.sh join in Terminal."
-      newHere.text = "Enter the one-time code at the hidden prompt. Keep this window open."
+      if configuration.hostedOrigin != nil {
+        intro.text = "Enter the one-time code from your private beta invitation."
+        newHere.text = "Use test data only. Project backups require separate approval."
+        invite = ScreenElement(
+          id: "signIn.invite", text: progress.inFlight == .invite ? "Connecting…" : "Review and connect…")
+        buttonsEnabled = progress.inFlight == nil && model.link == .ready
+        failure = progress.failure.map { ScreenElement(id: "signIn.failure", text: $0) }
+      } else {
+        intro.text = "With the private tunnel open, run Preview/hosted/mac.sh join in Terminal."
+        newHere.text = "Enter the one-time code at the hidden prompt. Keep this window open."
+      }
       badge = configuration.badge.map { ScreenElement(id: "signIn.badge", text: $0) }
       return
     }
@@ -70,7 +80,8 @@ struct SignInContent: Equatable {
   /// Every element shown, top to bottom.
   var elements: [ScreenElement] {
     [
-      wordmark, title, intro, reason, confirmation, apple, passkey, createAccount, cancelCreate, failure,
+      wordmark, title, intro, reason, confirmation, apple, passkey, invite, createAccount, cancelCreate,
+      failure,
       newHere,
     ]
     .compactMap { $0 } + [terms, badge].compactMap { $0 }
@@ -170,6 +181,11 @@ public struct SignInView: View {
 
   private func buttons(_ content: SignInContent) -> some View {
     VStack(spacing: 10) {
+      #if os(macOS)
+        if let invite = content.invite, let origin = model.signInConfiguration.hostedOrigin {
+          HostedInviteField(model: model, invite: invite, origin: origin)
+        }
+      #endif
       if let apple = content.apple {
         Button {
           // The Mac opens Apple's page in a browser session; the phone shows Apple's own sheet.
@@ -273,6 +289,78 @@ public struct SignInView: View {
     return line
   }
 }
+
+#if os(macOS)
+  private struct HostedInviteField: View {
+    let model: WorkspaceModel
+    let invite: ScreenElement
+    let origin: URL
+    @State private var reference: HostedCodeReference?
+    @State private var confirming = false
+
+    private var input: Binding<String> {
+      Binding(
+        get: { reference?.read() ?? "" },
+        set: { value in
+          reference?.erase()
+          reference =
+            value.isEmpty
+            ? nil
+            : HostedCodeReference(
+              value, expiresAt: Date().addingTimeInterval(600), owner: model)
+        })
+    }
+
+    private var valid: Bool {
+      guard let value = reference?.read() else { return false }
+      return HubURL.hostedInvite(value) != nil
+    }
+
+    private func clear() {
+      reference?.erase()
+      reference = nil
+      confirming = false
+    }
+
+    var body: some View {
+      SecureField("One-time invite code", text: input)
+        .textFieldStyle(.roundedBorder)
+        .controlSize(.large)
+        .privacySensitive()
+        .accessibilityIdentifier("signIn.invite.code")
+        .onSubmit { if valid { confirming = true } }
+        .task(id: reference?.id) {
+          guard let pending = reference else { return }
+          let delay = max(0, pending.expiresAt.timeIntervalSinceNow)
+          do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+          if pending === reference { clear() }
+        }
+        .onChange(of: model.accountState) { _, _ in clear() }
+        .onChange(of: origin) { _, _ in clear() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) {
+          _ in
+          clear()
+        }
+        .onDisappear { clear() }
+      Button(invite.text) { confirming = true }
+        .buttonStyle(SignInPillStyle(kind: .primary))
+        .accessibilityIdentifier(invite.id)
+        .disabled(!valid)
+        .alert("Sync this Mac’s beta conversations?", isPresented: $confirming) {
+          Button("Connect and sync") {
+            guard let submitted = reference?.consume() else { return }
+            clear()
+            Task { await model.enrollHostedMac(invite: submitted) }
+          }
+          Button("Cancel", role: .cancel) { clear() }
+        } message: {
+          Text(
+            "This sends your invite and a random Mac label to \(origin.absoluteString). Existing and future conversations in this beta profile will sync to that Hub. Project files stay local until you approve a backup."
+          )
+        }
+    }
+  }
+#endif
 
 /// The sign-in pills, which carry a glyph (the LLA pills drop icons): Apple's ink fill with the white
 /// logo (inverting in dark mode, as Apple's guidelines allow), the passkey's surface fill with a rule
