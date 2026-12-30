@@ -17,6 +17,12 @@ enum HorizonPlace {
     return height - top >= least ? top : nil
   }
 
+  /// The middle of the projects' capsules, which rest on the curve and go by the room alone: with no light they are
+  /// still there.
+  static func capsules(height: CGFloat, contentBottom: CGFloat?) -> CGFloat? {
+    top(height: height, contentBottom: contentBottom, contrast: false, reduceTransparency: false)
+  }
+
   /// The same on the iPhone (a compact width, D-415), whose field is at the bottom: low in the empty `room` over
   /// it, with the curve's lower ends clear of the field. A notice or a phone on its side can leave too little.
   static func top(over room: CGSize, contrast: Bool, reduceTransparency: Bool) -> CGFloat? {
@@ -47,6 +53,10 @@ struct NewThreadHorizon: View {
   private static let tall = wide / 2.7
   static let falls = drop(at: 0)
 
+  /// How long the light is on its way, and when, coming back, it is all but there.
+  static let travels = 0.9
+  static let lands = 0.7
+
   /// How far the curve is under its top at a `share` of the screen's width, in widths.
   static func drop(at share: Double) -> Double {
     let out = (share - 0.5) * 2 / wide
@@ -64,7 +74,7 @@ struct NewThreadHorizon: View {
       }
     }
     .animation(
-      reduceMotion ? .easeOut(duration: 0.2) : .timingCurve(0.65, 0, 0.35, 1, duration: 0.9),
+      reduceMotion ? .easeOut(duration: 0.2) : .timingCurve(0.65, 0, 0.35, 1, duration: Self.travels),
       value: isGathered
     )
     .frame(maxWidth: .infinity, maxHeight: .infinity)

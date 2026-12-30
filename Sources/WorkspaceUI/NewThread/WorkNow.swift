@@ -61,18 +61,26 @@ struct WorkNow: Equatable {
       case .finished:
         if activity?.latestTurnOutcome == .completed { now.finished.append(item) } else { now.others += 1 }
       case .working:
-        if isOffline(thread) { now.others += 1 } else { now.working.append(item) }
+        if isWorking(thread, isOffline: isOffline) { now.working.append(item) } else { now.others += 1 }
       case .quiet: break
       }
     }
     return now
   }
+
+  /// Whether an agent is at work in the thread: not on a Mac that cannot be reached.
+  static func isWorking(_ thread: ConversationThread, isOffline: (ConversationThread) -> Bool) -> Bool {
+    !thread.archived && thread.userDeletedAt == nil && Attention.state(of: thread) == .working
+      && !isOffline(thread)
+  }
 }
 
 extension WorkspaceModel {
+  var knowsWork: Bool { link == .ready && (!relaysThroughHub || hubLinkPhase == .connected) }
+
   /// Nil while it is not known: until the list has loaded, and on a phone that cannot reach the hub.
   var workNow: WorkNow? {
-    guard link == .ready, !relaysThroughHub || hubLinkPhase == .connected else { return nil }
+    guard knowsWork else { return nil }
     return WorkNow.of(threads, environments: environments, dismissed: dismissedCardIds) {
       activeTurnLabel(for: $0) != nil
     }

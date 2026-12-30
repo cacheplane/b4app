@@ -92,7 +92,7 @@ Never the same one twice running.
     stack.
 - **The capsules** fade as it starts.
 - **Back to rest:** a press anywhere outside the field and its options plays it backwards: the options leave, the light runs
-  back out to the horizon, and the capsules return. On the iPhone the keyboard goes away with it. Esc does the same.
+  back out to the horizon, and the capsules settle on it as it lands. On the iPhone the keyboard goes away with it. Esc does the same.
   Words already typed stay in the field, and a press in it starts again.
 - Opening one of the options' menus, choosing in it or closing it is not a press outside.
 - A draft that already has text opens as started, without the motion.

@@ -48,7 +48,12 @@ extension WorkspaceModel {
       threads.filter { connectionFilter == nil || $0.connectionId == connectionFilter },
       open: selectedThreadId, dismissed: dismissedCardIds, heldCard: heldCardThreadId
     ) { thread in
-      brief(for: thread.id).flatMap { CardContent.shown(in: requestsToShow($0.requests)) }?.kind
+      askedKind(thread.id)
     }
+  }
+
+  /// The kind of the request a thread's card shows, once that has been read.
+  func askedKind(_ threadId: String) -> RuntimeRequestKind? {
+    brief(for: threadId).flatMap { CardContent.shown(in: requestsToShow($0.requests)) }?.kind
   }
 }
