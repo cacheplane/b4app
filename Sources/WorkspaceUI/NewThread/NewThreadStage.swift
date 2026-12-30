@@ -27,11 +27,21 @@ struct NewThreadStage: Equatable {
   }
 }
 
-/// How one of the options comes in, just after the one before it as the light arrives, and leaves with the rest.
+/// How one of the options comes in, just after the one before it as the light arrives, and leaves with the rest. It
+/// takes presses only once it has come: a quick second press in the field may be where it is about to be.
 struct ChoiceArrival: ViewModifier {
   let isShown: Bool
   let order: Int
+  @State private var hasCome: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  init(isShown: Bool, order: Int) {
+    self.isShown = isShown
+    self.order = order
+    _hasCome = State(initialValue: isShown)
+  }
+
+  private var wait: Double { 0.45 + 0.08 * Double(order) }
 
   func body(content: Content) -> some View {
     content
@@ -39,9 +49,15 @@ struct ChoiceArrival: ViewModifier {
       .offset(y: isShown || reduceMotion ? 0 : -7)
       .animation(
         isShown && !reduceMotion
-          ? .easeOut(duration: 0.55).delay(0.45 + 0.08 * Double(order)) : .easeOut(duration: 0.2),
+          ? .easeOut(duration: 0.55).delay(wait) : .easeOut(duration: 0.2),
         value: isShown
       )
+      .allowsHitTesting(isShown && hasCome)
+      .task(id: isShown) {
+        guard isShown else { return hasCome = false }
+        guard !hasCome, (try? await Task.sleep(for: .seconds(wait))) != nil else { return }
+        hasCome = true
+      }
       // Its place moves with the field, in the field's own movement, not in this one.
       .geometryGroup()
   }

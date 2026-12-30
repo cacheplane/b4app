@@ -78,7 +78,7 @@ struct NewThreadView: View {
       let reachesByKey = voiceOver
     #endif
     return NewThreadStage.showsOptions(
-      isStarted: stage.isStarted, needsFixing: draft.statusIsFailure || draft.blockedReason != nil,
+      isStarted: stage.isStarted, needsFixing: draft.statusIsFailure || draft.optionsCanUnblock,
       reachesByKey: reachesByKey)
   }
 

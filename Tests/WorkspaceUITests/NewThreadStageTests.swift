@@ -91,6 +91,21 @@
       await model.disconnect()
     }
 
+    /// A second press meant for the words must not open what cannot be seen yet.
+    @Test func anOptionTakesNoPressBeforeItHasCome() async throws {
+      let (model, screen) = try await page()
+      defer { screen.close() }
+      try write(in: screen)
+      try await screen.until("the options") { screen.has("picker-place") }
+      try click(screen, "picker-place")
+      try await Task.sleep(for: .milliseconds(200))
+      #expect(!screen.has("place-palette"))
+      try await Task.sleep(for: .milliseconds(500))
+      try click(screen, "picker-place")
+      try await screen.until("the places") { screen.has("place-palette") }
+      await model.disconnect()
+    }
+
     @Test func aClickInTheChoicesDoesNot() async throws {
       let (model, screen) = try await page()
       defer { screen.close() }
@@ -99,7 +114,7 @@
       // Between the folder and the provider, where nothing takes it.
       let row = try #require(screen.frame("composer-choices"))
       screen.click(at: CGPoint(x: row.midX - 40, y: Self.size.height - row.midY))
-      try await Task.sleep(for: .milliseconds(400))
+      try await Task.sleep(for: .milliseconds(700))
       #expect(screen.has("picker-place"))
       try click(screen, "picker-place")
       try await screen.until("the places") { screen.has("place-palette") }
