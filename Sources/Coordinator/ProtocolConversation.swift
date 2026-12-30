@@ -311,14 +311,14 @@ extension SessionService {
   func respondToProtocolPrompt(
     _ thread: ConversationThread, params: RequestRespond.Params
   ) async throws -> RequestRespond.Result {
-    guard params.answers == nil, params.decline != true, let choice = params.decision else {
-      throw Self.recoveryRefusal
-    }
+    // The CLI declines by request ID. Only a protocol approval translates that into a denial.
+    guard params.answers == nil else { throw Self.recoveryRefusal }
     let decision: AgentProtocol.Decision
-    switch choice {
-    case .allowOnce: decision = .once
-    case .allowAlways: decision = .always
-    case .deny: decision = .deny
+    switch (params.decision, params.decline == true) {
+    case (.allowOnce, false): decision = .once
+    case (.allowAlways, false): decision = .always
+    case (.deny, false), (nil, true): decision = .deny
+    default: throw Self.recoveryRefusal
     }
     let owner = try await observeProtocolConversation(thread)
     guard let image = owner.image else { throw Self.recoveryRefusal }

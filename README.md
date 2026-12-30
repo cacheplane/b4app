@@ -248,6 +248,9 @@ The signed-in Mac coordinator also supports [local session discovery](docs/decis
 
 `turn send` streams the reply, prints tool cards and any runtime request with the `request respond` command that answers it, and exits 0 when the turn completes, 1 when it fails, 130 when it was stopped. Flags may go before or after the message text; a message that starts with a dash goes after `--`. `turn interrupt <thread-id>` stops the active turn; `thread show <thread-id>` prints the cached transcript and `thread show --reconcile <thread-id>` first asks the runtime about an unresolved turn, merges native history into the cache, and reports whether the thread can still be continued; `turn abandon <thread-id>` gives up on a turn whose outcome the runtime never reported (nothing is re-sent); `thread update <thread-id> --title T | --pin | --unpin | --archive | --unarchive` organizes threads locally; every command takes `--json`.
 
+`request respond <request-id> --decline` denies an approval or dismisses a question.
+Use one response at a time. You can repeat `--answer` for a question with multiple values.
+
 A B4 agent route on a server you already run (`b4 dev` in the project; remote endpoints must be HTTPS):
 
 ```bash

@@ -6,6 +6,9 @@ generation for a server build only when previews are enabled. A separately
 authorized worker can publish a billable, private US LangSmith server. Live
 publishing stays manual. No hosted Hub or AWS rollout is part of this setup.
 
+For the separate AWS test account, see the [isolated hosted drill](hosted/README.md).
+It requires an operator, a cost estimate and a dedicated disposable stack.
+
 ## Rehearse without a provider
 
 From the repository root, use Node 24, Rust 1.93.1, the Mac development

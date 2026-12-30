@@ -140,14 +140,15 @@
       return (model, sheet)
     }
 
-    func discovery() throws -> ScriptedTransport {
+    func discovery(_ source: String = "a") throws -> ScriptedTransport {
       let t = ScriptedTransport(guardedImport: 1, preview: 1)
       t.script(
         .threadDiscover,
         [
           try reply(
             ThreadDiscover.Result(
-              connectionId: "a", profileRevision: 0, items: [item(), item("second", "/Other/app", nil)],
+              connectionId: source, profileRevision: 0,
+              items: [item(), item("second", "/Other/app", nil)],
               limited: true, skipped: 1))
         ])
       return t
@@ -204,6 +205,69 @@
       reader.release(.threadPreview, with: try reply(pair))
       try await waitUntil("preview result", timeout: .seconds(15)) { b.preview != nil }
       #expect(b.preview == pair)
+      await model.disconnect()
+    }
+
+    private func busy(_ reason: String, times: Int) -> [ScriptedTransport.Reply] {
+      Array(
+        repeating: .failure(.init(.endpointUnavailable, "Busy.", details: ["reason": .string(reason)])),
+        count: times)
+    }
+
+    @Test func aBusyCoordinatorIsAskedUntilItAnswers() async throws {
+      let scan = ScriptedTransport(guardedImport: 1, preview: 1)
+      scan.script(.threadDiscover, busy("discovery_busy", times: 3))
+      scan.script(
+        .threadDiscover,
+        [
+          try reply(
+            ThreadDiscover.Result(
+              connectionId: claude.id, profileRevision: 0, items: [item()], limited: false, skipped: 0))
+        ])
+      let reader = ScriptedTransport(guardedImport: 1, preview: 1)
+      let pair = PreviewText.pair("question", "reply")
+      reader.script(.threadPreview, busy("preview_busy", times: 3) + [try reply(pair)])
+      let clock = TestClock()
+      let (model, b) = try await browser([scan, reader], clock: clock)
+      // Claude's limit leaves a busy Mac the time to ask four times.
+      b.chosen = [claude.id]
+      b.show()
+      try await waitUntil("the list", timeout: .seconds(15)) { b.selected != nil && clock.sleepingCount > 0 }
+      clock.advance(by: .milliseconds(250))
+      try await waitUntil("the preview", timeout: .seconds(15)) { b.preview != nil }
+      #expect(b.preview == pair)
+      #expect(scan.calls(.threadDiscover).count == 4 && reader.calls(.threadPreview).count == 4)
+      await model.disconnect()
+    }
+
+    /// The asking ends with the preview's own limit, or as soon as another session is chosen.
+    @Test(arguments: [false, true]) func aCoordinatorThatStaysBusyIsLeft(movesOn: Bool) async throws {
+      let reader = ScriptedTransport(guardedImport: 1, preview: 1)
+      reader.script(.threadPreview, busy("preview_busy", times: 200))
+      let next = ScriptedTransport(guardedImport: 1, preview: 1)
+      let pair = PreviewText.pair("question", "reply")
+      next.script(.threadPreview, [try reply(pair)])
+      let clock = TestClock()
+      let source = movesOn ? claude.id : codex.id
+      let (model, b) = try await browser([try discovery(source), reader, next], clock: clock)
+      b.chosen = [source]
+      b.show()
+      try await waitUntil("the list", timeout: .seconds(15)) { b.selected != nil && clock.sleepingCount > 0 }
+      clock.advance(by: .milliseconds(250))
+      try await waitUntil("a second asking", timeout: .seconds(15)) {
+        reader.calls(.threadPreview).count > 1
+      }
+      #expect(b.preview == nil)
+      if movesOn {
+        b.select(b.rows[1].id)
+        try await waitUntil("its debounce", timeout: .seconds(15)) { clock.sleepingCount > 0 }
+        clock.advance(by: .milliseconds(250))
+      }
+      try await waitUntil("the end", timeout: .seconds(15)) { b.preview != nil }
+      #expect(b.preview == (movesOn ? pair : .unavailable))
+      let asked = reader.calls(.threadPreview).count
+      try await Task.sleep(for: .milliseconds(700))
+      #expect(reader.calls(.threadPreview).count == asked)
       await model.disconnect()
     }
 

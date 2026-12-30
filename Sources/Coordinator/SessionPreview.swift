@@ -12,6 +12,9 @@ extension SessionService {
       directory.rangeOfCharacter(from: .controlCharacters) == nil
     else { throw SessionPreviewBudget.changed }
     let initial = try previewConnection(params)
+    // The owner has gone on to this session. Closing the older one's socket did not end its read, so it is
+    // stopped here, and the sheet asks again in a moment.
+    if let older = preview?.worker { Task { await older.stop() } }
     guard preview == nil, scans[id] == nil, scans.count < 2 else {
       throw WorkspaceError(
         .endpointUnavailable, "Another read is still finishing.", details: ["reason": "preview_busy"])

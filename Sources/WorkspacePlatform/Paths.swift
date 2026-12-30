@@ -64,10 +64,16 @@ public struct PlatformPaths: Sendable, Equatable, Codable {
     environment env: [String: String] = ProcessInfo.processInfo.environment
   ) -> PlatformPaths {
     let flavor = Flavor.resolve(environment: env, executableURL: Bundle.main.executableURL)
+    // Never let a parent shell route the private pilot into an ordinary socket or database.
+    let env = flavor == .hosted ? env.filter { !$0.key.hasPrefix("B4APP_") } : env
     var paths = PlatformPaths(
       runtimeDir: env["B4APP_RUNTIME_DIR"] ?? defaultRuntimeDir(env, flavor: flavor),
       dataDir: env["B4APP_DATA_DIR"] ?? defaultDataDir(flavor: flavor))
     if env["B4APP_DATA_DIR"] == nil { paths.threadFoldersDir = defaultThreadFoldersDir(flavor: flavor) }
+    if flavor == .hosted, Bundle.main.bundleIdentifier == flavor.macBundleId {
+      paths.postgres.binDir =
+        Bundle.main.bundleURL.appendingPathComponent("Contents/SharedSupport/postgres/bin").path
+    }
     // An external cluster (B4APP_POSTGRES_SOCKET_DIR, optionally B4APP_POSTGRES_PORT and
     // B4APP_POSTGRES_DATABASE) replaces the managed one.
     if let socketDir = env["B4APP_POSTGRES_SOCKET_DIR"], !socketDir.isEmpty {
