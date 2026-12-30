@@ -8,12 +8,14 @@ share that profile, so quit the other hosted app before opening this one.
 
 ## Join from an invited Mac
 
-1. Get the **notarized private beta zip**, its SHA-256 digest and the
-   expected HTTPS address from the operator through trusted channels.
-   Check the digest with `shasum -a 256`. Extract the zip, move
-   **Agent Workspace (Hosted).app** to Applications and open it. Stop if
-   Gatekeeper refuses the app or you see another build. Leave the app open.
-   Testers need no source checkout, AWS account, SSH key or tunnel.
+1. Get the **notarized private beta zip** and **B4-Release-Team.zip**.
+   Confirm the expected HTTPS address and both SHA-256 digests through
+   a trusted channel. Compare the files with a trusted checksum utility.
+   Stop on any mismatch. In Finder, double-click both archives. Keep the
+   **Release Team** folder unchanged. Move **Agent Workspace (Hosted).app**
+   to Applications and open it. Stop if Gatekeeper refuses the app or you
+   see another build. Leave the app open. You can complete this trial
+   without Terminal, a source checkout, an AWS account, SSH or a tunnel.
 2. Request a fresh one-time invite for this Mac. It expires after ten
    minutes. Under **Connect this Mac**, look for **Private hosted beta**.
    Enter the eight characters in the masked field and click
@@ -25,19 +27,38 @@ share that profile, so quit the other hosted app before opening this one.
    token stays in the login Keychain. If prompted, choose a synthetic
    display name. After a lost reply, reopen the app to check enrollment
    before requesting another invite. Never put a code in arguments or logs.
-4. To back up a project, choose **Settings → B4 projects → Project sync…
-   → Choose folder…**. Review eligible files and approve only the provided
-   test project. The optional preview switch requires another local approval
-   and an operator grant for that project UUID. Use **History…** to verify
-   the saved generation. A successful backup alone says nothing about
-   whether a private preview is running.
-5. For [read-only phone status](PHONE.md), choose **Show phone code…**
+4. Choose **Project sync…** above the conversations or in **Settings →
+   B4 projects**. Click **Choose folder…** and select the extracted
+   **Release Team** folder. Review the files and service, then click
+   **Start backup…** and approve the Mac prompt. Wait for **Saved** at
+   generation 1. **History…** shows the saved files' digest. You can stop
+   here and keep backups only.
+5. For a private preview, choose **Review previews…** on the unchanged
+   first backup. Check the folder, project ID, digest and service. The
+   beta offers one project in the US `b4run` LangSmith workspace. It
+   allows two submissions including a replacement, up to 30 minutes per
+   preview. The 45-minute window starts when the trial is prepared. The US$0.30
+   reservation limits submissions and cannot cap actual charges.
+   No model calls or publishing are included. Check **Allow automatic
+   private previews for this project**, click **Request previews…** and
+   approve on the Mac. The service checks eligibility automatically.
+6. Wait for **ready** on generation 2. To try one replacement, edit only
+   the Release Notes prompt in `src/app/release-notes/index.ts` and save.
+   Keep this Mac awake. Check generation 3 in **History…**. If approval
+   or deployment is uncertain, **Refresh** and check history before trying
+   again. A failed preview leaves the backup available. To recover a copy
+   use **History… → Restore…** and choose a new folder outside the project.
+7. For [read-only phone status](PHONE.md), choose **Show phone code…**
    on a saved project. Verify the project and service, then **Create code**.
-   Scan the QR in **B4 Status** or reveal the code for manual entry. The
+   Confirm that **B4 Status** shows the same service. Use **Scan QR code**
+   or **Reveal for manual entry** and enter all 47 characters. Tap
+   **View status** and compare the project ID and generation. The
    code grants 15 minutes of access to this project's status. A new code
    replaces it. Closing the sheet or switching apps hides it on the Mac.
    Never share a screenshot. Phone status cannot access source or chat.
-6. When finished, pause each watcher and wait for the Hub to confirm.
+8. When finished, pause each watcher and wait for the Hub to confirm.
+   Pausing ends preview eligibility for that project in this trial.
+   Existing previews can remain online until cleanup.
    Coordinate handoff and provider cleanup with the operator before
    signing out. Signing out can fence the original writer. A session,
    a backup, a preview and the local project each have separate lifetimes.
@@ -57,15 +78,18 @@ cli='/Applications/Agent Workspace (Hosted).app/Contents/Helpers/agent-workspace
 ## Build the HTTPS app as the operator
 
 Use the offline prerequisites below and work from the repository root.
-Set `origin` from the dedicated beta stack's reviewed HTTPS output. The
-only accepted values are `https://preview.test.b4.run` and an Ohio API
-Gateway origin with ten lowercase ASCII letters or digits as the API ID.
-Omit paths, ports, queries and trailing slashes. Both executables use
-the same signed plist. Rotating the origin requires a new build.
+For the existing beta use `https://hub.test.b4.run` as the pinned service.
+Confirm the beta marker and preview routes are available there before
+inviting testers. The hosted build also accepts the earlier rehearsal
+origins `https://preview.test.b4.run` and an Ohio API Gateway origin
+with ten lowercase ASCII letters or digits as the API ID. Omit paths,
+ports, queries and trailing slashes. Both executables use the same signed
+plist. Rotating the origin requires a new build.
 
 ```sh
 Preview/hosted/test-mac.sh
-Preview/hosted/build-mac.sh --origin "${origin:?Set the private beta origin}"
+origin=https://hub.test.b4.run
+Preview/hosted/build-mac.sh --origin "$origin"
 ```
 
 The isolated Xcode project uses the Release-Local configuration with
@@ -74,6 +98,14 @@ the private hosted profile. Its ad hoc app is for local verification in
 platform TLS, refuses redirects, checks the beta marker on every Hub
 request and requires active protocol 2 before sending an invite.
 No Apple submission or external release occurs during a build.
+
+The HTTPS build also writes `dist/private-beta/B4-Release-Team.zip` and
+prints its SHA-256 digest. The archive contains only the reviewed Git tree
+at `HEAD:Preview/example/project`. The build refuses a changed source tree
+or an existing archive. Move both old outputs aside before rebuilding.
+To test the starter on its own without building or signing the app, run
+`Preview/hosted/build-mac.sh --starter-only "$(mktemp -d)"`. Supply the
+starter alongside the notarized app archive after release approval.
 
 ### Explicit Developer ID and notarization step
 
@@ -98,8 +130,9 @@ Verify the downloaded zip on a clean Mac before inviting testers.
 
 ## Operator HTTPS acceptance
 
-This opt-in exercise requires a separate synthetic account and a grant
-for exactly one project and one preview. Use a reviewed service in the
+This separate, pre-authorized exercise uses a synthetic account and a grant
+for exactly one project and one preview. Its edited generation 2 differs
+from the interactive trial's unedited generation 2. Use a reviewed service in the
 test account. Build the Swift tests offline first. Keep the operator run
 directory at mode 0700. Use separate mode 0600 files `writer` and
 `reader` for two fresh enrollment codes on the same account. The test

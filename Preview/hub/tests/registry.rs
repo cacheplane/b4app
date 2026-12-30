@@ -81,6 +81,15 @@ impl Test {
     }
 
     async fn configured(pool: PgPool, restore_token: Option<String>, phone: bool) -> Self {
+        Self::setup(pool, restore_token, phone, false).await
+    }
+
+    async fn setup(
+        pool: PgPool,
+        restore_token: Option<String>,
+        phone: bool,
+        invited: bool,
+    ) -> Self {
         let mut admin_url = Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
         // Hub migration also configures a cluster-wide login. Run only on
         // the disposable local test cluster or the CI container.
@@ -155,7 +164,18 @@ impl Test {
         } else {
             b4_project_hub::router
         };
-        let router = build(app.clone(), &origin, TOKEN.to_owned(), restore_token).unwrap();
+        let router = if invited {
+            b4_project_hub::invited_router(
+                app.clone(),
+                &origin,
+                TOKEN.to_owned(),
+                restore_token,
+                (device.org_id, device.user_id),
+            )
+        } else {
+            build(app.clone(), &origin, TOKEN.to_owned(), restore_token)
+        }
+        .unwrap();
         Self {
             admin,
             app,
@@ -246,6 +266,86 @@ fn metadata(body: &Value) -> Value {
     let mut plan = body.clone();
     plan.as_object_mut().unwrap().remove("blobs");
     plan
+}
+
+#[sqlx::test(migrations = false)]
+async fn invited_writer_can_bind_one_reviewed_backup_and_pause_fences_reuse(pool: PgPool) {
+    let mut f = Test::setup(pool, Some(RESTORE.to_owned()), true, true).await;
+    let outsider = enroll(&f.admin, &f.app, "outside", "stranger", "macos").await;
+    f.check_as(&outsider, "commit", &payload(0, false, "private"), 403)
+        .await;
+    sqlx::raw_sql(include_str!("../beta-offer.sql"))
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    let first = payload(0, false, "starter");
+    let saved = f.check("commit", &first, 200).await;
+    let tree = saved["treeSha256"].as_str().unwrap();
+    let terms = "b4run-us-release-notes-v1";
+    let body = json!({"treeSha256":tree,"terms":terms});
+    let route = "preview-consent";
+    f.check(route, &body, 409).await;
+    let mut tx = f.admin.tenant_tx(f.device.org_id).await.unwrap();
+    sqlx::query(
+        "INSERT INTO b4beta.offer(grant_id,org_id,owner_id,terms,tree_sha256,expires_at)
+      VALUES ($1,$2,$3,$4,$5,now()+interval '30 min')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(f.device.org_id)
+    .bind(f.device.user_id)
+    .bind(terms)
+    .bind(tree)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let other = enroll(&f.admin, &f.app, "fixture", "user", "macos").await;
+    f.check_as(&other, route, &body, 403).await;
+    f.check(route, &json!({"treeSha256":tree,"terms":"older"}), 409)
+        .await;
+    f.check(
+        route,
+        &json!({"treeSha256":"0".repeat(64),"terms":terms}),
+        409,
+    )
+    .await;
+    let accepted = f.check(route, &body, 200).await;
+    assert_eq!(accepted["projectId"], json!(f.id));
+    assert_eq!(accepted, f.check(route, &body, 200).await);
+    assert!(f.authorized().await.is_empty());
+    let id = f.id;
+    f.id = Uuid::new_v4();
+    f.check("commit", &first, 200).await;
+    f.check(route, &body, 409).await;
+    f.id = id;
+    let mut enable = payload(1, true, "starter");
+    enable["blobs"] = json!({});
+    assert_eq!(
+        f.check("commit", &enable, 200).await["previewState"],
+        "queued"
+    );
+    f.check(route, &body, 409).await;
+    for expected in [true, false] {
+        let mut tx = f.admin.tenant_tx(f.device.org_id).await.unwrap();
+        let active: bool =
+            sqlx::query_scalar("SELECT active FROM b4beta.binding WHERE project_id=$1")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(active, expected);
+        tx.commit().await.unwrap();
+        if expected {
+            f.check("pause", &pause_request(), 200).await;
+            let mut resumed = payload(3, true, "starter");
+            resumed["blobs"] = json!({});
+            assert_eq!(
+                f.check("commit", &resumed, 200).await["previewState"],
+                "failed"
+            );
+            assert!(f.authorized().await.is_empty());
+        }
+    }
 }
 
 #[sqlx::test(migrations = false)]

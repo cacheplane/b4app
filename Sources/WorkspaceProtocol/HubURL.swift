@@ -8,7 +8,7 @@ public enum HubURL {
   /// Never take the destination from a code, environment variable or account.
   public static func hostedOrigin(_ value: String) -> URL? {
     guard
-      value == "https://preview.test.b4.run"
+      value == "https://hub.test.b4.run" || value == "https://preview.test.b4.run"
         || value.wholeMatch(of: #/https://[a-z0-9]{10}\.execute-api\.us-east-2\.amazonaws\.com/#) != nil
     else { return nil }
     return URL(string: value)

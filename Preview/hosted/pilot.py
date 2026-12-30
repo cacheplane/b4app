@@ -17,6 +17,10 @@ from stack import ACCOUNT, BUCKETS, PREFIX, PROFILE, PURPOSE, REGION, require, t
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+# Both launchers contend for one CloudFormation name. Resource names still
+# include a unique run ID, and all subsequent operations use the full stack ARN.
+BETA_STACK = "b4-preview-beta"
+HUB = "b4hub-test"
 
 
 def session():
@@ -42,7 +46,7 @@ def identity(state):
     require(
         re.fullmatch(
             f"arn:aws:cloudformation:{REGION}:{ACCOUNT}:stack/"
-            + state["name"]
+            + f"(?:{state['name']}|{BETA_STACK})"
             + "/[a-f0-9-]{36}",
             state["stack"],
         )
@@ -57,8 +61,49 @@ def private(path):
     return path
 
 
+def inventory(client, operation, key, token):
+    require(client.meta.region_name == REGION, "Wrong inventory region")
+    seen = set()
+    params = {}
+    while True:
+        page = getattr(client, operation)(**params)
+        require(isinstance(page[key], list), "Incomplete beta inventory")
+        yield from page[key]
+        if token not in page:
+            return
+        cursor = page[token]
+        require(
+            isinstance(cursor, str) and cursor and cursor not in seen,
+            "Incomplete beta inventory",
+        )
+        seen.add(cursor)
+        params[token] = cursor
+
+
+def require_empty_beta(svc):
+    """Inspect only the test session. Never adopt, replace or remove a live Hub."""
+    occupied = (
+        "Beta already exists. Use its operator records. Do not provision a second beta."
+    )
+    for row in inventory(
+        svc("cloudformation"), "list_stacks", "StackSummaries", "NextToken"
+    ):
+        require(
+            row["StackStatus"] == "DELETE_COMPLETE"
+            or not row["StackName"].startswith("b4-preview-"),
+            occupied,
+        )
+    for arn in inventory(svc("ecs"), "list_clusters", "clusterArns", "nextToken"):
+        require(arn.startswith(f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/"))
+        require(arn.split("/")[-1] != HUB, occupied)
+    for db in inventory(svc("rds"), "describe_db_instances", "DBInstances", "Marker"):
+        name = db["DBInstanceIdentifier"]
+        require(name != HUB and not name.startswith("b4-preview-"), occupied)
+
+
 def prepare(svc, folder, *, render=template, mode=None):
     require(not any(folder.iterdir()), "Use an empty, private run directory")
+    require_empty_beta(svc)
     name = "b4-preview-" + secrets.token_hex(6)
     subprocess.run(
         ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", folder / "id"],
@@ -68,11 +113,11 @@ def prepare(svc, folder, *, render=template, mode=None):
     cf = svc("cloudformation")
     cf.validate_template(TemplateBody=body)
     state = {"name": name, "project": str(uuid.uuid4()), "started": int(time.time())}
-    print("Creating", name, "in the test account", flush=True)
+    print("Creating", BETA_STACK, "for", name, "in the test account", flush=True)
     # Persist the random name before any write. A lost create reply needs inspection.
     (folder / "intent").write_text(name)
     state["stack"] = cf.create_stack(
-        StackName=name,
+        StackName=BETA_STACK,
         TemplateBody=body,
         Capabilities=["CAPABILITY_NAMED_IAM"],
         TimeoutInMinutes=30 if mode else 15,
@@ -92,7 +137,11 @@ def prepare(svc, folder, *, render=template, mode=None):
 def inspect_stack(svc, state):
     identity(state)
     desc = svc("cloudformation").describe_stacks(StackName=state["stack"])["Stacks"][0]
-    require(desc["StackName"] == state["name"] and desc["StackId"] == state["stack"])
+    # Older trials used the random resource prefix as their stack name too.
+    require(
+        desc["StackName"] == state["stack"].split("/")[1]
+        and desc["StackId"] == state["stack"]
+    )
     tags = {t["Key"]: t["Value"] for t in desc["Tags"]}
     require(tags.get("Purpose") == PURPOSE and tags.get("Name") == state["name"])
     return desc

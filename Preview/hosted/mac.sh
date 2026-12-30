@@ -13,7 +13,7 @@ hosted_error() {
 # Match HubURL.hostedOrigin byte for byte. A bundle has one destination for its lifetime.
 valid_hosted_origin() {
   local LC_ALL=C
-  [[ "$1" == https://preview.test.b4.run ||
+  [[ "$1" == https://hub.test.b4.run || "$1" == https://preview.test.b4.run ||
      "$1" =~ ^https://[a-z0-9]{10}\.execute-api\.us-east-2\.amazonaws\.com$ ]]
 }
 

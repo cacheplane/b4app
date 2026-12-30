@@ -242,6 +242,72 @@ final class TokenSequence: @unchecked Sendable {
     #expect(changed?.code == "wrong_endpoint")
   }
 
+  @Test func hostedConsentRequiresPinnedServiceAndExactProjectTreeAndTerms() async throws {
+    let host = "hub.test.b4.run"
+    let pin = try #require(HubURL.hostedOrigin("https://\(host)"))
+    let session = StubProtocol.session()
+    defer { session.invalidateAndCancel(); StubProtocol.unregister(host: host) }
+    let recorder = Recorder()
+    let reads = Counter()
+    let id = UUID()
+    let tree = String(repeating: "a", count: 64)
+    let terms = "b4run-us-release-notes-v1"
+    let path = "/v1/projects/\(id.uuidString.lowercased())/preview-consent"
+    let receipt = #"{"projectId":"\#(id.uuidString)","treeSha256":"\#(tree)","terms":"\#(terms)"}"#
+    func client(_ origin: URL?) -> HTTPHubAPI {
+      HTTPHubAPI(
+        baseURL: pin,
+        token: {
+          reads.increment(); return "writer"
+        }, session: session,
+        hostedOrigin: origin)
+    }
+    func answer(_ status: Int, _ body: String, endpoint: URL? = nil) {
+      StubProtocol.register(host: host) { captured in
+        recorder.add(captured)
+        if captured.request.url?.path == "/hosted-beta" { return .json(200, "b4-isolated-preview-v1") }
+        return .init(status: status, body: Data(body.utf8), responseURL: endpoint)
+      }
+    }
+    answer(200, receipt)
+    // Ordinary beta clients share a host but never acquire private preview authority.
+    let ordinary = client(nil)
+    let different = client(URL(string: "https://preview.test.b4.run"))
+    let api = client(pin)
+    await #expect(throws: HubError.self) { try await ordinary.consentProject(id, tree: tree) }
+    await #expect(throws: HubError.self) { try await different.consentProject(id, tree: tree) }
+    await #expect(throws: HubError.self) { try await api.consentProject(id, tree: "invalid") }
+    #expect(recorder.all.isEmpty && reads.value == 0)
+
+    try await api.consentProject(id, tree: tree)
+    #expect(recorder.all.map { $0.request.url?.path } == ["/hosted-beta", path])
+    #expect(recorder.all.first?.request.value(forHTTPHeaderField: "Authorization") == nil)
+    let sent = try #require(recorder.all.last)
+    #expect(sent.request.httpMethod == "POST" && sent.request.url?.query == nil)
+    #expect(sent.request.value(forHTTPHeaderField: "Authorization") == "Bearer writer")
+    #expect(sent.request.value(forHTTPHeaderField: "Cache-Control") == "no-store")
+    let body = try JSONDecoder().decode([String: String].self, from: sent.body)
+    #expect(body == ["treeSha256": tree, "terms": terms])
+
+    for stale in [
+      receipt.replacingOccurrences(of: id.uuidString, with: UUID().uuidString),
+      receipt.replacingOccurrences(of: tree, with: String(repeating: "b", count: 64)),
+      receipt.replacingOccurrences(of: terms, with: "different-terms"),
+    ] {
+      answer(200, stale)
+      await #expect(throws: HubError.self) { try await api.consentProject(id, tree: tree) }
+    }
+    for status in [201, 307, 403, 409] {
+      answer(status, receipt)
+      let failure = await #expect(throws: HubError.self) { try await api.consentProject(id, tree: tree) }
+      #expect(failure?.status == status)
+    }
+    answer(200, receipt, endpoint: pin.appendingPathComponent("other"))
+    let changed = await #expect(throws: HubError.self) { try await api.consentProject(id, tree: tree) }
+    #expect(changed?.code == "wrong_endpoint")
+    #expect(recorder.all.allSatisfy { $0.request.url?.host == host })
+  }
+
   @Test func readinessReportsSupportSeparatelyFromActiveMinimumAndUsesTheDeploymentBase() async throws {
     let host = "readiness-base.test"
     let recorder = Recorder()

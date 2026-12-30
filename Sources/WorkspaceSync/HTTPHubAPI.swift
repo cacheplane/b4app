@@ -417,6 +417,28 @@ public final class HTTPHubAPI: HubAPI {
 }
 
 extension HTTPHubAPI: ProjectSyncAPI {
+  package func consentProject(_ id: UUID, tree: String) async throws {
+    guard let hostedOrigin, hostedOrigin == baseURL, HubURL.hostedOrigin(hostedOrigin.absoluteString) != nil,
+      tree.wholeMatch(of: /[0-9a-f]{64}/) != nil
+    else { throw Self.hostedUnavailable }
+    struct Consent: Encodable {
+      let terms: String
+      let treeSha256: String
+    }
+    struct Answer: Decodable {
+      let projectId: UUID
+      let terms: String
+      let treeSha256: String
+    }
+    let terms = "b4run-us-release-notes-v1"
+    let result: Answer = try await send(
+      .post, "v1/projects/\(id.uuidString.lowercased())/preview-consent",
+      body: Consent(terms: terms, treeSha256: tree), bearer: try await writerToken(), confinedStatus: 200)
+    guard result.projectId == id, result.terms == terms, result.treeSha256 == tree else {
+      throw Self.hostedUnavailable
+    }
+  }
+
   package func hostedPhoneCode(_ id: UUID) async throws -> HostedPhoneCode {
     guard let hostedOrigin, HubURL.hostedOrigin(hostedOrigin.absoluteString) != nil else {
       throw Self.hostedUnavailable

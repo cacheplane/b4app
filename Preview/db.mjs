@@ -6,7 +6,7 @@ const exact = scope + ' AND generation=$4'
 
 // One session owns one project lock. Never keep a SQL transaction open while
 // building or waiting on LangSmith. A dead session cannot advance a receipt.
-export async function withLedger(database, ids, run) {
+export async function withLedger(database, ids, run, offerID) {
   const db = new pg.Client({
     connectionString: required(database),
     connectionTimeoutMillis: 10000,
@@ -32,18 +32,31 @@ export async function withLedger(database, ids, run) {
       ids.join('/'),
     ])
     if (!locked.rows[0].acquired) return 'busy'
+    const consent = (slot) => offerID
+      ? ' AND EXISTS(SELECT 1 FROM b4beta.binding WHERE ' + scope + ' AND active AND grant_id=$' + slot + ')'
+      : ''
     const active = async (generation) =>
-      (await db.query('SELECT 1 FROM b4projects.authorized_jobs WHERE ' + exact, [...ids, generation]))
+      (await db.query('SELECT 1 FROM b4projects.authorized_jobs WHERE ' + exact + consent(5),
+        offerID ? [...ids, generation, offerID] : [...ids, generation]))
         .rowCount === 1
     return await run({
+      // Before binding, ids[2] is the unique window ID, never a client-supplied project.
+      binding: () => transaction(async () => {
+        const { rows } = await db.query(
+          'SELECT project_id,tree_sha256,terms,expires_at,closed FROM b4beta.binding WHERE org_id=$1 AND owner_id=$2 AND grant_id=$3',
+          ids,
+        )
+        check(rows.length === 1)
+        return rows[0]
+      }),
       // Read both decisions at one snapshot. Checking a previously listed job
       // can mistake a newer authorized head for a pause and tear down its fallback.
       authority: () =>
         transaction(async () =>
           (await db.query(
             'SELECT preview,preview_state,EXISTS(SELECT 1 FROM b4projects.authorized_jobs WHERE ' +
-              scope + ') AS authorized FROM b4projects.projects WHERE ' + scope,
-            ids,
+              scope + consent(4) + ') AS authorized FROM b4projects.projects WHERE ' + scope,
+            offerID ? [...ids, offerID] : ids,
           )).rows[0],
         ),
       list: () =>

@@ -26,6 +26,24 @@ another submission.
 | G4 | Opt into automatic private previews. | A burst creates bounded work with test-only privileges. A failed preview leaves the published deployment alone. |
 | G5 | Trust repeat deployments. | Verify update and recovery limits, deletion, cost controls, signed builds and unaided repeat use. |
 
+## 30 December 2026 · One shared beta
+
+[Decision D-422](../decisions/D-422-existing-beta.md) ·
+[Integration and costs](../../Preview/hosted/INTEGRATION.md) ·
+[Verification](../verification/2026-12-30-existing-beta.md)
+
+Use `hub.test.b4.run` for the only beta. Keep production unchanged. Work
+on the four P0 tracks in parallel. The shared service and recovery checks
+come first at activation. Obtain separate approval for paid resources and
+credential handling. Use two synthetic registrations on one Mac for now.
+
+| P0 | Prepared | Next evidence |
+| --- | --- | --- |
+| Services | Reuse the test listener, accounts, network and database. Render disabled project storage, API and worker resources. Check beta health, backups and cleanup deadlines. | Validate the images, retention and independent recovery before opening a window. Exercise removal of just the new routes. |
+| Mac | Invite, save the reviewed starter, review costs, approve the saved project and use a phone code. Keep backup and deployment choices separate. | Observe a signed clean install and unaided recovery. Defer a second physical Mac. |
+| Deployment | Bind one offer to the invited writer and first saved tree. Recheck consent on edits, bound spending, rotate a temporary worker key and reconcile interrupted submissions. | After approval only, verify one initial private deployment and one replacement, then close, drain and verify empty inventory. |
+| iOS | Read only the selected project's status. Enter a short-lived code by camera or hand. Hide data when inactive and recheck on return. | Run the isolated UI suite and check camera, lock, offline expiry, revocation, VoiceOver and iPad on hardware. |
+
 ## 29 December 2026 · Self-service private beta
 
 [Decision D-416](../decisions/D-416-self-service-beta.md) ·

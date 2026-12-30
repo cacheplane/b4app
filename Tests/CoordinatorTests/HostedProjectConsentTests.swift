@@ -1,0 +1,152 @@
+import Foundation
+import Synchronization
+import Testing
+import WorkspaceProtocol
+import WorkspaceSync
+
+@testable import Coordinator
+
+/// The real watcher and journal, with only the Hub and local confirmation replaced.
+/// Project eligibility and provider limits belong to the service's own tests.
+private actor ConsentHub: ProjectSyncAPI {
+  let refusal: Int?
+  private(set) var requests: [(id: UUID, tree: String)] = []
+  private(set) var commits: [ProjectManifest] = []
+  private var head: ProjectHead?
+
+  init(refusal: Int? = nil) { self.refusal = refusal }
+
+  func consentProject(_ id: UUID, tree: String) throws {
+    requests.append((id, tree))
+    if let refusal {
+      throw HubError(kind: "fixture", code: "refused", message: "private diagnostics", status: refusal)
+    }
+  }
+
+  func planProject(_ id: UUID, manifest: ProjectManifest) -> ProjectMissing {
+    .init(missing: head == nil ? Array(Set(manifest.files.map(\.sha256))) : [])
+  }
+
+  func commitProject(_ id: UUID, manifest: ProjectManifest) -> ProjectHead {
+    commits.append(manifest)
+    let receipt = ProjectHead(
+      generation: manifest.baseGeneration + 1, treeSha256: manifest.treeSha256,
+      previewState: manifest.preview ? "queued" : "disabled")
+    head = receipt
+    return receipt
+  }
+
+  func projectStatus(_ id: UUID) throws -> ProjectHead {
+    guard let head else { throw WorkspaceError(.notFound, "No backup yet.") }
+    return head
+  }
+
+  func pauseProject(_ id: UUID, requestID: UUID) throws -> ProjectHead {
+    throw WorkspaceError(.unsupportedCapability, "Preview consent must not pause sync.")
+  }
+}
+
+struct HostedProjectConsentTests {
+  private func withBackup(
+    _ fixture: SourceFixture, hub: ConsentHub, approve: @escaping DeploymentService.Approval,
+    check: (ProjectWatcher, ProjectSyncReceipt) async throws -> Void
+  ) async throws {
+    let watcher = ProjectWatcher(
+      journal: fixture.journal(), gate: ScopeGate(), hubURL: "https://hub.test.b4.run",
+      client: { hub }, approve: approve, interval: .milliseconds(40))
+    do {
+      try await watcher.restore()
+      let started = try await watcher.start(.init(project: fixture.project.path))
+      try await waitForSync { try await watcher.status().projects.first?.phase == .saved }
+      let saved = try #require(await watcher.status().projects.first)
+      try #require(saved.id == started.id && saved.generation == 1 && saved.previewState == "disabled")
+      #expect(await hub.requests.isEmpty)
+      try await check(watcher, saved)
+    } catch {
+      await watcher.shutdown()
+      throw error
+    }
+    await watcher.shutdown()
+  }
+
+  @Test func approvalBindsTheSavedTreeAndReturnsPendingBeforeQueueingTheNextGeneration() async throws {
+    let fixture = try SourceFixture()
+    defer { fixture.close() }
+    let hub = ConsentHub()
+    let prompts = Mutex([String]())
+    try await withBackup(fixture, hub: hub) { reason in
+      prompts.withLock { $0.append(reason) }
+      return true
+    } check: { watcher, saved in
+      await #expect(throws: ProjectWatcher.conflict) {
+        _ = try await watcher.start(.init(project: saved.project, preview: true, consentProjectID: UUID()))
+      }
+      #expect(prompts.withLock { $0.count } == 1)
+      let request = ProjectSyncStart.Params(project: saved.project, preview: true, consentProjectID: saved.id)
+      let pending = try await watcher.start(request)
+      #expect(pending.id == saved.id && pending.project == saved.project)
+      #expect(pending.preview && pending.phase == .pending && pending.generation == 1)
+      #expect(pending.treeSha256 == saved.treeSha256 && pending.previewState == "disabled")
+      let approval = try #require(prompts.withLock { $0.last })
+      #expect(approval.contains(saved.project) && approval.contains("LangSmith"))
+      #expect(
+        approval.contains("45-minute") && approval.contains("30 minutes") && approval.contains("US$0.30"))
+      try await waitForSync { try await watcher.status().projects.first?.generation == 2 }
+      let next = try #require(await watcher.status().projects.first)
+      #expect(next.phase == .saved && next.previewState == "queued" && next.treeSha256 == saved.treeSha256)
+      await #expect(throws: ProjectWatcher.conflict) { _ = try await watcher.start(request) }
+      let consents = await hub.requests
+      #expect(
+        consents.count == 1 && consents.first?.id == saved.id && consents.first?.tree == saved.treeSha256)
+      let commits = await hub.commits
+      #expect(commits.map(\.preview) == [false, true] && commits.last?.baseGeneration == 1)
+      #expect(commits.last?.blobs?.isEmpty == true)
+    }
+  }
+
+  enum Failure: CaseIterable, Sendable {
+    case declined, editedDuringApproval, refused, lostReply
+  }
+
+  @Test(arguments: Failure.allCases)
+  func failedConsentLeavesOnlyBackupActive(_ failure: Failure) async throws {
+    let fixture = try SourceFixture()
+    defer { fixture.close() }
+    let hub = ConsentHub(refusal: failure == .refused ? 403 : failure == .lostReply ? 0 : nil)
+    let expected: ErrorCode =
+      switch failure {
+      case .declined: .authRequired
+      case .editedDuringApproval: .identityChanged
+      case .refused: .unsupportedCapability
+      case .lostReply: .endpointUnavailable
+      }
+    try await withBackup(fixture, hub: hub) { reason in
+      guard reason.contains("LangSmith") else { return true }
+      if failure == .editedDuringApproval {
+        do {
+          try Data("changed prompt".utf8).write(to: fixture.agent, options: .atomic)
+        } catch {
+          Issue.record(error)
+          return false
+        }
+      }
+      return failure != .declined
+    } check: { watcher, saved in
+      do {
+        _ = try await watcher.start(.init(project: saved.project, preview: true, consentProjectID: saved.id))
+        Issue.record("Expected consent to fail.")
+      } catch let error as WorkspaceError {
+        #expect(error.code == expected && !error.message.contains("private diagnostics"))
+      }
+      if failure == .editedDuringApproval {
+        try await waitForSync { try await watcher.status().projects.first?.generation == 2 }
+      }
+      let current = try #require(await watcher.status().projects.first)
+      #expect(current.id == saved.id && !current.preview && current.previewState == "disabled")
+      #expect(try fixture.journal().read()[saved.id]?.preview == false)
+      let attempts = failure == .refused || failure == .lostReply ? 1 : 0
+      #expect(await hub.requests.count == attempts)
+      #expect(await hub.commits.allSatisfy { !$0.preview })
+    }
+  }
+}

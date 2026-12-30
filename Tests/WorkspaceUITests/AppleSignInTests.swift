@@ -693,7 +693,7 @@ private func sha256Hex(_ text: String) -> String {
 
   @Test func hostedMacAcceptsOnlyAConfirmedInviteAndChecksTheAccount() async throws {
     let transport = ScriptedTransport()
-    let origin = try #require(HubURL.hostedOrigin("https://preview.test.b4.run"))
+    let origin = try #require(HubURL.hostedOrigin(Flavor.beta.hubURL.absoluteString))
     let configuration = SignInConfiguration(
       siteDomain: "hosted.invalid", appleSignIn: false, badge: Flavor.hosted.badge,
       enrollmentOnly: true, hostedOrigin: origin)
@@ -701,6 +701,9 @@ private func sha256Hex(_ text: String) -> String {
     let content = SignInContent(model: model)
     #expect(content.invite != nil && content.apple == nil && content.passkey == nil)
     #expect(!content.intro.text.contains("Terminal"))
+    #expect(content.intro.text.contains("10 minutes"))
+    #expect(
+      content.newHere.text.contains("Project sync") && content.newHere.text.contains("separate approval"))
     await model.enrollHostedMac(invite: "wrong")
     #expect(transport.recorded(.hubJoin).isEmpty)
     let joined = HubStatus.Result(joined: true, url: origin.absoluteString, unsyncedChanges: 0)
@@ -721,9 +724,11 @@ private func sha256Hex(_ text: String) -> String {
     await model.disconnect()
 
     let regular = ScriptedTransport()
-    let ordinary = try await mac(signedOut, transport: regular)
+    let ordinary = try await mac(signedOut, transport: regular, configuration: beta)
     await ordinary.enrollHostedMac(invite: "BCDF3456")
     #expect(regular.recorded(.hubJoin).isEmpty && SignInContent(model: ordinary).invite == nil)
+    #expect(SignInContent(model: ordinary).apple != nil && SignInContent(model: ordinary).passkey != nil)
+    #expect(ordinary.signInConfiguration.hostedOrigin == nil)
     await ordinary.disconnect()
   }
 

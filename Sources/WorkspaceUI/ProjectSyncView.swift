@@ -17,6 +17,8 @@
     }
 
     private var title: String {
+      if session.previewReview != nil { return "Review private LangSmith previews" }
+      if session.selfServePreviews && session.folder != nil { return "Review backup" }
       if session.restored != nil { return "Copy restored" }
       if session.selection != nil { return "Restore a copy" }
       if session.history != nil { return "Snapshot history" }
@@ -31,26 +33,41 @@
           if session.working {
             ProgressView().controlSize(.small).accessibilityLabel("Checking sync")
           }
-          if session.folder == nil && session.selection == nil {
+          if session.folder == nil && session.selection == nil && session.previewReview == nil {
             Button("Refresh") { Task { await session.refresh() } }
               .buttonStyle(.llaOutline).keyboardShortcut("r").disabled(session.working)
           }
         }
         ScrollView {
           VStack(alignment: .leading, spacing: LLA.Space.m) {
-            if let history = session.history {
+            if let review = session.previewReview {
+              HostedPreviewReview(session: session, project: review)
+            } else if let history = session.history {
               ProjectHistoryView(session: session, history: history)
             } else if let backups = session.backups {
               ProjectBackupsView(session: session, page: backups)
             } else if let folder = session.folder {
               setup(folder)
             } else {
-              Text(
-                "Back up trusted B4 projects from this Mac to your Hub. Sync continues when you close this window."
-              )
-              .llaSmallMuted()
+              if let origin = session.hostedOrigin {
+                Text(verbatim: origin.absoluteString).font(LLAFont.codeSmall).textSelection(.enabled)
+              }
+              if session.selfServePreviews {
+                if session.projects.isEmpty {
+                  Text(
+                    "Choose the supplied Release Team folder and approve a backup. Keep it unchanged until you see generation 1. You can then review private previews or keep backups only."
+                  ).llaSmallMuted()
+                }
+              } else {
+                Text(
+                  "Back up trusted B4 projects from this Mac to your Hub. Sync continues when you close this window."
+                )
+                .llaSmallMuted()
+              }
               findBackup
-              if session.projects.isEmpty && !session.working && session.failure == nil {
+              if !session.selfServePreviews && session.projects.isEmpty && !session.working
+                && session.failure == nil
+              {
                 Text("Browse existing backups or choose a folder to start a backup.").font(LLAFont.bodyStrong)
               }
               ForEach(session.projects) { project in
@@ -67,7 +84,9 @@
           Text(failure).font(LLAFont.small).foregroundStyle(LLA.Color.danger)
         }
         HStack(spacing: LLA.Space.s) {
-          if session.folder != nil || session.history != nil || session.backups != nil {
+          if session.folder != nil || session.history != nil || session.backups != nil
+            || session.previewReview != nil
+          {
             Button("Back") { session.back() }.buttonStyle(.llaLink).disabled(session.working)
           } else {
             Button("Browse backups") { Task { await session.browse() } }
@@ -76,16 +95,24 @@
           }
           Spacer()
           Button("Done") { dismiss() }.buttonStyle(.llaSecondary).keyboardShortcut(.cancelAction)
-          if session.selection != nil && session.restored == nil {
+          if session.previewReview != nil {
+            Button("Request previews…") { Task { await session.confirmPreview() } }
+              .buttonStyle(.llaPrimary).disabled(!session.canConfirmPreview)
+              .accessibilityIdentifier("project-preview-confirm")
+          } else if session.selection != nil && session.restored == nil {
             Button("Restore copy…") { Task { await session.restore() } }
               .buttonStyle(.llaPrimary).disabled(!session.canRestore)
               .accessibilityIdentifier("project-sync-restore")
           } else if session.history == nil && session.backups == nil && session.folder == nil {
             Button("Choose folder…") { choosing = true }.buttonStyle(.llaPrimary)
               .disabled(session.working)
+              .accessibilityIdentifier("project-sync-folder")
           } else if session.folder != nil {
-            Button("Start sync…") { Task { await session.start() } }
-              .buttonStyle(.llaPrimary).disabled(!session.canStart)
+            Button(session.selfServePreviews ? "Start backup…" : "Start sync…") {
+              Task { await session.start() }
+            }
+            .buttonStyle(.llaPrimary).disabled(!session.canStart)
+            .accessibilityIdentifier("project-sync-start")
           }
         }
       }
@@ -110,9 +137,15 @@
         Button("Pause sync") { Task { await session.stop(project) } }
         Button("Cancel", role: .cancel) {}
       } message: { project in
-        Text(
-          "Pause uploads from \(project.project). Existing snapshots and hosted deployments remain. The Hub must confirm the pause."
-        )
+        if session.selfServePreviews && (project.preview || project.generation == 1) {
+          Text(
+            "Pause uploads from \(project.project)? This project can’t start any more previews in this trial. Backups remain and existing previews can stay online until cleanup. Wait for the Hub to confirm."
+          )
+        } else {
+          Text(
+            "Pause uploads from \(project.project). Existing snapshots and hosted deployments remain. The Hub must confirm the pause."
+          )
+        }
       }
       .task {
         await session.refresh()
@@ -124,7 +157,7 @@
             return
           }
           if session.folder == nil, session.history == nil, session.backups == nil, pausing == nil, !choosing,
-            !finding, phoneProject == nil,
+            !finding, phoneProject == nil, session.previewReview == nil,
             !session.working, session.failure == nil
           {
             await session.refresh()
@@ -155,6 +188,9 @@
       VStack(alignment: .leading, spacing: LLA.Space.s) {
         Text("Back up this project").font(LLAFont.bodyStrong)
         Text(verbatim: folder.path).font(LLAFont.codeSmall).textSelection(.enabled)
+        if let origin = session.hostedOrigin {
+          Text(verbatim: origin.absoluteString).font(LLAFont.codeSmall).textSelection(.enabled)
+        }
         Text(
           "This Mac uploads eligible source, tests, project instructions, configuration and the npm lock after edits. Check those files for credentials first."
         )
@@ -164,16 +200,24 @@
         )
         .llaSmallMuted()
       }
-      LLACard(fill: .surface) {
-        VStack(alignment: .leading, spacing: LLA.Space.s) {
-          Toggle("Also request automatic private LangSmith previews", isOn: $session.preview)
-            .font(LLAFont.bodyStrong).toggleStyle(.checkbox)
+      if session.selfServePreviews {
+        LLACard(fill: .surface) {
           Text(
-            session.preview
-              ? "Previews require separate Mac approval and a grant from the Hub operator. The server builds and deploys approved edits with test access. Previews may incur charges. Publishing stays manual."
-              : "Backup only. Saving a file will not create a deployment."
-          )
-          .llaSmallMuted()
+            "Backup only. Use the unmodified test sample. Check the folder and service in the Mac approval prompt. Previews stay off until you review and approve them separately."
+          ).llaSmall()
+        }
+      } else {
+        LLACard(fill: .surface) {
+          VStack(alignment: .leading, spacing: LLA.Space.s) {
+            Toggle("Also request automatic private LangSmith previews", isOn: $session.preview)
+              .font(LLAFont.bodyStrong).toggleStyle(.checkbox)
+            Text(
+              session.preview
+                ? "Previews require separate Mac approval and a grant from the Hub operator. The server builds and deploys approved edits with test access. Previews may incur charges. Publishing stays manual."
+                : "Backup only. Saving a file will not create a deployment."
+            )
+            .llaSmallMuted()
+          }
         }
       }
     }
@@ -202,17 +246,30 @@
                 .accessibilityLabel("Pause sync for \(project.project)")
             }
           }
-          Text(ProjectSyncSummary.state(project)).font(LLAFont.smallStrong)
+          Text(ProjectSyncSummary.state(project, hosted: session.selfServePreviews)).font(
+            LLAFont.smallStrong)
           Text(verbatim: project.message).llaSmallMuted()
           Text("Project \(project.id.uuidString)").font(LLAFont.codeSmall).textSelection(.enabled)
           if let digest = project.treeSha256 {
             Text("Last snapshot \(digest)").font(LLAFont.codeSmall)
               .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
           }
-          if session.canShowPhoneCode(project) {
-            Button("Show phone code…") { phoneProject = project }
-              .buttonStyle(.llaOutline)
-              .accessibilityLabel("Show phone status code for \(project.project)")
+          if session.selfServePreviews {
+            Text(HostedProjectGuide.nextStep(project)).llaSmall()
+              .accessibilityIdentifier("project-sync-next-step")
+          }
+          HStack(spacing: LLA.Space.s) {
+            if session.canReviewPreview(project) {
+              Button("Review previews…") { session.reviewPreview(project) }
+                .buttonStyle(.llaPrimary)
+                .accessibilityLabel("Review private previews for \(project.project)")
+                .accessibilityIdentifier("project-preview-review")
+            }
+            if session.canShowPhoneCode(project) {
+              Button("Show phone code…") { phoneProject = project }
+                .buttonStyle(.llaOutline)
+                .accessibilityLabel("Show phone status code for \(project.project)")
+            }
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -246,9 +303,15 @@
       VStack(alignment: .leading, spacing: LLA.Space.m) {
         Text("View project status on iPhone").llaTitle()
         Text(verbatim: B4ProjectSummary.folder(project.project)).font(LLAFont.bodyStrong)
-        if let origin = session.phoneOrigin { Text(verbatim: origin.absoluteString).llaSmallMuted() }
+        Text(verbatim: project.id.uuidString.lowercased()).font(LLAFont.codeSmall)
+          .accessibilityLabel("Project \(project.id.uuidString.lowercased())")
+        Text("Last observed generation \(project.generation)").llaSmallMuted()
+        if let origin = session.hostedOrigin { Text(verbatim: origin.absoluteString).llaSmallMuted() }
         if let reference, session.canShowPhoneCode(project), let code = reference.read() {
-          Text("Scan in the private beta app. Keep this code private.").llaSmallMuted()
+          Text(
+            "In B4 Status, check the service, scan or enter the code, then tap View status. Keep the code private."
+          )
+          .llaSmallMuted()
           if let image = QRCode.image(for: code) {
             Image(decorative: image, scale: 1).interpolation(.none).resizable()
               .frame(width: 196, height: 196).frame(maxWidth: .infinity)
@@ -314,7 +377,7 @@
   }
 
   enum ProjectSyncSummary {
-    static func state(_ receipt: ProjectSyncReceipt) -> String {
+    static func state(_ receipt: ProjectSyncReceipt, hosted: Bool = false) -> String {
       let state =
         switch receipt.phase {
         case .watching: "Watching"
@@ -325,6 +388,10 @@
         case .stopped: "Paused"
         }
       let generation = "Generation \(receipt.generation)"
+      if hosted && receipt.generation == 0 { return "\(state) · Waiting for the first backup" }
+      if hosted && receipt.preview && receipt.phase == .pending && receipt.previewState == "disabled" {
+        return "\(state) · \(generation) · Private preview requested"
+      }
       let mode =
         receipt.preview
         ? (receipt.previewState.map { "Last preview · \($0)" } ?? "Private preview requested")

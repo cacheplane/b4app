@@ -30,6 +30,9 @@ public final class PhonePreviewStatus {
 
   private let endpoint: URL
   private let configuration: URLSessionConfiguration
+  private let instant: () -> ContinuousClock.Instant
+  @ObservationIgnored private var observed: ContinuousClock.Instant?
+  @ObservationIgnored private var deadline: ContinuousClock.Instant?
   @ObservationIgnored private var grant: HostedCodeReference?
   @ObservationIgnored private var expiry: Task<Void, Never>?
   @ObservationIgnored private var sequence = 0
@@ -39,8 +42,12 @@ public final class PhonePreviewStatus {
     self.init(origin: origin, configuration: .ephemeral)
   }
 
-  init?(origin: String, configuration: URLSessionConfiguration) {
+  init?(
+    origin: String, configuration: URLSessionConfiguration,
+    instant: @escaping () -> ContinuousClock.Instant = { .now }
+  ) {
     guard let url = HubURL.hostedOrigin(origin) else { return nil }
+    self.instant = instant
     endpoint = url.appendingPathComponent("v1/phone/status")
     configuration.httpCookieStorage = nil
     configuration.urlCredentialStorage = nil
@@ -55,6 +62,8 @@ public final class PhonePreviewStatus {
     request = nil
     expiry?.cancel()
     expiry = nil
+    observed = nil
+    deadline = nil
     grant?.erase()
     grant = nil
     checking = false
@@ -62,8 +71,16 @@ public final class PhonePreviewStatus {
     issue = nil
   }
 
+  /// A device clock behind the service must never display an observation from the future.
+  /// The continuous clock keeps aging the last observation even across sleep or a clock rollback.
+  public func observationAge(at now: Date = .now) -> Int? {
+    guard let summary, let observed else { return nil }
+    let elapsed = observed.duration(to: instant()).components.seconds
+    return max(0, Int(elapsed), Int(now.timeIntervalSince(summary.observedAt)))
+  }
+
   public func expire(at now: Date = .now) {
-    guard let summary, summary.expiresAt <= now else { return }
+    guard let summary, let deadline, summary.expiresAt <= now || instant() >= deadline else { return }
     forget()
     issue = .expired
   }
@@ -127,12 +144,18 @@ public final class PhonePreviewStatus {
         issue = .invalidResponse
         return
       }
+      let received = instant()
+      if next.observedAt != summary?.observedAt {
+        observed = received - .seconds(max(0, now.timeIntervalSince(next.observedAt)))
+      }
       if expiry == nil {
         // A slow device clock must never extend the service's remaining lifetime.
         let end = next.expiresAt
-        let remaining = min(end.timeIntervalSinceNow, end.timeIntervalSince(next.observedAt))
+        let remaining = min(end.timeIntervalSince(now), end.timeIntervalSince(next.observedAt))
+        let limit = received + .seconds(remaining)
+        deadline = limit
         expiry = Task { [weak self] in
-          try? await Task.sleep(for: .seconds(max(0, remaining)))
+          try? await Task.sleep(until: limit, clock: .continuous)
           guard !Task.isCancelled, self?.sequence == current else { return }
           self?.expire(at: end)
         }

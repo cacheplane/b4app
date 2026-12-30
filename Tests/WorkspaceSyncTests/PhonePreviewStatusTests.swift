@@ -22,15 +22,72 @@ private struct StatusFixture: Sendable {
       """)
   }
 
-  @MainActor func client() throws -> PhonePreviewStatus {
+  @MainActor func client(
+    instant: @escaping () -> ContinuousClock.Instant = { .now }
+  ) throws -> PhonePreviewStatus {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [StubProtocol.self]
-    return try #require(PhonePreviewStatus(origin: "https://\(host)", configuration: configuration))
+    return try #require(
+      PhonePreviewStatus(origin: "https://\(host)", configuration: configuration, instant: instant))
   }
 }
 
 @MainActor
 struct PhonePreviewStatusTests {
+  @Test func sleepAndClockChangesCannotRenewTheObservationOrGrant() async throws {
+    let f = StatusFixture()
+    defer { StubProtocol.unregister(host: f.host) }
+    let count = Counter()
+    StubProtocol.register(host: f.host) { _ in
+      count.increment()
+      return f.reply(observed: 30, expiry: 150)
+    }
+    var instant = ContinuousClock.now
+    let status = try f.client { instant }
+    await status.open { f.code }
+    let summary = try #require(status.summary)
+    #expect(status.observationAge(at: summary.observedAt.addingTimeInterval(-30)) == 0)
+    instant += .seconds(65)
+    #expect(status.observationAge(at: summary.observedAt.addingTimeInterval(-500)) == 65)
+    #expect(status.observationAge(at: summary.observedAt.addingTimeInterval(75)) == 75)
+    instant += .seconds(55)
+    // On resume the timer might not have run and the device clock can still be behind.
+    await status.refresh()
+    #expect(count.value == 1)
+    #expect(status.summary == nil)
+    #expect(status.observationAge() == nil)
+    #expect(status.issue == .expired)
+  }
+
+  @Test func generationMayAdvanceButAnOfflineRetryCannotRenewExpiry() async throws {
+    let f = StatusFixture()
+    defer { StubProtocol.unregister(host: f.host) }
+    var instant = ContinuousClock.now
+    let status = try f.client { instant }
+    StubProtocol.register(host: f.host) { _ in f.reply(state: "failed", observed: -40) }
+    await status.open { f.code }
+    try #require(status.summary?.previewState == .failed)
+    instant += .seconds(10)
+    StubProtocol.register(host: f.host) { _ in f.reply(generation: 3, state: "disabled", observed: 30) }
+    await status.refresh()
+    let next = try #require(status.summary)
+    #expect(next.generation == 3)
+    #expect(next.previewState == .disabled)
+    #expect(status.observationAge(at: next.observedAt) == 0)
+    instant += .seconds(70)
+    await status.refresh()
+    #expect(status.observationAge(at: next.observedAt) == 70)
+    StubProtocol.register(host: f.host) { _ in .json(429, "") }
+    await status.refresh()
+    #expect(status.summary == next)
+    #expect(status.observationAge(at: next.observedAt) == 70)
+    #expect(status.issue == .unavailable)
+    instant += .seconds(520)
+    status.expire()
+    #expect(status.issue == .expired)
+    #expect(status.summary == nil)
+  }
+
   @Test func hostedCodeAndOriginAreCheckedBeforeSendingAnything() async throws {
     let f = StatusFixture()
     defer { StubProtocol.unregister(host: f.host) }
@@ -39,7 +96,13 @@ struct PhonePreviewStatusTests {
       recorder.add(request)
       return f.reply()
     }
-    for origin in ["", "https://example.org", "http://\(f.host)", "https://\(f.host)/v1"] {
+    for origin in ["https://hub.test.b4.run", "https://preview.test.b4.run"] {
+      #expect(PhonePreviewStatus(origin: origin) != nil)
+    }
+    for origin in [
+      "", "https://example.org", "http://\(f.host)", "https://\(f.host)/v1", "https://hub.test.b4.run/",
+      "https://hub.test.b4.run.evil.example", "https://hub.test.b4.run?token=x",
+    ] {
       #expect(PhonePreviewStatus(origin: origin) == nil)
     }
     let status = try f.client()

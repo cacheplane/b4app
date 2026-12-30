@@ -3,6 +3,7 @@ import WorkspaceProtocol
 
 /// Only the Mac's authenticated HTTP client and in-process test doubles opt into this capability.
 package protocol ProjectSyncAPI: Sendable {
+  func consentProject(_ id: UUID, tree: String) async throws
   func projectWriter(_ id: UUID) async throws -> ProjectWriter
   func handoffProject(
     _ id: UUID, action: ProjectSyncHandoff.Action, request: ProjectTransfer
@@ -30,6 +31,9 @@ package struct ProjectTransfer: Encodable, Sendable {
 }
 
 extension ProjectSyncAPI {
+  package func consentProject(_ id: UUID, tree: String) async throws {
+    throw WorkspaceError(.unsupportedCapability, "This Hub does not offer private beta previews.")
+  }
   package func projectWriter(_ id: UUID) async throws -> ProjectWriter { throw Self.unsupportedTransfer }
   package func handoffProject(
     _ id: UUID, action: ProjectSyncHandoff.Action, request: ProjectTransfer

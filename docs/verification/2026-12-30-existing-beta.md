@@ -1,0 +1,50 @@
+## 2026-12-30: Prepare project sync on the existing test Hub
+
+[Decision D-422](../decisions/D-422-existing-beta.md) ·
+[Review procedure and estimate](../../Preview/hosted/INTEGRATION.md) ·
+[Rollout gates](../roadmaps/2026-12-26-B4run-projects.md)
+
+### Read-only checks
+
+The Ohio test profile identified one active Hub service. The live health
+and backup checks returned no alerts for the scheduled UTC day. The
+integration check found two subnets, private RDS and the expected existing
+HTTPS default action with the new paths available. This establishes
+baseline health only. No project task ran in AWS.
+
+### Local evidence
+
+- The Rust companion passed three unit tests and 25 registry tests on
+  disposable PostgreSQL, plus Clippy with warnings denied. The registry
+  accepted an exact retry and rejected a different account, writer,
+  project, terms and source. Two synthetic Mac registrations covered
+  handoff and recovery.
+- All ten supervisor tests passed with the local-only flag. The Release
+  Team test used the real project HTTP endpoint, object gateway and
+  restricted database role. It used simulated S3, build output and
+  LangSmith. The locally regenerated CLI package matched the reviewed
+  stage digest. A missing publication observation and replacement test
+  key recovered the same server. One edit replaced it and an over-budget
+  edit kept the backup. Pause, closed consent and empty provider inventory
+  were verified.
+- The database setup test used PostgreSQL 17 on a disposable Unix socket.
+  It rejected that target. The success and rollback checks substituted
+  the local transport for the remote TLS and port checks. They exercised
+  the actual role, schema, grant and closure statements. Five opt-in
+  restore tests used local PostgreSQL. The recovery operator has no
+  permission to export shared account data as a disposable trial.
+- XcodeGen, Swift 6 typechecking and arm64 iOS Simulator object compilation
+  passed for the status app, camera, harness and UI tests on Xcode 26.6.
+  A full Xcode build stalled before compilation. The temporary iPhone 17
+  Pro on iOS 26.5 exceeded ten minutes on first boot. Setup migration
+  failed on retry and the disposable simulator was removed.
+
+### Open gates
+
+A signed installation, linked iOS app, physical camera and lock,
+VoiceOver, offline transitions, iPad, two physical Macs and observed
+unaided onboarding remain unverified. Validate image startup, IAM,
+independent project recovery and cleanup before inviting testers.
+Activation, paid resources and credential storage need approval.
+There was no hosted database write, provider deployment, new environment,
+app distribution or production change.

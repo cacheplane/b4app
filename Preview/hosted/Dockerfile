@@ -9,12 +9,30 @@ RUN cargo build -j 4 --locked --manifest-path Preview/hub/Cargo.toml --example f
     cargo build -j 4 --locked --manifest-path Preview/hub/Cargo.toml --bin b4-project-hub && \
     strip /build/debug/examples/fixture /build/debug/b4hub /build/debug/b4-project-hub
 
-FROM node:24-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates caddy postgresql openssl curl && \
-    rm -rf /var/lib/apt/lists/* && ln -s /usr/lib/postgresql/*/bin /pg
+FROM node:24-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6 AS web-base
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates caddy openssl curl && \
+    rm -rf /var/lib/apt/lists/*
 WORKDIR /app/Preview
 COPY Preview/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund && npm cache clean --force
+
+# ECS projects only. Pin the public trust bundle from Hub/Dockerfile at build time.
+FROM web-base AS shared-web
+RUN curl --fail --silent --show-error --proto '=https' https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem \
+        -o /etc/ssl/certs/rds-global-bundle.pem && \
+    echo '90a6f1a7978a1b1b096dca6c57511ca48d3b8cf052f8e704baf358f34ea2f21b  /etc/ssl/certs/rds-global-bundle.pem' | sha256sum --check --status && \
+    chmod 0444 /etc/ssl/certs/rds-global-bundle.pem
+COPY --from=rust /build/debug/b4-project-hub /usr/local/bin/
+COPY Preview/common.mjs Preview/storage.mjs ./
+COPY Preview/hosted/shared-web.sh Preview/hosted/Shared.Caddyfile ./hosted/
+USER 10001:10001
+RUN bash -n hosted/shared-web.sh && caddy validate --config hosted/Shared.Caddyfile --adapter caddyfile
+EXPOSE 8080
+ENTRYPOINT ["bash", "hosted/shared-web.sh"]
+
+FROM web-base AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends postgresql && \
+    rm -rf /var/lib/apt/lists/* && ln -s /usr/lib/postgresql/*/bin /pg
 COPY --from=rust /build/debug/examples/fixture /build/debug/b4hub /build/debug/b4-project-hub /usr/local/bin/
 COPY Preview/*.mjs ./
 COPY Preview/build/*.mjs ./build/

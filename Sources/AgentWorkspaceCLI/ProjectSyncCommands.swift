@@ -22,8 +22,13 @@ struct ProjectSyncCommand: AsyncParsableCommand {
     @OptionGroup var global: GlobalOptions
     @Option(help: "Trusted project folder.") var project: String
     @Flag(help: "Request automatic private LangSmith previews.") var preview = false
+    @Option(help: "Opt in for this saved hosted beta project ID. Requires --preview and Mac approval.")
+    var consentProjectID: String?
 
     mutating func validate() throws {
+      if let consentProjectID, !preview || UUID(uuidString: consentProjectID) == nil {
+        throw ValidationError("Use --consent-project-id with a saved project UUID and --preview.")
+      }
       guard !project.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
         project.rangeOfCharacter(from: .controlCharacters) == nil
       else {
@@ -33,7 +38,10 @@ struct ProjectSyncCommand: AsyncParsableCommand {
 
     func run() async throws {
       await request(
-        ProjectSyncStart.self, .init(project: Server.absolute(project), preview: preview),
+        ProjectSyncStart.self,
+        .init(
+          project: Server.absolute(project), preview: preview,
+          consentProjectID: consentProjectID.flatMap(UUID.init(uuidString:))),
         json: global.json, render: summary)
     }
   }

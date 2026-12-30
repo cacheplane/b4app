@@ -18,7 +18,9 @@ import select
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
+import time
 import zipfile
 
 import pilot
@@ -244,6 +246,7 @@ def backup(s3, name, pg_env, *, bin_dir):
     require(env["PGHOST"] == "127.0.0.1" or env["PGHOST"].startswith(name + "."))
     data = _bucket(s3, name, "data")
     vault = _bucket(s3, name, "vault")
+    captured = int(time.time())
     rows, objects, dump = _snapshot(bin_dir, env)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as archive:
@@ -263,6 +266,7 @@ def backup(s3, name, pg_env, *, bin_dir):
     digest = _sha(body)
     _read(s3, vault, key, len(body), digest, version)
     return dict(
+        captured=captured,
         name=name,
         key=key,
         version=version,
@@ -272,20 +276,24 @@ def backup(s3, name, pg_env, *, bin_dir):
     )
 
 
-def restore(s3, name, receipt, pg_env, *, bin_dir, directory):
-    """Verify the offline receipt, rebuild a fresh local DB and export source by digest."""
-    env = _environment(pg_env, local_restore=True)
-    destination = Path(directory)
+def check_pin(name, receipt):
     require(
-        destination.is_absolute() and destination.parent.resolve() == destination.parent
-    )
-    require(not destination.exists() and destination.parent.stat().st_mode & 0o077 == 0)
-    require(
-        receipt["name"] == name
+        re.fullmatch(PREFIX, name)
+        and receipt["name"] == name
         and re.fullmatch(r"beta/[0-9a-f]{32}\.zip", receipt["key"])
+        and re.fullmatch(r"[0-9a-f]{64}", receipt["sha256"])
+        and type(receipt["size"]) is int
+        and 0 < receipt["size"] <= MAX_ARCHIVE
+        and type(receipt["objects"]) is int
+        and 0 <= receipt["objects"] <= MAX_FILES
+        and isinstance(receipt["version"], str)
+        and receipt["version"] not in ("", "null")
     )
-    require(receipt["version"] not in (None, "", "null"))
-    body = _read(
+
+
+def pinned_archive(s3, name, receipt):
+    check_pin(name, receipt)
+    return _read(
         s3,
         _bucket(s3, name, "vault"),
         receipt["key"],
@@ -293,6 +301,22 @@ def restore(s3, name, receipt, pg_env, *, bin_dir, directory):
         receipt["sha256"],
         receipt["version"],
     )
+
+
+def restore(s3, name, receipt, pg_env, *, bin_dir, directory, offline=None):
+    """Verify the offline receipt, rebuild a fresh local DB and export source by digest."""
+    env = _environment(pg_env, local_restore=True)
+    destination = Path(directory)
+    require(
+        destination.is_absolute() and destination.parent.resolve() == destination.parent
+    )
+    require(not destination.exists() and destination.parent.stat().st_mode & 0o077 == 0)
+    if offline is None:
+        body = pinned_archive(s3, name, receipt)
+    else:
+        check_pin(name, receipt)
+        body = offline.read(receipt["size"] + 1)
+        require(len(body) == receipt["size"] and _sha(body) == receipt["sha256"])
     # Refuse unrelated local databases or a forwarded port, even with a valid receipt.
     root = _sql(
         bin_dir,
@@ -405,17 +429,32 @@ def _record(path):
     return json.loads(path.read_text())
 
 
-def verify(folder):
+def _replace_record(path, record):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as tmp:
+        json.dump(record, tmp)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, path)
+
+
+def save_receipt(folder, receipt):
+    """Keep private version pins across retries. Never expire or overwrite an older pin."""
     pilot.private(folder)
+    check_pin(receipt["name"], receipt)
+    pins = folder / "receipts"
+    pins.mkdir(mode=0o700, exist_ok=True)
+    pilot.private(pins)
+    path = pins / (Path(receipt["key"]).stem + ".json")
+    with open(path, "x", opener=lambda p, flags: os.open(p, flags, 0o600)) as record:
+        json.dump(receipt, record)
+        record.flush()
+        os.fsync(record.fileno())
+    _replace_record(folder / "backup.json", receipt)
+
+
+def _vault(folder, receipt):
     state = _record(folder / "state")
-    receipt = _record(folder / "backup.json")
     require(receipt["name"] == state["name"], "Mismatched run and receipt")
-    tools = Path(os.environ.get("B4_BETA_PG_BIN", ""))
-    require(
-        tools.is_absolute()
-        and all(os.access(tools / cmd, os.X_OK) for cmd in ("pg_restore", "psql")),
-        "Set B4_BETA_PG_BIN to the absolute PostgreSQL 17 client bin directory",
-    )
     service = pilot.session()
     desc = pilot.inspect_stack(service, state)
     require(
@@ -425,19 +464,51 @@ def verify(folder):
         ),
         "Expected an active self-service beta stack",
     )
+    return service("s3")
+
+
+def export(folder, output):
+    """Stream only to the operator's encryption pipe, never directly to a file or TTY."""
+    require(stat.S_ISFIFO(os.fstat(output.fileno()).st_mode))
+    receipt = _record(pilot.private(folder) / "backup.json")
+    body = pinned_archive(_vault(folder, receipt), receipt["name"], receipt)
+    require(output.write(body) == len(body))
+    output.flush()
+
+
+def verify(folder, *, offline=None):
+    start = time.monotonic()
+    receipt = _record(pilot.private(folder) / "backup.json")
+    tools = Path(os.environ.get("B4_BETA_PG_BIN", ""))
+    require(
+        tools.is_absolute()
+        and all(os.access(tools / cmd, os.X_OK) for cmd in ("pg_restore", "psql")),
+        "Set B4_BETA_PG_BIN to the absolute PostgreSQL 17 client bin directory",
+    )
+    s3 = _vault(folder, receipt) if offline is None else None
     with _cluster() as (local, root):
         # Match the actual server to this exact TMPDIR before any restore.
         actual = _sql(tools, local, "SHOW data_directory;")
         require(Path(actual).parent.parent == root)
         result = restore(
-            service("s3"),
-            state["name"],
+            s3,
+            receipt["name"],
             receipt,
             local,
             bin_dir=tools,
             directory=root / "source",
+            offline=offline,
         )
-    return {"tables": result["tables"], "objects": result["objects"]}
+    # Only record success once the independent database and extracted source are gone.
+    summary = dict(
+        tables=result["tables"],
+        objects=result["objects"],
+        source="offline" if offline is not None else "vault",
+        finished=int(time.time()),
+        elapsedMs=round((time.monotonic() - start) * 1000),
+    )
+    _replace_record(folder / "recovery.json", dict(summary, sha256=receipt["sha256"]))
+    return summary
 
 
 if __name__ == "__main__":
@@ -446,19 +517,19 @@ if __name__ == "__main__":
         description="Verify one pinned backup in a temporary local database."
     )
     parser.add_argument("directory", type=Path)
-    parser.add_argument("action", choices=["restore"])
+    parser.add_argument("action", choices=["restore", "export", "offline"])
     args = parser.parse_args()
     try:
-        counts = verify(args.directory)
-    except (
-        ValueError,
-        OSError,
-        KeyError,
-        subprocess.SubprocessError,
-        zipfile.BadZipFile,
-    ) as error:
+        if args.action == "export":
+            export(args.directory, sys.stdout.buffer)
+            sys.exit(0)
+        counts = verify(
+            args.directory,
+            offline=sys.stdin.buffer if args.action == "offline" else None,
+        )
+    except Exception as error:
         # Never include PostgreSQL diagnostics, SQL text, source paths or vault payloads.
         raise SystemExit(
-            f"Restore verification failed ({type(error).__name__}). Keep the private receipt."
+            f"Backup {args.action} failed ({type(error).__name__}). Keep the private receipt."
         ) from None
     print("Verified restore and removed the local copies", json.dumps(counts))

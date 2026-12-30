@@ -76,6 +76,56 @@ class FakeS3:
 
 
 class GuardTests(unittest.TestCase):
+    def test_export_requires_a_pipe_and_a_verified_version(self):
+        folder = Path(self.enterContext(TemporaryDirectory())).resolve()
+        receipt = dict(
+            name=NAME,
+            key="beta/" + "e" * 32 + ".zip",
+            version="pinned",
+            size=len(BODY),
+            objects=1,
+            sha256=DIGEST,
+            captured=123,
+        )
+        backup.save_receipt(folder, receipt)
+        s3 = FakeS3()
+        s3.archives[receipt["key"]] = BODY
+        self.enterContext(patch.object(backup, "_vault", return_value=s3))
+        with (folder / "plaintext").open("xb") as output, self.assertRaises(ValueError):
+            backup.export(folder, output)
+        self.assertEqual((folder / "plaintext").stat().st_size, 0)
+        for valid in (True, False):
+            read_fd, write_fd = os.pipe()
+            with os.fdopen(read_fd, "rb") as reader:
+                with os.fdopen(write_fd, "wb") as writer:
+                    if valid:
+                        backup.export(folder, writer)
+                    else:
+                        s3.archives[receipt["key"]] = b"x" * len(BODY)
+                        with self.assertRaises(ValueError):
+                            backup.export(folder, writer)
+                self.assertEqual(reader.read(), BODY if valid else b"")
+
+    def test_new_backup_preserves_private_receipts_and_rejects_overwrite(self):
+        folder = Path(self.enterContext(TemporaryDirectory())).resolve()
+        first = dict(
+            name=NAME,
+            key="beta/" + "a" * 32 + ".zip",
+            version="pinned",
+            size=25,
+            objects=1,
+            sha256="3" * 64,
+            captured=123,
+        )
+        second = dict(first, key="beta/" + "b" * 32 + ".zip", captured=234)
+        backup.save_receipt(folder, first)
+        backup.save_receipt(folder, second)
+        with self.assertRaises(FileExistsError):
+            backup.save_receipt(folder, first)
+        self.assertEqual(backup._record(folder / "backup.json"), second)
+        receipts = sorted((folder / "receipts").iterdir())
+        self.assertEqual([backup._record(p) for p in receipts], [first, second])
+
     def test_scope_and_public_access(self):
         s3 = FakeS3()
         for name in ("prod", NAME + "-data", NAME + "/.."):
@@ -231,6 +281,11 @@ class IndependentRestoreTests(unittest.TestCase):
             patch.object(backup, "restore", wraps=backup.restore)
         )
         self.assertEqual(backup.verify(folder)["objects"], 1)
+        proof = backup._record(folder / "recovery.json")
+        self.assertEqual(proof["sha256"], receipt["sha256"])
+        self.assertGreaterEqual(proof["finished"], receipt["captured"])
+        self.assertGreater(proof["elapsedMs"], 0)
+        self.assertEqual(proof["source"], "vault")
         location = capture.call_args.kwargs["directory"].parent
         self.assertFalse(location.exists())
 
@@ -243,6 +298,22 @@ class IndependentRestoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "self-service"):
             backup.verify(folder)
         self.assertEqual(capture.call_count, 2)
+
+    def test_offline_drill_verifies_the_pin_without_any_cloud_or_live_host(self):
+        s3 = FakeS3()
+        receipt = backup.backup(s3, NAME, self.source, bin_dir=BIN)
+        folder = Path(self.enterContext(TemporaryDirectory())).resolve()
+        backup.save_receipt(folder, receipt)
+        payload = s3.archives[receipt["key"]]
+        s3.archives.clear()
+        with patch.object(pilot, "session", side_effect=AssertionError("cloud access")):
+            for bad in (payload[:-1], payload + b"!", b"!" + payload[1:]):
+                with self.assertRaises(ValueError):
+                    backup.verify(folder, offline=io.BytesIO(bad))
+                self.assertFalse((folder / "recovery.json").exists())
+            result = backup.verify(folder, offline=io.BytesIO(payload))
+        self.assertEqual(result["objects"], 1)
+        self.assertEqual(backup._record(folder / "recovery.json")["source"], "offline")
 
     def test_invalid_revision_never_yields_a_backup(self):
         s3 = FakeS3()

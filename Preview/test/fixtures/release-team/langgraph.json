@@ -1,0 +1,15 @@
+{
+  "graphs": {
+    "hello": "./.b4/build/hello.ts:graph",
+    "ops_striage_utoday": "./.b4/build/ops-triage_today.ts:graph",
+    "release-notes": "./.b4/build/release-notes.ts:graph"
+  },
+  "dependencies": [
+    "."
+  ],
+  "node_version": "24",
+  "auth": {
+    "path": "./.b4/build/auth.ts:auth",
+    "disable_studio_auth": true
+  }
+}

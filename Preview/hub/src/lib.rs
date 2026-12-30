@@ -35,6 +35,7 @@ use registry::{writer, Plan, Receipt, Scope};
 #[derive(Clone)]
 struct Service {
     db: Db,
+    invited: Option<(Uuid, Uuid)>,
     grants: phone::Grants,
     storage: Arc<Storage>,
     slots: Arc<Semaphore>,
@@ -194,6 +195,27 @@ fn unavailable() -> ApiError {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Consent {
+    terms: String,
+    tree_sha256: String,
+}
+
+async fn consent(
+    State(service): State<Service>,
+    caller: Caller,
+    ApiJson(request): ApiJson<Consent>,
+) -> Result<Json<Value>, ApiError> {
+    let scope = caller.scope;
+    scope
+        .consent(&service.db, &request.tree_sha256, &request.terms)
+        .await?;
+    Ok(Json(
+        json!({"projectId":scope.project,"terms":request.terms,"treeSha256":request.tree_sha256}),
+    ))
+}
+
+#[derive(Deserialize)]
 struct ProjectPath {
     project: Uuid,
     generation: Option<i64>,
@@ -216,7 +238,11 @@ impl FromRequestParts<Service> for Caller {
             .map_err(|_| ApiError::invalid_request("invalid project UUID or generation"))?;
         let account = Account::from_request_parts(parts, state).await?;
         Ok(Self {
-            scope: Scope { account, project },
+            scope: Scope {
+                account,
+                project,
+                require_offer: state.invited.is_some(),
+            },
             generation,
         })
     }
@@ -251,6 +277,12 @@ impl FromRequestParts<Service> for Account {
             .ok_or_else(ApiError::unauthorized)?;
         if device.platform != Platform::Macos {
             return Err(ApiError::forbidden("Mac registration required"));
+        }
+        if state
+            .invited
+            .is_some_and(|owner| owner != (device.org_id, device.user_id))
+        {
+            return Err(ApiError::forbidden("private beta invitation required"));
         }
         let protocol = match parts.headers.get("B4-Protocol") {
             None => ClientProtocol::LEGACY,
@@ -351,7 +383,7 @@ pub fn router(
     token: String,
     restore_token: Option<String>,
 ) -> Result<Router, &'static str> {
-    routes(db, url, token, restore_token, false)
+    routes(db, url, token, restore_token, false, None)
 }
 
 /// Explicitly opt into short-lived read-only phone grants for the hosted beta.
@@ -361,7 +393,18 @@ pub fn router_with_phone_status(
     token: String,
     restore_token: Option<String>,
 ) -> Result<Router, &'static str> {
-    routes(db, url, token, restore_token, true)
+    routes(db, url, token, restore_token, true, None)
+}
+
+/// Only the invited beta identity may use project routes on the shared test Hub.
+pub fn invited_router(
+    db: Db,
+    url: &str,
+    token: String,
+    restore_token: Option<String>,
+    owner: (Uuid, Uuid),
+) -> Result<Router, &'static str> {
+    routes(db, url, token, restore_token, true, Some(owner))
 }
 
 fn routes(
@@ -370,9 +413,11 @@ fn routes(
     token: String,
     restore_token: Option<String>,
     phone_status: bool,
+    invited: Option<(Uuid, Uuid)>,
 ) -> Result<Router, &'static str> {
     let state = Service {
         db,
+        invited,
         grants: Default::default(),
         storage: Arc::new(Storage::new(url, token, restore_token)?),
         slots: Arc::new(Semaphore::new(4)),
@@ -380,6 +425,7 @@ fn routes(
     let mut routes = Router::new();
     if phone_status {
         routes = routes
+            .route("/v1/projects/{project}/preview-consent", post(consent))
             .route("/v1/projects/{project}/phone-status", post(phone::issue))
             .route("/v1/phone/status", get(phone::read));
     }

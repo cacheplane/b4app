@@ -14,6 +14,8 @@
     private(set) var failure: String?
     private(set) var folder: URL?
     var preview = false
+    private(set) var previewReview: ProjectSyncReceipt?
+    var acceptedPreviewTerms = false
 
     struct History {
       let id: UUID
@@ -36,7 +38,7 @@
     }
 
     func choose(_ url: URL?) {
-      guard !closed, !working, history == nil, backups == nil else { return }
+      guard isCurrent, !working, history == nil, backups == nil, previewReview == nil else { return }
       folder = url
       preview = false
       failure = nil
@@ -49,7 +51,19 @@
       return DeploymentPack.localPath(folder.path)
     }
 
-    var canStart: Bool { !closed && !working && path != nil }
+    var hostedOrigin: URL? { model.signInConfiguration.hostedOrigin }
+    var selfServePreviews: Bool { model.signInConfiguration.selfServePreviews }
+
+    private var connectedToBeta: Bool {
+      guard let hostedOrigin else { return false }
+      return isCurrent && model.accountState == .signedIn && !model.relaysThroughHub
+        && model.link == .ready && model.accountStatus?.account?.hubURL == hostedOrigin.absoluteString
+    }
+
+    var canStart: Bool {
+      isCurrent && !working && path != nil && (hostedOrigin == nil || connectedToBeta)
+        && (!selfServePreviews || !preview)
+    }
 
     func refresh() async {
       if let history {
@@ -72,15 +86,62 @@
 
     func start() async {
       guard canStart, let path else { return }
-      let request = ProjectSyncStart.Params(project: path, preview: preview)
+      await start(.init(project: path, preview: preview))
+    }
+
+    /// Only the first saved backup can enter the hosted workflow. The Hub still
+    /// checks the actual files, writer, workspace, budget and availability.
+    func canReviewPreview(_ project: ProjectSyncReceipt) -> Bool {
+      selfServePreviews && connectedToBeta && failure == nil && folder == nil && history == nil
+        && backups == nil
+        && projects.contains(project) && project.phase == .saved && !project.preview
+        && project.generation == 1 && project.previewState == "disabled"
+        && project.treeSha256?.wholeMatch(of: /[0-9a-f]{64}/) != nil
+    }
+
+    func reviewPreview(_ project: ProjectSyncReceipt) {
+      guard !working, previewReview == nil, canReviewPreview(project) else { return }
+      acceptedPreviewTerms = false
+      previewReview = project
+    }
+
+    var canConfirmPreview: Bool {
+      guard let previewReview else { return false }
+      return !working && acceptedPreviewTerms && canReviewPreview(previewReview)
+    }
+
+    func confirmPreview() async {
+      guard canConfirmPreview, let project = previewReview else { return }
+      // Consume the choice once, even after a lost reply. A changed backup
+      // needs a new review. Never use a folder alone to identify the grant.
+      acceptedPreviewTerms = false
+      defer { previewReview = nil }
+      await refresh()
+      guard failure == nil, canReviewPreview(project) else {
+        if isCurrent && failure == nil { failure = Self.mismatch }
+        return
+      }
+      await start(.init(project: project.project, preview: true, consentProjectID: project.id))
+    }
+
+    private func start(_ request: ProjectSyncStart.Params) async {
       guard let receipt = await send(ProjectSyncStart.self, request) else { return }
-      guard receipt.project == path, receipt.preview == request.preview,
+      guard receipt.project == request.project, receipt.preview == request.preview,
         receipt.phase != .stopped, receipt.phase != .stopping
       else {
         failure = Self.mismatch
         return
       }
-      choose(nil)
+      if let expected = previewReview {
+        guard receipt.id == expected.id, receipt.phase == .pending, receipt.generation == expected.generation,
+          receipt.treeSha256 == expected.treeSha256, receipt.previewState == "disabled"
+        else {
+          failure = Self.mismatch
+          return
+        }
+      } else {
+        choose(nil)
+      }
       projects.removeAll { $0.id == receipt.id }
       projects.insert(receipt, at: 0)
     }
@@ -98,13 +159,8 @@
       projects[index] = result
     }
 
-    var phoneOrigin: URL? { model.signInConfiguration.hostedOrigin }
-
     func canShowPhoneCode(_ project: ProjectSyncReceipt) -> Bool {
-      guard let origin = model.signInConfiguration.hostedOrigin else { return false }
-      return isCurrent && model.accountState == .signedIn && !model.relaysThroughHub
-        && model.link == .ready && model.hostedPhoneCode != nil
-        && model.accountStatus?.account?.hubURL == origin.absoluteString
+      connectedToBeta && model.hostedPhoneCode != nil
         && projects.contains(project) && project.treeSha256 != nil && project.generation > 0
     }
 
@@ -277,7 +333,10 @@
 
     func back() {
       guard !working else { return }
-      if selection != nil {
+      if previewReview != nil {
+        previewReview = nil
+        acceptedPreviewTerms = false
+      } else if selection != nil {
         clearRestore()
       } else if history != nil {
         writer = nil
@@ -309,6 +368,8 @@
       clearRestore()
       folder = nil
       preview = false
+      previewReview = nil
+      acceptedPreviewTerms = false
       failure = nil
     }
 
@@ -346,6 +407,10 @@
         failure = nil
         return result
       case .failure(let error):
+        if C.method == .projectSyncStart, previewReview != nil {
+          failure = HostedProjectGuide.previewFailure(error.code)
+          return nil
+        }
         if C.method == .projectSyncHandoff || C.method == .projectSyncWriter {
           failure =
             switch error.code {

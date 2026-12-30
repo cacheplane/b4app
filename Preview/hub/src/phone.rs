@@ -64,7 +64,9 @@ pub(super) async fn issue(
     caller: Caller,
     ApiJson(_): ApiJson<Empty>,
 ) -> Result<Json<Value>, ApiError> {
-    let Scope { account, project } = caller.scope;
+    let Scope {
+        account, project, ..
+    } = caller.scope;
     let (registration, _, _) = inspect(&service.db, &account, project).await?;
     let device = account.device;
     let code = format!(

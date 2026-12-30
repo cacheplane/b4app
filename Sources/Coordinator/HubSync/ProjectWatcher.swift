@@ -84,6 +84,52 @@ actor ProjectWatcher {
     try journal.validateLocation(root)
     let old = records.values.first { $0.root.sameFolder(root) }
     guard old?.released != true else { throw Self.conflict }
+    if let expected = request.consentProjectID {
+      guard request.preview, HubURL.hostedOrigin(hubURL) != nil, let old, old.id == expected,
+        old.root == root, old.phase == .saved, !old.preview, old.generation == 1,
+        old.previewState == "disabled", old.pending == nil, old.unresolved == nil, let tree = old.tree
+      else { throw Self.conflict }
+      let reason = """
+        Allow automatic private LangSmith previews of \(root.path) in the US b4run workspace?
+        The reviewed Release Notes starter and changes to src/app/release-notes/index.ts may be sent.
+        Up to two submissions in the current 45-minute window, up to 30 minutes each.
+        Estimated reservation up to US$0.30. No publishing or model credentials.
+        """
+      guard await approve(reason) else {
+        throw WorkspaceError(.authRequired, "Private previews were not approved.")
+      }
+      try check()
+      let snapshot = try await root.capture()
+      try check()
+      guard records[expected] == old, snapshot.tree == tree, snapshot.policy == old.policy else {
+        throw Self.conflict
+      }
+      let api = try await client()
+      try check()
+      guard records[expected] == old else { throw Self.conflict }
+      do {
+        try await api.consentProject(expected, tree: tree)
+      } catch let error as HubError where error.status == 0 || error.status >= 500 {
+        throw WorkspaceError(
+          .endpointUnavailable, "Cannot confirm beta approval. Try the same project again.")
+      } catch {
+        throw WorkspaceError(
+          .unsupportedCapability, "Check that the reviewed starter and beta window are still eligible.")
+      }
+      try check()
+      guard records[expected] == old else { throw Self.conflict }
+      var record = Record(id: expected, root: root, preview: true, policy: old.policy)
+      record.writerGeneration = old.writerGeneration
+      record.generation = old.generation
+      record.tree = tree
+      record.previewState = "disabled"
+      record.phase = .pending
+      record.pending = .init(requestId: UUID(), tree: tree)
+      record.message = "Approved. Waiting for the Hub to queue the private preview."
+      try save(record)
+      schedule(expected)
+      return record.receipt
+    }
     if let old, old.phase != .stopped {
       guard old.root == root, old.preview == request.preview, old.phase != .stopping else {
         throw Self.active

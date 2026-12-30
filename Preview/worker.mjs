@@ -16,6 +16,7 @@ export async function run(mode, argument, env = process.env, { send = fetch, cre
   const path = required(env.B4_PREVIEW_GRANT)
   const raw = await readFile(path)
   const grant = JSON.parse(raw)
+  check(grant.offer === undefined) // only the supervisor resolves an offer and enforces consent
   const ids = [grant.org, grant.owner, grant.project]
   const report = JSON.parse(await readFile(required(env.B4_PREVIEW_REPORT)))
   const approval = validateGrant(grant, report, env.B4_PREVIEW_BUILD_IMAGE, {
