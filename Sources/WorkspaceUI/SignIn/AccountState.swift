@@ -49,7 +49,11 @@ public struct SignInConfiguration: Sendable, Equatable {
   /// "Test hub" or "Local hub"; nil for prod.
   public var badge: String?
 
-  public init(siteDomain: String, appleSignIn: Bool, badge: String?) {
+  /// Private Mac builds enroll using the bundled CLI's hidden prompt.
+  public var enrollmentOnly: Bool
+
+  public init(siteDomain: String, appleSignIn: Bool, badge: String?, enrollmentOnly: Bool = false) {
+    self.enrollmentOnly = enrollmentOnly
     self.siteDomain = siteDomain
     self.appleSignIn = appleSignIn
     self.badge = badge
@@ -685,7 +689,8 @@ extension WorkspaceModel {
       pendingRename = nil
       if replyIsCurrent { applyAccountStatus(status) }
       // A new account on the Mac is offered "Add your iPhone" once, right after naming itself.
-      if onboarding, accountState == .signedIn, accountSource == .coordinator,
+      if onboarding, !signInConfiguration.enrollmentOnly, accountState == .signedIn,
+        accountSource == .coordinator,
         WorkspaceDevice.managesWorkspace
       {
         showAddPhone = true

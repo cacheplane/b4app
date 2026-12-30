@@ -43,10 +43,12 @@ export function objectStore(client, bucket) {
     },
   }
 }
-export async function connectObjects(env = process.env) {
+export async function connectObjects(env = process.env, credentials) {
   const bucket = required(env.B4_PREVIEW_BUCKET)
   const config = { region: required(env.AWS_REGION), ignoreConfiguredEndpointUrls: true }
+  if (credentials) config.credentials = credentials
   if (env.B4_PREVIEW_LOCAL_S3) {
+    check(!credentials)
     check(/^http:\/\/127\.0\.0\.1:\d+$/.test(env.B4_PREVIEW_LOCAL_S3))
     Object.assign(config, {
       endpoint: env.B4_PREVIEW_LOCAL_S3,

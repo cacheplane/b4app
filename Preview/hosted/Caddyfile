@@ -1,0 +1,21 @@
+{
+	admin off
+	auto_https off
+}
+
+http://127.0.0.1:8083 {
+	bind 127.0.0.1
+	header Cache-Control "no-store"
+	handle /hosted-beta {
+		respond "b4-isolated-preview-v1"
+	}
+	handle /v1/projects/* {
+		request_body {
+			max_size 15728640
+		}
+		reverse_proxy 127.0.0.1:8081
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8080
+	}
+}

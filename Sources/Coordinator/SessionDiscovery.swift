@@ -84,6 +84,8 @@ extension SessionService {
     }
     let scope = try importScope(connection)
     let id = connection.id
+    // The sheet leaves a session before it lists its connection again, so nobody waits for this preview.
+    if let preview, preview.id == id { Task { await preview.worker.stop() } }
     guard scans[id] == nil, preview?.id != id, scans.count + (preview == nil ? 0 : 1) < 2 else {
       throw WorkspaceError(
         .endpointUnavailable, "Session discovery is already running. Try again shortly.",

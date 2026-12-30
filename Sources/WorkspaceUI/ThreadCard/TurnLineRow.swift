@@ -70,8 +70,8 @@ struct PlanStepRow: View {
 
   var body: some View {
     CardStepRow(
-      text: row.text, mark: CardMarkView(mark: WorkCard.Mark(row.mark)), weight: .muted, canOpen: row.canOpen,
-      open: open, toggle: toggle
+      text: row.text, mark: CardMarkView(mark: WorkCard.Mark(row.mark)), weight: .muted, time: row.time,
+      canOpen: row.canOpen, open: open, toggle: toggle
     )
     .accessibilityLabel(row.spoken)
     .accessibilityIdentifier("plan-step")
@@ -126,6 +126,35 @@ nonisolated enum CardMetrics {
   static let vertical: CGFloat = 10
   /// Under a command.
   static let underCommand: CGFloat = 6
+  /// The least width of a row that shows when its step ran as well as for how long.
+  static let trackedRow: CGFloat = 440
+}
+
+/// The whole turn as a thin line, with a bar where the step ran.
+struct StepTrack: View {
+  let time: StepTimes
+
+  static let size = CGSize(width: 120, height: 6)
+  private static let leastBar: CGFloat = 3
+
+  /// Where a stretch's bar is, never too short to see and never past either end.
+  static func bar(_ stretch: StepTimes.Stretch) -> (x: CGFloat, width: CGFloat) {
+    let width = max((stretch.to - stretch.from) * size.width, leastBar)
+    return (min(stretch.from * size.width, size.width - width), width)
+  }
+
+  var body: some View {
+    ZStack(alignment: .leading) {
+      Rectangle().fill(LLA.Color.rule).frame(height: 1)
+      ForEach(Array(time.stretches.enumerated()), id: \.offset) { _, stretch in
+        let bar = Self.bar(stretch)
+        Capsule().fill(time.isLongest ? LLA.Color.ink : LLA.Color.muted).frame(width: bar.width).offset(
+          x: bar.x)
+      }
+    }
+    .frame(width: Self.size.width, height: Self.size.height)
+    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+  }
 }
 
 /// One step: its mark, its words, and an arrow under the pointer when it opens.
@@ -135,6 +164,8 @@ struct CardStepRow<Mark: View>: View {
   let weight: WorkCard.Step.Weight
   /// Muted, at the right.
   var note: String? = nil
+  /// How long an ended step took and when it ran, at the right.
+  var time: StepTimes? = nil
   /// Never cut: what a request asks, and what is wrong.
   var isWhole = false
   let canOpen: Bool
@@ -164,13 +195,27 @@ struct CardStepRow<Mark: View>: View {
     }
   }
 
-  private var content: some View {
+  @ViewBuilder private var content: some View {
+    if let time {
+      ViewThatFits(in: .horizontal) {
+        row(time, tracked: true)
+          .frame(minWidth: CardMetrics.trackedRow, idealWidth: CardMetrics.trackedRow, maxWidth: .infinity)
+        row(time, tracked: false)
+      }
+    } else {
+      row(nil, tracked: false)
+    }
+  }
+
+  private func row(_ time: StepTimes?, tracked: Bool) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: CardMetrics.markGap) {
       mark.cardMark()
       HStack(alignment: .firstTextBaseline, spacing: LLA.Space.xs + 2) {
         Text(text)
           .font(weight == .current ? LLAFont.rowStrong : LLAFont.rowMedium)
-          .foregroundStyle(weight != .muted || hovering || open ? LLA.Color.ink : LLA.Color.muted)
+          .foregroundStyle(
+            weight != .muted || hovering || open || time?.isLongest == true ? LLA.Color.ink : LLA.Color.muted
+          )
           .contentTransition(.identity)
           .animation(CardMotion.fading, value: weight)
           .lineLimit(isWhole ? nil : weight == .current ? 2 : 1)
@@ -185,6 +230,14 @@ struct CardStepRow<Mark: View>: View {
       if let note {
         Spacer(minLength: 0)
         Text(note).font(LLAFont.small).monospacedDigit().foregroundStyle(LLA.Color.muted).fixedSize()
+      }
+      if let time {
+        Spacer(minLength: 0)
+        if tracked { StepTrack(time: time) }
+        Text(ActivityTime.clock(time.seconds)).font(LLAFont.small).monospacedDigit()
+          .foregroundStyle(time.isLongest ? LLA.Color.ink : LLA.Color.muted).fixedSize()
+          // One width for every step, so that the tracks line up.
+          .frame(minWidth: 44, alignment: .trailing)
       }
     }
     .padding(.vertical, LLA.Space.xs + 1)

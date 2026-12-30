@@ -14,8 +14,8 @@ enum SidebarMotion {
   /// The list's animation for a change of its items: the height's, which also moves the items around
   /// the one entering or leaving. Under Reduce Motion a zero-length one, so every item jumps to its
   /// place. (It is not nil: an entering item's fade runs only in an animated change.)
-  static func animation(reduceMotion: Bool) -> Animation {
-    reduceMotion ? .linear(duration: 0) : .easeOut(duration: height)
+  static func animation(reduceMotion: Bool, duration: TimeInterval = height) -> Animation {
+    reduceMotion ? .linear(duration: 0) : .easeOut(duration: duration)
   }
 
   /// An entering item's fade: 0.24 s, or 0.2 s under Reduce Motion.

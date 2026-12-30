@@ -138,7 +138,16 @@ extension DenseTranscript {
     var text: String
     var mark: TaskStepMark
     var canOpen: Bool
-    var spoken: String { "\(text), \(mark.spoken)" }
+    /// Nil where it is not known.
+    var time: StepTimes? = nil
+
+    /// "Run the sync tests, done, 1 minute 5 seconds, longest step".
+    var spoken: String {
+      [
+        text, mark.spoken, time.map { ActivityTime.words($0.seconds) },
+        time?.isLongest == true ? "longest step" : nil,
+      ].compactMap { $0 }.joined(separator: ", ")
+    }
   }
 
   /// The coordinator's note on a turn the owner gave up on, whose outcome nobody knows.
@@ -177,7 +186,9 @@ extension DenseTranscript {
       entries.append(.turnLine(line))
       if line.canOpen, open.contains(key) {
         if case .failed(let cause?) = line.ending { entries.append(.cause(group: key, cause)) }
-        entries += opened(key: key, folded: work.folded, plan: work.plan, turn: turn, open: open, rows: rows)
+        entries += opened(
+          key: key, folded: work.folded, said: work.visible, plan: work.plan, turn: turn, open: open,
+          rows: rows)
       }
     }
     return entries + systems.map(Entry.item)
@@ -229,12 +240,16 @@ extension DenseTranscript {
   /// The opened line's rows: the steps, each with its messages under it and, once it is open, its work among
   /// them; or, with no steps to file it under, the latest work.
   private static func opened(
-    key: String, folded: [DisplayItem], plan: TurnPlan?, turn: Turn?, open: Set<String>, rows: Rows
+    key: String, folded: [DisplayItem], said: [DisplayItem], plan: TurnPlan?, turn: Turn?, open: Set<String>,
+    rows: Rows
   ) -> [Entry] {
     var entries: [Entry] = []
+    let times = plan.map { StepTimes.of($0, said: said, turn: turn) } ?? [:]
     for step in plan?.steps ?? [] {
       let canOpen = step.items.contains(where: isWork)
-      entries.append(.planStep(PlanRow(id: step.id, text: step.text, mark: step.mark, canOpen: canOpen)))
+      entries.append(
+        .planStep(
+          PlanRow(id: step.id, text: step.text, mark: step.mark, canOpen: canOpen, time: times[step.id])))
       for item in step.items where open.contains(step.id) || !isWork(item) {
         entries += rows.entries(for: item, turn: turn, depth: 2)
       }

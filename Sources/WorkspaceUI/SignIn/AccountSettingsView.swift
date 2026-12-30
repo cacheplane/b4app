@@ -115,6 +115,7 @@ struct AccountSettingsContent: Equatable {
   var nameHint = AccountCopy.nameHint
   var orgName: String
   var methods: [Method]
+  var showsSignInMethods: Bool
   /// Whether `account.identities` has answered.
   var methodsLoaded: Bool
   var addPasskey = AccountCopy.addPasskey
@@ -130,6 +131,7 @@ struct AccountSettingsContent: Equatable {
     orgName = model.accountStatus?.account?.orgName ?? ""
     accountId = model.accountStatus?.account?.id
     let identities = model.identities ?? []
+    showsSignInMethods = !model.signInConfiguration.enrollmentOnly
     methodsLoaded = model.identities != nil
     // The last method can't go: the hub refuses it (`last_identity`), so the button says so first.
     methods = identities.map {
@@ -538,8 +540,10 @@ struct AccountSettingsView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: LLA.Space.xl) {
         profile(content)
-        LLASectionHead(AccountCopy.methods, intro: AccountCopy.methodsIntro)
-        methods(content)
+        if content.showsSignInMethods {
+          LLASectionHead(AccountCopy.methods, intro: AccountCopy.methodsIntro)
+          methods(content)
+        }
         if let failure = content.failure {
           Text(failure)
             .font(LLAFont.small)

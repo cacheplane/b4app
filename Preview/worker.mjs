@@ -9,7 +9,7 @@ import { langsmith } from './langsmith.mjs'
 import { validateRollback } from './rollback.mjs'
 import { connectObjects } from './storage.mjs'
 
-export async function run(mode, argument, env = process.env) {
+export async function run(mode, argument, env = process.env, { send = fetch, credentials } = {}) {
   check(['work', 'rollback', 'reconcile', 'status', 'budget', 'remove'].includes(mode))
   if (mode === 'rollback') validateRollback(argument)
   const creating = mode === 'work' || mode === 'rollback'
@@ -29,6 +29,7 @@ export async function run(mode, argument, env = process.env) {
     sha(await readFile(path)) === sha(raw) && (await credential.current())
   const config = {
     workspace: grant.workspace,
+    send,
     apiKey: credential.apiKey(),
     seed: env.B4_PREVIEW_SEED,
   }
@@ -45,7 +46,7 @@ export async function run(mode, argument, env = process.env) {
           const publisher = grant.modelTree
             ? langsmith({ ...config, modelKey: required(env.OPENAI_API_KEY) })
             : provider
-          return { publisher, store: await connectObjects(env) }
+          return { publisher, store: await connectObjects(env, credentials) }
         },
         approval,
         stillApproved,

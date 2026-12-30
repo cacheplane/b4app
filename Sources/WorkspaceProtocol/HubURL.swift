@@ -1,6 +1,9 @@
 import Foundation
 
 public enum HubURL {
+  /// Reserved for the private Mac beta's Session Manager port forward.
+  package static let hostedBeta = URL(string: "http://127.0.0.1:18083")!
+
   private static let loopbackHosts: Set<String> = ["localhost", "127.0.0.1", "::1"]
 
   /// Accepts `https://` anywhere and `http://` only for `localhost`, `127.0.0.1`, and `::1`. The

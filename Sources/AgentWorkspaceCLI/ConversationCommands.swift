@@ -496,29 +496,40 @@ struct RequestCommand: AsyncParsableCommand {
       name: .customLong("accept-session"),
       help: "Allow for the session, or always on B4: only where the request offers it.")
     var acceptSession = false
-    @Flag(help: "Decline.") var decline = false
+    @Flag(help: "Deny an approval or dismiss a question.") var decline = false
     @Option(name: .customLong("answer"), parsing: .upToNextOption, help: "questionId=value (repeatable).")
     var answers: [String] = []
 
+    func validate() throws {
+      guard [accept, acceptSession, decline, !answers.isEmpty].filter({ $0 }).count <= 1 else {
+        throw ValidationError("Choose only one of --accept, --accept-session, --decline, or --answer.")
+      }
+    }
+
+    func responseParams() throws -> RequestRespond.Params {
+      var params = RequestRespond.Params(requestId: requestId)
+      if accept { params.decision = .allowOnce }
+      if acceptSession { params.decision = .allowAlways }
+      if decline { params.decline = true }
+      if !answers.isEmpty {
+        var map: [String: [String]] = [:]
+        for pair in answers {
+          guard let equals = pair.firstIndex(of: "=") else {
+            throw WorkspaceError(.protocolInvalid, "--answer expects questionId=value, got \"\(pair)\".")
+          }
+          map[String(pair[..<equals]), default: []].append(String(pair[pair.index(after: equals)...]))
+        }
+        params.answers = map
+      }
+      if params.decision == nil, params.answers == nil, params.decline != true {
+        throw WorkspaceError(.protocolInvalid, "Pass --accept, --accept-session, --decline, or --answer.")
+      }
+      return params
+    }
+
     func run() async throws {
       do {
-        var params = RequestRespond.Params(requestId: requestId)
-        if accept { params.decision = .allowOnce }
-        if acceptSession { params.decision = .allowAlways }
-        if decline { params.decline = true }
-        if !answers.isEmpty {
-          var map: [String: [String]] = [:]
-          for pair in answers {
-            guard let equals = pair.firstIndex(of: "=") else {
-              throw WorkspaceError(.protocolInvalid, "--answer expects questionId=value, got \"\(pair)\".")
-            }
-            map[String(pair[..<equals]), default: []].append(String(pair[pair.index(after: equals)...]))
-          }
-          params.answers = map
-        }
-        if params.decision == nil, params.answers == nil, params.decline != true {
-          throw WorkspaceError(.protocolInvalid, "Pass --accept, --accept-session, --decline, or --answer.")
-        }
+        let params = try responseParams()
         let client = try await Link.open()
         let result = try await client.request(RequestRespond.self, params, options: Link.mutation())
         await client.close()

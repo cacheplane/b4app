@@ -435,6 +435,7 @@
 
     @Test func theMotionNumbers() {
       #expect(SidebarMotion.height == 0.32)
+      #expect(EnvironmentValues().cardGrowthDuration == SidebarMotion.height)
       #expect(SidebarMotion.opacity == 0.24)
       #expect(SidebarMotion.reduced == 0.2)
     }

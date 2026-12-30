@@ -324,6 +324,17 @@ struct CardButtonMarks: View {
 }
 
 extension View {
+  /// Slow down just the card, leaving the row insertion and the answer hold at normal speed.
+  @ViewBuilder func slowerCardGrowth() -> some View {
+    if let seconds = ProcessInfo.processInfo.environment["LAYOUT_CARD_GROWTH"].flatMap(TimeInterval.init),
+      seconds.isFinite, seconds > SidebarMotion.height
+    {
+      environment(\.cardGrowthDuration, seconds)
+    } else {
+      self
+    }
+  }
+
   /// Lets the phone's list catch up for `LAYOUT_CATCH_UP` seconds after Back, in place of the app's half second.
   @ViewBuilder func catchesUpForLonger() -> some View {
     if let time = ProcessInfo.processInfo.environment["LAYOUT_CATCH_UP"].flatMap(TimeInterval.init) {

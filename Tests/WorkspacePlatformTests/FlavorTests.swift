@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WorkspaceProtocol
 
 @testable import WorkspacePlatform
 
@@ -99,8 +100,36 @@ import Testing
         == Flavor.Resolution(flavor: .local, source: .bundle))
   }
 
+  @Test func hostedBundleKeepsItsOriginAndPathsDespiteInheritedSettings() throws {
+    let app = try makeApp(flavor: "hosted")
+    defer { try? FileManager.default.removeItem(at: app.root) }
+    let choice = Flavor.resolution(environment: ["B4APP_FLAVOR": "prod"], executableURL: app.executable)
+    #expect(choice == .init(flavor: .hosted, source: .bundle))
+    let paths = PlatformPaths.resolve(environment: [
+      "B4APP_FLAVOR": "hosted", "B4APP_DATA_DIR": "/prod", "B4APP_RUNTIME_DIR": "/prod",
+      "B4APP_POSTGRES_SOCKET_DIR": "/prod", "B4APP_POSTGRES_DATABASE": "prod",
+    ])
+    #expect(paths.dataDir.hasSuffix("/b4app-hosted"))
+    #expect(paths.runtimeDir.hasSuffix("/b4app-hosted"))
+    #expect(paths.postgres.dataDir == paths.dataDir + "/pg")
+    #expect(paths.postgres.database == "workspace")
+    #expect(paths.threadFoldersDir.hasSuffix("/projects-hosted"))
+  }
+
+  @Test func hostedPortIsReservedAcrossMacFlavors() throws {
+    for flavor in [Flavor.prod, .beta, .local] {
+      for base in ["http://127.0.0.1:18083", "http://localhost:18083/", "http://[::1]:18083/other"] {
+        #expect(throws: WorkspaceError.self) { try flavor.checkedHub(base) }
+      }
+      let ordinary = "http://127.0.0.1:8083"
+      #expect(try flavor.checkedHub(ordinary).absoluteString == ordinary)
+      let remote = "https://example.invalid:18083"
+      #expect(try flavor.checkedHub(remote).absoluteString == remote)
+    }
+  }
+
   @Test func rawValuesAreTheEnvironmentSpellings() {
-    #expect(Flavor.allCases.map(\.rawValue) == ["prod", "beta", "local"])
+    #expect(Flavor.allCases.map(\.rawValue) == ["prod", "beta", "local", "hosted"])
   }
 
   @Test func tableValues() {
@@ -129,6 +158,10 @@ import Testing
         flavor: .local, hubURL: "http://localhost:8080", siteDomain: "local.b4.run", appleSignIn: false,
         dirSuffix: "-local", idSuffix: ".local", urlScheme: "b4app-local", badge: "Local hub",
         macBundleId: "com.cacheplane.b4app.local", keychainGroupSuffix: ".local"),
+      Row(
+        flavor: .hosted, hubURL: "http://127.0.0.1:18083", siteDomain: "hosted.invalid", appleSignIn: false,
+        dirSuffix: "-hosted", idSuffix: ".hosted", urlScheme: "b4app-hosted", badge: "Private hosted beta",
+        macBundleId: "com.cacheplane.b4app.hosted", keychainGroupSuffix: ".hosted"),
     ]
     #expect(Set(rows.map(\.flavor)) == Set(Flavor.allCases))
     for row in rows {

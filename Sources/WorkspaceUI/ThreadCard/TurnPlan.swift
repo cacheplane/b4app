@@ -54,6 +54,14 @@ struct TurnPlan: Equatable, Sendable {
     return TurnPlan(steps: steps, loose: [])
   }
 
+  /// The step an item drawn elsewhere (the reply) was written in, by the rule that files the work; nil when none
+  /// was recorded, or the step is not this turn's.
+  func step(of item: DisplayItem) -> Step? {
+    guard let recorded = item.planStep else { return nil }
+    return steps.first { $0.index == recorded.index && $0.text == recorded.text }
+      ?? steps.first { $0.text == recorded.text } ?? steps.first { $0.index == recorded.index }
+  }
+
   /// Where a recorded step is in the list now: by its text, then, when the agent has reworded it, by its place.
   private static func place(of step: PlanStep, in steps: [TaskListDisplay.Step]) -> Int {
     if steps.indices.contains(step.index), steps[step.index].text == step.text { return step.index }

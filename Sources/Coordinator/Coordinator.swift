@@ -47,7 +47,7 @@ public struct CoordinatorOptions: Sendable {
     self.secretStore =
       secretStore
       ?? KeychainSecretStore.forCurrentProcess(
-        flavorSuffix: Flavor.current.keychainGroupSuffix)
+        service: flavor == .hosted ? "b4app-hosted" : "b4app", flavorSuffix: flavor.keychainGroupSuffix)
     self.adapterFactory = adapterFactory
     self.hubAPIFactory = hubAPIFactory
     self.legacyAdoption = legacyAdoption

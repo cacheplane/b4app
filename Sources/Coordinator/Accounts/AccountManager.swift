@@ -227,7 +227,7 @@ public actor AccountManager {
     do {
       if let row = try registry.active() {
         await restore(row)
-      } else if try registry.all().isEmpty {
+      } else if flavor != .hosted, try registry.all().isEmpty {
         try await adoptJoinedWorkspace()
       }
     } catch {
@@ -264,6 +264,7 @@ public actor AccountManager {
     // The last word on onboarding until `/v1/me` answers (the refresh below asks).
     needsOnboarding = row.needsOnboarding
     do {
+      _ = try flavor.checkedHub(row.hubURL)
       let database = try AccountScope.openDatabase(
         row: row, cluster: cluster, paths: scopeContext.paths, createIfMissing: false)
       await copyLegacySecrets(row: row, database: database)
@@ -293,6 +294,7 @@ public actor AccountManager {
         try? database.close()
         return
       }
+      _ = try flavor.checkedHub(link.url)
       // The names stay empty until `/v1/me` answers: the link holds only the org slug and the username,
       // which are not for showing.
       let adopted = AccountRow(
@@ -347,7 +349,7 @@ public actor AccountManager {
     await acquire()
     defer { release() }
     migrationObserver?(.transitionAcquired, nil)
-    let base = try HubURL.canonical(hubURL)
+    let base = try HubURL.canonical(flavor.checkedHub(hubURL).absoluteString)
     let placeholder = Self.placeholderUserId(deviceId: session.deviceId)
     let hubUserId = session.userId ?? placeholder
     // A row registered before its user id was known is this account's when the hub answered with its
@@ -565,7 +567,7 @@ public actor AccountManager {
         .protocolInvalid,
         "This Mac is signed in to \(org). Log out first, then join a hub with an enrollment code.")
     }
-    let base = try HubURL.validate(url)
+    let base = try flavor.checkedHub(url)
     let name = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !name.isEmpty else { throw WorkspaceError(.protocolInvalid, "The device name is empty.") }
     let enrolled: EnrollResponse

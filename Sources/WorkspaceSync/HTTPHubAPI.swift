@@ -19,7 +19,8 @@ public final class HTTPHubAPI: HubAPI {
   ) {
     self.baseURL = baseURL
     self.token = token
-    self.session = session
+    self.session =
+      baseURL == HubURL.hostedBeta && session === URLSession.shared ? Self.hostedSession : session
     self.client = client
   }
 
@@ -28,7 +29,11 @@ public final class HTTPHubAPI: HubAPI {
   }
 
   public func enroll(_ request: EnrollRequest, replacingToken token: String?) async throws -> EnrollResponse {
-    try await send(.post, "v1/enroll", body: request, authenticated: false, bearer: token)
+    if baseURL == HubURL.hostedBeta {
+      let facts = try await readiness()
+      guard facts.reportsActiveProtocolTwo, facts.maintenance == nil else { throw Self.tunnelUnavailable }
+    }
+    return try await send(.post, "v1/enroll", body: request, authenticated: false, bearer: token)
   }
 
   public func readiness() async throws -> HubReadiness {
@@ -286,6 +291,36 @@ public final class HTTPHubAPI: HubAPI {
     return url
   }
 
+  // Do not reuse the browser's cache, cookies or a network proxy for the private port forward.
+  private static let hostedSession: URLSession = {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.connectionProxyDictionary = [:]
+    configuration.urlCache = nil
+    configuration.urlCredentialStorage = nil
+    configuration.httpCookieStorage = nil
+    return URLSession(configuration: configuration)
+  }()
+
+  private static let tunnelUnavailable = HubError(
+    kind: "execution_error", code: "transport",
+    message: "Check the private beta tunnel and Hub readiness with Preview/hosted/mac.sh check.", status: 0)
+
+  /// A port can be reused after a Session Manager disconnect. Probe without credentials before
+  /// every request, including background retries. SSM authenticates the target, not this marker.
+  private func checkHostedTunnel() async throws {
+    let endpoint = HubURL.hostedBeta.appendingPathComponent("hosted-beta")
+    let request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+    do {
+      let (body, response) = try await session.data(for: request, delegate: HubIdentityRedirectRefusal.shared)
+      guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == endpoint,
+        body == Data("b4-isolated-preview-v1".utf8) || body == Data("b4-isolated-preview-v1\n".utf8)
+      else { throw Self.tunnelUnavailable }
+    } catch {
+      try Task.checkCancellation()
+      throw Self.tunnelUnavailable
+    }
+  }
+
   /// The header a change that needs a step-up carries its grant in (`Hub/API.md`, *Step-up*).
   static let stepUpHeader = "B4-Step-Up"
 
@@ -312,6 +347,9 @@ public final class HTTPHubAPI: HubAPI {
       request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     }
     if let stepUp { request.setValue(stepUp, forHTTPHeaderField: Self.stepUpHeader) }
+    // The token lookup may wait indefinitely for a Keychain prompt. Check only after it returns.
+    let hosted = baseURL == HubURL.hostedBeta
+    if hosted { try await checkHostedTunnel() }
 
     let data: Data
     let response: URLResponse
@@ -319,7 +357,7 @@ public final class HTTPHubAPI: HubAPI {
       if path.hasPrefix("v1/projects/") {
         let limit = path.contains("/revisions/") ? 15 * 1024 * 1024 : 128 * 1024
         (data, response) = try await projectResponse(request, limit: limit)
-      } else if confinedStatus != nil {
+      } else if hosted || confinedStatus != nil {
         (data, response) = try await session.data(for: request, delegate: HubIdentityRedirectRefusal.shared)
       } else {
         (data, response) = try await session.data(for: request)
@@ -338,7 +376,7 @@ public final class HTTPHubAPI: HubAPI {
       throw HubError(
         kind: "execution_error", code: "transport", message: "The hub's answer was not HTTP.", status: 0)
     }
-    if confinedStatus != nil, http.url?.absoluteString != request.url?.absoluteString {
+    if hosted || confinedStatus != nil, http.url?.absoluteString != request.url?.absoluteString {
       throw HubError(
         kind: "execution_error", code: "wrong_endpoint",
         message: "The hub response came from a different endpoint.", status: http.statusCode)

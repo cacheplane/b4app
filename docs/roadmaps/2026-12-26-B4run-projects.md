@@ -26,6 +26,25 @@ another submission.
 | G4 | Opt into automatic private previews. | A burst creates bounded work with test-only privileges. A failed preview leaves the published deployment alone. |
 | G5 | Trust repeat deployments. | Verify update and recovery limits, deletion, cost controls, signed builds and unaided repeat use. |
 
+## 29 December 2026 · Isolated hosted private beta
+
+[Decision D-408](../decisions/D-408-isolated-hosted-beta.md) ·
+[Operator guide](../../Preview/hosted/README.md) ·
+[Verification](../verification/2026-12-29-hosted-beta.md)
+
+| Parallel P0 workstream | Acceptance for this drill | Still required before inviting external testers |
+| --- | --- | --- |
+| Services | One test-only AWS stack with a private versioned source bucket, separate vault, migrated Hub and project tables, isolated builder, health alarm and scheduled host termination. | Separate service identities, durable Postgres, independent backups, operational alerts and a reviewed cost ceiling. |
+| Mac | A separate app identity, loopback tunnel and explicit enrollment. Exercise watcher, restore, stale-writer rejection and transfer using two Mac identities. | Notarized distribution, real account prompts and an unaided handoff on two physical Macs. |
+| Private previews | Consume a committed edit, recover an interrupted status check, skip a superseded edit, replace, roll back, refuse another attempt, pause and remove. | Durable worker supervision, per-project control credentials and billing reconciliation. Keep the worker off until explicitly authorized. |
+| Recovery | Delete and recover the synthetic source using the vault, retry interruption, refuse early expiry and verify complete erasure. | Restore after instance and database loss in an independent failure domain, rehearse natural expiry and measure recovery time. |
+
+Build and review all four paths independently. At integration, first prove isolation
+and readiness. Next back up and edit on the Mac, then reconcile and remove the
+previews. Only then transfer the writer and exercise disaster recovery. Keep
+the ledger until the provider is empty. The phone, AWS runners and deployments
+while the Mac sleeps remain deferred.
+
 ## 28 December 2026 · Local private beta
 
 [Decision D-400](../decisions/D-400-private-beta-projects.md) ·
