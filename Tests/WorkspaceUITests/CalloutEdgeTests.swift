@@ -545,6 +545,7 @@ import Testing
     @Observable final class Card {
       var tone = CalloutEdge.Tone.asks
       var asks = true
+      var presence = ListPresence()
     }
 
     private struct Probe: View {
@@ -553,10 +554,24 @@ import Testing
         Rectangle().fill(LLA.Color.surfaceRaised)
           .calloutEdge(
             arrival: nil, asksForAttention: card.asks,
-            style: CalloutEdgeStyle(tone: card.tone, radius: 10, reach: .threadCard)
+            style: CalloutEdgeStyle(tone: card.tone, radius: 10, reach: .threadCard), presence: card.presence
           )
           .padding(20)
       }
+    }
+
+    /// Under Control Center the app is not in front, and its list is still there to be seen.
+    @Test func aCardBreathesOnlyWithTheAppInFront() async throws {
+      SystemMotion.on()
+      let card = Card()
+      let screen = HostedScreen(
+        Probe(card: card), size: CGSize(width: 240, height: 140), simulatesVisibleWindow: true)
+      defer { screen.close() }
+      try await screen.until("its light breathes") { LayerMotionTests.moving(screen).count == 2 }
+      card.presence.update(active: false, now: .now)
+      try await screen.until("it stands", timeout: .seconds(5)) { LayerMotionTests.moving(screen).isEmpty }
+      card.presence.update(active: true, now: .now)
+      try await screen.until("it breathes again") { LayerMotionTests.moving(screen).count == 2 }
     }
 
     /// Once its line is up a waiting card is drawn no more: the renderer dims its light and brings it back, the

@@ -515,8 +515,7 @@ private struct CalloutEdgeModifier: ViewModifier {
       content.modifier(
         CalloutEdgeDrawing(
           frame: frame(at: max(context.date, settledAt)), style: style,
-          breath: reduceMotion
-            ? nil : (times.breathesFrom, visible && sidebarShown && !watched.presence.covered)))
+          breath: reduceMotion ? nil : (times.breathesFrom, seen)))
     }
     // Wakes once at the next phase's end, so the cadence is read again; no timer otherwise.
     .task(id: nextChange(after: now)) {
