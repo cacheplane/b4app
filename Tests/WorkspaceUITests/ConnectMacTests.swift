@@ -141,18 +141,19 @@ private func poll(_ what: String, _ condition: @MainActor () -> Bool) async {
     #expect(!mac.showsConnectMac)
   }
 
-  @Test func copyDownloadLinkCopiesSiteURL() async {
+  @Test(arguments: ["b4.run", "test.b4.run", "local.b4.run"])
+  func copyDownloadLinkCopiesSiteURL(_ site: String) async {
     var copied: [String] = []
     let held = HeldSleep()
     let state = ConnectMac(
-      siteDomain: "test.b4.run", hasCamera: true, copy: { copied.append($0) }, sleep: { await held.sleep($0) }
+      siteDomain: site, hasCamera: true, copy: { copied.append($0) }, sleep: { await held.sleep($0) }
     )
     #expect(state.copyLabel == "Get the Mac app")
-    #expect(state.downloadURL.absoluteString == "https://test.b4.run/app/download")
+    #expect(state.downloadURL.absoluteString == "https://\(site)/app")
 
     let tap = Task { await state.copyDownloadLink() }
     await poll("the copy") { !copied.isEmpty }
-    #expect(copied == ["https://test.b4.run/app/download"])
+    #expect(copied == ["https://\(site)/app"])
     #expect(state.copyLabel == "Copied")
     // For two seconds.
     await poll("the wait") { held.asked == [.seconds(2)] }
@@ -185,7 +186,7 @@ private func poll(_ what: String, _ condition: @MainActor () -> Bool) async {
     state.openHelp()
     #expect(state.help?.url.absoluteString == "https://test.b4.run/app/help/iphone")
     #expect(beta.iPhoneHelpURL == state.help?.url)
-    #expect(beta.downloadURL.absoluteString == "https://test.b4.run/app/download")
+    #expect(beta.downloadURL.absoluteString == "https://test.b4.run/app")
   }
 
   @Test func scanTheCodeNeedsACamera() {

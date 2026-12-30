@@ -16,7 +16,7 @@ public enum ConnectMacCopy {
   /// The sheet's passkey row (the Mac's button stays `SignInCopy.passkey`).
   public static let passkey = "Sign in with a passkey"
   public static let enroll = "Use an enrollment code"
-  /// Copies `https://<site>/app/download`, then reads `copied` for two seconds.
+  /// Copies `https://<site>/app`, then reads `copied` for two seconds.
   public static let getMacApp = "Get the Mac app"
   public static let copied = "Copied"
   public static let help = "Help"
