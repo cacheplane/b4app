@@ -557,6 +557,8 @@ import Testing
             style: CalloutEdgeStyle(tone: card.tone, radius: 10, reach: .threadCard), presence: card.presence
           )
           .padding(20)
+          // GitHub's Macs have Reduce Transparency on, and there a card has no light around it.
+          .environment(\._accessibilityReduceTransparency, false)
       }
     }
 

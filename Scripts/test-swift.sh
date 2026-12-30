@@ -18,16 +18,19 @@ usage() {
 # deadline of a concurrent phone list test. Keep it with discovery too.
 discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)Tests|^WorkspaceUITests\.(ImportJourneyTests|SessionBrowserTests|MirrorModelTests|SidebarActionsTests)|^CoordinatorTests\.SessionDiscoveryTests'
 
-# These tests follow a movement frame by frame. Even the bounded discovery
+# These tests follow the Mac card frame by frame. Even the bounded discovery
 # batch kept its main thread busy for an entire animation on a hosted Mac.
-motion='^WorkspaceUITests\.(ThreadCardViewTests|CalloutEdgeWindowTests|LayerMotionTests|NewThreadHorizonTests)/'
+motion='^WorkspaceUITests\.ThreadCardViewTests/'
+# These turn motion on for their whole process (SystemMotion.on), and draw enough to slow the card's frames when
+# they run before them, so they have a process of their own.
+movement='^WorkspaceUITests\.(CalloutEdgeWindowTests|LayerMotionTests|NewThreadHorizonTests|ProjectCapsulesViewTests)/'
 # These fixtures need prompt main actor turns for network replies and layout.
 # Keep them away from the sidebar press loop and the larger UI batch.
 deadlines='^WorkspaceSyncTests\.PhonePreviewStatusTests/|^WorkspaceUITests\.(PhoneListViewsTests/|TranscriptScrollTests/openingAStepLeavesItsRowWhereItWas)'
 # Both version probes must fire a 200 ms timer before a five-second fake CLI exits.
 deadlines+='|^(ClaudeAdapterTests\.ClaudeInspectorTests|CodexAdapterTests\.CodexInspectorTests)/aVersionThatDoesNotAnswerIsNotIncompatible\('
 database='^(WorkspaceStorageTests|CoordinatorTests)\.'
-already_run="$database|$discovery|$motion|$deadlines"
+already_run="$database|$discovery|$motion|$movement|$deadlines"
 
 if [[ $# == 1 && $1 == --ci ]]; then
   status=0
@@ -37,6 +40,8 @@ if [[ $# == 1 && $1 == --ci ]]; then
     swift test --skip-build --filter "$discovery" || status=1
   SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 \
     swift test --skip-build --filter "$motion" || status=1
+  SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 \
+    swift test --skip-build --filter "$movement" || status=1
   SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2 \
     swift test --skip-build --filter "$deadlines" || status=1
   # Serialized suites still share the main actor with other suites. Leave room
@@ -59,5 +64,6 @@ fi
 swift test -j "$jobs" --filter "$database" --skip "$discovery"
 swift test --skip-build --filter "$discovery"
 SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 swift test --skip-build --filter "$motion"
+SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 swift test --skip-build --filter "$movement"
 swift test --skip-build --filter "$deadlines"
 swift test --skip-build --skip "$already_run"
