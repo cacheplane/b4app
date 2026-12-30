@@ -282,7 +282,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(builds.count("if: success() && github.event_name == 'push'"), 2)
         self.assertIn("smoke: ${{ steps.smoke.outcome }}", builds)
         self.assertIn("id: smoke\n        if: >-\n          !cancelled() && needs.scope.outputs.apps", builds)
-        self.assertIn("if: always() && needs.scope.outputs.apps != 'false'", builds)
+
+    def test_cancelled_pr_workers_skip_artifacts_but_keep_teardown(self):
+        guard = "(github.event_name != 'pull_request' || !cancelled())"
+        for job, artifact, scope in [
+                ("b4-runtime", "b4-runtime-aimock-results", ""),
+                ("app-builds", "macos-smoke-results", " && needs.scope.outputs.apps != 'false'"),
+                ("ios-layout", "ios-layout-results", " && needs.scope.outputs.layout != 'false'")]:
+            steps = self.jobs[job].split("      - ")
+            upload, = [step for step in steps if "name: " + artifact + "\n" in step]
+            self.assertIn("if: " + guard + scope + "\n", upload)
+        self.assertIn("Stop the Hub test database\n        if: always()", self.jobs["hub"])
 
     def test_a_push_to_main_is_never_cancelled_by_the_next(self):
         # Main's runs save the build caches at their end; a later merge must not cancel them first.

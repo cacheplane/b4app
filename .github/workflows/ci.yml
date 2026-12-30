@@ -83,8 +83,10 @@ jobs:
         run: npm ci --prefix Tests/B4Runtime --ignore-scripts --no-audit --no-fund
       - name: Run real B4 runtime integration cases
         run: npm test --prefix Tests/B4Runtime
+      # Keep diagnostics on failures, but let cancelled PRs release the worker.
+      # The same rule applies to the Mac screenshots, traces and result bundles.
       - name: Save synthetic B4 runtime artifacts
-        if: always()
+        if: (github.event_name != 'pull_request' || !cancelled())
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: b4-runtime-aimock-results
@@ -338,7 +340,7 @@ jobs:
         run: python3 Scripts/ci_resources.py macOS-smoke ./Scripts/test-macos-smoke.sh B4APP_SMOKE_DESKTOP_WIDTH=1000 -clonedSourcePackagesDirPath .spm
       - &upload-smoke
         name: Save macOS screenshots and test results
-        if: always() && needs.scope.outputs.apps != 'false'
+        if: (github.event_name != 'pull_request' || !cancelled()) && needs.scope.outputs.apps != 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-smoke-results
@@ -446,7 +448,7 @@ jobs:
         # its main thread stalled and when each touch reached it, to read a failed gesture test by.
         # Request a trace for missing results, skips and successful retries (D-297).
         if: >-
-          always() && needs.scope.outputs.layout != 'false' && steps.simulator.outputs.udid != '' &&
+          (github.event_name != 'pull_request' || !cancelled()) && needs.scope.outputs.layout != 'false' && steps.simulator.outputs.udid != '' &&
           (steps.layout-tests.outcome != 'success' || steps.layout-tests.outputs.clean != 'true')
         env:
           B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
@@ -455,7 +457,7 @@ jobs:
         run: python3 Scripts/collect_layout_trace.py "$B4APP_LAYOUT_SIMULATOR_UDID"
       - &upload-layout
         name: Save iOS layout screenshots and test results
-        if: always() && needs.scope.outputs.layout != 'false'
+        if: (github.event_name != 'pull_request' || !cancelled()) && needs.scope.outputs.layout != 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-layout-results
