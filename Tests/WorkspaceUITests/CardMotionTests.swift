@@ -525,10 +525,10 @@
     @Test func aStepAskedForComesIntoViewInTheCard() async throws {
       let items = [F.user()] + Self.commands + [F.runs("now", "sleep 9", status: "inProgress", step: nil)]
       let model = try await model([F.turn()], items)
-      let screen = try await screen(model)
+      let screen = motionScreen(model)
       defer { screen.close() }
       try await screen.until("the card") { screen.has("card-doing") }
-      try await Task.sleep(for: .milliseconds(300))
+      try await prepareToFollow(screen)
       model.transcriptReveal = TranscriptReveal(threadId: "t1", itemId: "k15", serial: 1)
       try await screen.until("its row") {
         guard let card = frame(screen, "turn-card"), let row = text(screen, "Completed, echo 15,") else {
@@ -538,7 +538,8 @@
       }
       try await Task.sleep(for: .milliseconds(700))
       let card = try #require(frame(screen, "turn-card"))
-      #expect(card.contains(try #require(text(screen, "Completed, echo 15,"))))
+      let row = try #require(text(screen, "Completed, echo 15,"))
+      #expect(card.contains(row), "card \(card), row \(row)")
       await model.disconnect()
     }
 
