@@ -3,7 +3,8 @@ import notify
 
 /// The iPhone's composer is Liquid Glass (D-288): a glass capsule holding the draft and its round
 /// control. In a thread a glass ＋ beside it holds the model and the permission. On a new thread there is no
-/// ＋: the folder, the runtime and model, and the permission are small menus under the field.
+/// ＋: the folder, the runtime and model, and the permission are small menus on a line inside the field, there once
+/// the owner starts.
 final class GlassComposerTests: XCTestCase {
   private static let largestStandardText = "UICTContentSizeCategoryXXXL"
   private static let largestText = "UICTContentSizeCategoryAccessibilityXXXL"
@@ -120,14 +121,76 @@ final class GlassComposerTests: XCTestCase {
     XCTAssertTrue(environment.disappears(within: 10), "Choosing closes the sheet")
   }
 
-  /// The new-thread screen, ready to be touched. It takes the cursor as it opens, so the keyboard carries
-  /// the field and its choices up. XCTest fails a test that asks whether an element can be hit while it
-  /// moves ("Failed to determine hittability"), so the row is at rest over the keyboard first.
+  /// The new-thread screen, started and ready to be touched. It takes the cursor as it opens, so the keyboard
+  /// carries the field up. XCTest fails a test that asks whether an element can be hit while it moves ("Failed to
+  /// determine hittability"), so all is still over the keyboard first.
   @MainActor private func newThread(_ app: XCUIApplication) {
-    XCTAssertTrue(app.navigationBars.staticTexts["New thread"].appears(within: 60))
-    XCTAssertTrue(app.buttons["picker-place"].appears(within: 10), "The choices are under the field")
-    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
+    newThreadAtRest(app)
+    // A letter typed and taken back starts the page. (A tap in a field that has the cursor also opens iOS's own
+    // paste menu, which the next touch only closes.)
+    editor(app).typeText("a")
+    editor(app).typeText(XCUIKeyboardKey.delete.rawValue)
+    XCTAssertTrue(app.buttons["picker-place"].appears(within: 10), "The choices are in the field")
     _ = settledFrame(app.buttons["picker-place"])
+  }
+
+  /// The new-thread screen as it opens.
+  @MainActor private func newThreadAtRest(_ app: XCUIApplication) {
+    XCTAssertTrue(app.navigationBars["New thread"].appears(within: 60))
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
+    _ = settledFrame(editor(app))
+  }
+
+  /// At rest there is the greeting in the bar and the field. A tap in the field brings the three choices into its
+  /// glass, beside Send and over the keyboard; a tap on the empty space takes them and the keyboard away and keeps
+  /// the words.
+  @MainActor func testTheOptionsComeIntoTheField() {
+    let app = newThreadOverTabs(atRest: true)
+    defer { app.terminate() }
+    let greeting = app.navigationBars.staticTexts["new-thread-greeting"]
+    XCTAssertTrue(greeting.exists && greeting.label.hasPrefix("New thread. "), greeting.label)
+    expectNoChoices(app, "At rest")
+    shot(app, "new-thread-rest")
+    let keyboard = settledFrame(app.keyboards.firstMatch).minY
+    let line = editor(app).frame
+    editor(app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    XCTAssertTrue(app.buttons["picker-permission"].appears(within: 10), "A tap in the field")
+    let place = settledFrame(app.buttons["picker-place"])
+    let send = app.buttons["send"].frame
+    XCTAssertLessThan(editor(app).frame.minY, line.minY - 20, "The field grew upward")
+    for id in Self.choices {
+      let frame = app.buttons[id].frame
+      XCTAssertGreaterThanOrEqual(frame.minY, editor(app).frame.maxY - 1, id)
+      XCTAssertLessThanOrEqual(frame.maxY, send.maxY + 0.5, "\(id) is in the glass")
+      XCTAssertLessThanOrEqual(frame.maxX, send.minX + 0.5, "\(id) is beside Send")
+      XCTAssertEqual(frame.midY, place.midY, accuracy: 0.5, id)
+    }
+    XCTAssertLessThanOrEqual(send.maxY, keyboard)
+    shot(app, "new-thread-started")
+    editor(app).typeText("Hello")
+    // The first tap may only close iOS's paste menu.
+    for _ in 0..<2 where app.keyboards.firstMatch.exists {
+      emptySpace(app).tap()
+      _ = app.keyboards.firstMatch.disappears(within: 3)
+    }
+    expectKeyboardDown(app, "The empty space")
+    expectNoChoices(app, "Rewound")
+    XCTAssertEqual(editor(app).value as? String, "Hello", "The words stay")
+    writeAgain(app)
+    XCTAssertTrue(app.buttons["picker-place"].appears(within: 10), "A tap starts it again")
+  }
+
+  /// "Start in" takes the keyboard and gives it back, and a longer draft keeps the choices at the field's foot.
+  @MainActor func testChoosingAFolderDoesNotRewind() {
+    let app = launch("new-thread")
+    defer { app.terminate() }
+    newThread(app)
+    chooseEnvironment(app)
+    XCTAssertTrue(hittable(app.buttons["picker-place"]), "The choices stay")
+    editor(app).typeText("One\nTwo\nThree")
+    let place = settledFrame(app.buttons["picker-place"])
+    XCTAssertGreaterThanOrEqual(place.minY, editor(app).frame.maxY - 1, "Under three lines")
+    for id in Self.choices { XCTAssertTrue(hittable(app.buttons[id]), id) }
   }
 
   @MainActor func testNewThreadComposerShowsItsChoices() {
@@ -139,7 +202,7 @@ final class GlassComposerTests: XCTestCase {
       for id in Self.choices {
         XCTAssertTrue(hittable(app.buttons[id]), id)
         XCTAssertGreaterThanOrEqual(app.buttons[id].frame.height, 44, id)
-        XCTAssertGreaterThanOrEqual(app.buttons[id].frame.minY, editor(app).frame.maxY, id)
+        XCTAssertGreaterThanOrEqual(app.buttons[id].frame.minY, editor(app).frame.maxY - 1, id)
       }
       XCTAssertEqual(
         Self.choices.map { app.buttons[$0].label }, ["Folder", "Runtime and model", "Permissions"])
@@ -179,8 +242,8 @@ final class GlassComposerTests: XCTestCase {
     expect(app, ["Layout environment", "Codex, GPT-6.3-Astra", "As configured"], "The first provider again")
   }
 
-  /// On a 375 pt phone with long names the folder has a line of its own, over the other two.
-  @MainActor func testLongNamesPutTheFolderOnItsOwnLine() {
+  /// On a 375 pt phone with long names the three share the field's line, none over another or over Send.
+  @MainActor func testLongNamesShareTheFieldsLine() {
     let app = launch("model-picker", extra: ["LAYOUT_WIDTH": "375", "LAYOUT_LONG_PLACE": "1"])
     defer { app.terminate() }
     newThread(app)
@@ -193,9 +256,11 @@ final class GlassComposerTests: XCTestCase {
       choose(app, permission, from: "picker-permission")
       expect(app, ["customer-portal-billing-service", "\(provider), \(name)", permission], permission)
       let frames = Self.choices.map { app.buttons[$0].frame }
-      XCTAssertLessThanOrEqual(frames[0].maxY, frames[1].minY + 0.5, "The folder is over the others")
-      XCTAssertEqual(frames[1].midY, frames[2].midY, accuracy: 0.5, "The others share a line")
-      XCTAssertLessThanOrEqual(frames[1].maxX, frames[2].minX)
+      XCTAssertEqual(frames[0].midY, frames[1].midY, accuracy: 0.5, "One line")
+      XCTAssertEqual(frames[1].midY, frames[2].midY, accuracy: 0.5, "One line")
+      XCTAssertLessThanOrEqual(frames[0].maxX, frames[1].minX + 0.5)
+      XCTAssertLessThanOrEqual(frames[1].maxX, frames[2].minX + 0.5)
+      XCTAssertLessThanOrEqual(frames[2].maxX, app.buttons["send"].frame.minX + 0.5)
       for frame in frames {
         XCTAssertGreaterThanOrEqual(frame.minX, edge)
         XCTAssertLessThanOrEqual(frame.maxX, edge + 375)
@@ -205,9 +270,9 @@ final class GlassComposerTests: XCTestCase {
     }
   }
 
-  /// At every standard text size, on a 375 pt phone and a 402 pt one, the model and the permission are
-  /// as wide as they are with nothing beside them: neither is cut, and all three stay in the row.
-  @MainActor func testStandardTextCutsNeitherModelNorPermission() throws {
+  /// At every standard text size, on a 375 pt phone and a 402 pt one, all three stay in the line's room, and a
+  /// permission that never asks is as wide as it is with nothing beside it: its words are never cut.
+  @MainActor func testStandardTextNeverCutsAPermissionThatNeverAsks() throws {
     let app = launch("choices-fit", extra: ["LAYOUT_LONG_PLACE": "1"])
     defer { app.terminate() }
     let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'fit '"))
@@ -224,9 +289,10 @@ final class GlassComposerTests: XCTestCase {
       let name = element.identifier
       func width(_ id: String) -> CGFloat { find(id, in: element)?.frame.width ?? .nan }
       let row = find("composer-choices", in: element)?.frame ?? .null
-      XCTAssertEqual(width("picker-runtime"), width("alone-runtime"), accuracy: 0.5, "\(name): the model")
-      XCTAssertEqual(
-        width("picker-permission"), width("alone-permission"), accuracy: 0.5, "\(name): the permission")
+      if !name.contains("defaults") {
+        XCTAssertEqual(
+          width("picker-permission"), width("alone-permission"), accuracy: 0.5, "\(name): the permission")
+      }
       for id in Self.choices {
         let frame = find(id, in: element)?.frame ?? .null
         XCTAssertTrue(row.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(name): \(id) \(frame) in \(row)")
@@ -579,9 +645,8 @@ final class GlassComposerTests: XCTestCase {
     // The cursor never left the field.
     editor(app).typeText("b")
     XCTAssertEqual(editor(app).value as? String, "ab")
-    let words = headline(app)
-    point(app, words.midX, words.midY).tap()
-    expectKeyboardDown(app, "The headline")
+    point(app, app.frame.midX, app.navigationBars.firstMatch.frame.maxY + 20).tap()
+    expectKeyboardDown(app, "The empty space")
     XCTAssertTrue(hittable(app.buttons["send"]) && app.buttons["send"].isEnabled, "Send can be pressed")
     app.buttons["send"].tap()
     XCTAssertTrue(
@@ -619,17 +684,16 @@ final class GlassComposerTests: XCTestCase {
     return rows
   }
 
-  /// A tap beside the `/` list puts the keyboard away and leaves the list, as in a thread, with the choices
-  /// under the field.
+  /// A tap beside the `/` list puts the keyboard away and the page to rest, and leaves the list, as in a thread.
   @MainActor private func checkTapBesideTheList(
     _ app: XCUIApplication, _ card: CGRect, line: UInt = #line
   ) {
     point(app, card.minX - 10, card.midY).tap()
     expectKeyboardDown(app, "Beside the list", line: line)
-    checkTabsUnderTheChoices(app, line: line)
+    checkTabsUnderTheField(app, line: line)
     let list = app.descendants(matching: .any)["slash-completions"]
     XCTAssertTrue(list.exists, "The list stays", line: line)
-    for id in Self.choices { XCTAssertTrue(hittable(app.buttons[id]), id, line: line) }
+    expectNoChoices(app, "Beside the list", line: line)
     XCTAssertLessThanOrEqual(settledFrame(list).maxY, editor(app).frame.minY, line: line)
     shot(app, "slash-keyboard-down")
   }
@@ -716,27 +780,23 @@ final class GlassComposerTests: XCTestCase {
 
   /// The new-thread screen over two open tabs, the keyboard up.
   @MainActor private func newThreadOverTabs(
-    size: String? = nil, extra: [String: String] = [:]
+    size: String? = nil, extra: [String: String] = [:], atRest: Bool = false
   ) -> XCUIApplication {
     let app = launch(
       "new-thread", size: size, extra: ["LAYOUT_TABS": "thread-1,thread-2"].merging(extra) { $1 })
-    newThread(app)
+    if atRest { newThreadAtRest(app) } else { newThread(app) }
     return app
-  }
-
-  @MainActor private func headline(_ app: XCUIApplication) -> CGRect {
-    app.staticTexts["Let's get started"].frame
   }
 
   @MainActor private func point(_ app: XCUIApplication, _ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
     app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
   }
 
-  /// The middle of the empty space, between the navigation bar, or a notice under it, and the headline.
+  /// The middle of the empty space, between the navigation bar, or a notice under it, and the field.
   @MainActor private func emptySpace(_ app: XCUIApplication) -> XCUICoordinate {
     let notice = app.descendants(matching: .any)["host-notice"].firstMatch
     let top = notice.exists ? notice.frame.maxY : app.navigationBars.firstMatch.frame.maxY
-    return point(app, app.frame.midX, (top + headline(app).minY) / 2)
+    return point(app, app.frame.midX, (top + editor(app).frame.minY) / 2)
   }
 
   @MainActor private func drag(
@@ -754,10 +814,22 @@ final class GlassComposerTests: XCTestCase {
     XCTAssertTrue(strip.appears(within: 10), "\(step): the tabs show", line: line)
   }
 
-  /// The open tabs are at rest under the row of choices, on the screen.
-  @MainActor private func checkTabsUnderTheChoices(_ app: XCUIApplication, line: UInt = #line) {
+  /// The choices cannot be pressed. They are not spoken either, which XCTest cannot tell: it lists what is hidden.
+  @MainActor private func expectNoChoices(_ app: XCUIApplication, _ step: String, line: UInt = #line) {
+    for id in Self.choices {
+      let gone = NSPredicate { choice, _ in !((choice as? XCUIElement)?.isHittable ?? false) }
+      let wait = XCTNSPredicateExpectation(predicate: gone, object: app.buttons[id])
+      XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 5), .completed, "\(step): \(id)", line: line)
+    }
+  }
+
+  /// The open tabs are at rest under the field, on the screen.
+  @MainActor private func checkTabsUnderTheField(_ app: XCUIApplication, line: UInt = #line) {
     let tabs = settledFrame(app.descendants(matching: .any)["tab-strip"].firstMatch)
-    XCTAssertLessThanOrEqual(app.buttons["picker-permission"].frame.maxY, tabs.minY, line: line)
+    // The one control, by the name it has while the `/` list shows.
+    let control = app.buttons.matching(NSPredicate(format: "identifier IN {'send', 'slash-choose'}"))
+      .firstMatch
+    XCTAssertLessThanOrEqual(control.frame.maxY, tabs.minY, line: line)
     XCTAssertLessThanOrEqual(tabs.maxY, app.frame.maxY, line: line)
   }
 
@@ -818,11 +890,10 @@ final class GlassComposerTests: XCTestCase {
     return actions
   }
 
-  /// A tap on the empty space or the headline puts the keyboard away and keeps the draft, and so do a drag down
-  /// from either, a drag so short that it is a tap, and an action on the field for VoiceOver, there only while
-  /// the field has the cursor. A longer drag up or sideways, or one that starts on the notice, the field or a
-  /// choice, does not, nor does a menu left by a tap beside it. The menus and the "Start in" sheet leave it down
-  /// too. The field brings it back, and a swipe right is still Back.
+  /// A tap on the empty space puts the keyboard away and keeps the draft, and so do a drag down from it, a drag so
+  /// short that it is a tap, and an action on the field for VoiceOver, there only while the field has the cursor. A
+  /// longer drag up or sideways, or one that starts on the notice, the field or a choice, does not, nor does a menu
+  /// left by a tap beside it. The field brings it back, and a swipe right is still Back.
   @MainActor func testATapOrADragDownPutsTheNewThreadsKeyboardAway() {
     // Once a folder is chosen, with a line at the top that its Mac is offline.
     let app = newThreadOverTabs(extra: ["LAYOUT_NOTICE": "host-offline"])
@@ -831,19 +902,17 @@ final class GlassComposerTests: XCTestCase {
     shot(app, "new-thread-keyboard-up")
     emptySpace(app).tap()
     expectKeyboardDown(app, "The empty space")
-    checkTabsUnderTheChoices(app)
+    checkTabsUnderTheField(app)
     XCTAssertEqual(editor(app).value as? String, "Hello", "The draft stays")
     shot(app, "new-thread-keyboard-down")
     var actions = fieldActions(app)
     XCTAssertFalse(actions.contains("Hide keyboard"), actions)
-    choose(app, "Read only", from: "picker-permission")
-    expect(app, ["No folder", "Codex, Default", "Read only"], "A choice with the keyboard down")
+    writeAgain(app)
     chooseEnvironment(app)
     let notice = app.descendants(matching: .any)["host-notice"].firstMatch
     XCTAssertTrue(notice.appears(within: 10))
-    pause(afterLookStartedAt: .now, atLeast: 1)
-    expectKeyboardDown(app, "The menu and the sheet leave the keyboard down")
-    writeAgain(app)
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The sheet gives the keyboard back")
+    _ = settledFrame(editor(app))
     editor(app).typeText("!")
     XCTAssertEqual(editor(app).value as? String, "Hello!", "The cursor is back after the draft")
 
@@ -859,12 +928,11 @@ final class GlassComposerTests: XCTestCase {
     checkKeyboardStays(app, at: top, "A tap on the notice")
     drag(line, 0, 60, .default)
     checkKeyboardStays(app, at: top, "Down from the notice")
-    let words = headline(app)
-    let space = point(app, app.frame.midX, (noticeFrame.maxY + words.minY) / 2)
-    let onHeadline = point(app, words.midX, words.midY)
+    let middle = (noticeFrame.maxY + editor(app).frame.minY) / 2
+    let space = point(app, app.frame.midX, middle)
+    let left = point(app, app.frame.width * 0.3, middle + 20)
     for (from, dx, dy, step) in [
-      (space, -60, 5, "Sideways"), (onHeadline, -150, 10, "Sideways on the headline"),
-      (onHeadline, 0, -60, "Up"),
+      (space, -60, 5, "Sideways"), (space, -150, 10, "Far sideways"), (left, 0, -60, "Up"),
       (editor(app).coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5)), 0, 60, "From the field"),
     ] as [(XCUICoordinate, CGFloat, CGFloat, String)] {
       drag(from, dx, dy, .default)
@@ -885,14 +953,14 @@ final class GlassComposerTests: XCTestCase {
     expectKeyboardStays(app, at: top, "A menu left")
 
     // What puts it away. A finger that hardly moves is a tap, as in a thread, whichever way it went: the drags
-    // down are longer than that. `testTheSlashListAtTheLargestText` taps the headline.
+    // down are longer than that.
     actions = fieldActions(app)
     XCTAssertTrue(actions.contains("Hide keyboard"), actions)
     for (step, away) in [
       ("VoiceOver's action", { notify_post("com.cacheplane.b4app.layout.run-hide-keyboard") }),
       ("A tap that slid up", { self.drag(space, 0, -15) }),
-      ("A tap that slid sideways", { self.drag(onHeadline, -15, 0) }),
-      ("Down from the headline", { self.drag(onHeadline, 0, 100) }),
+      ("A tap that slid sideways", { self.drag(left, -15, 0) }),
+      ("Straight down", { self.drag(left, 0, 100) }),
       ("Down from the empty space", { self.drag(space, 10, 150) }),
     ] as [(String, () -> Void)] {
       away()
@@ -900,7 +968,7 @@ final class GlassComposerTests: XCTestCase {
       writeAgain(app, "after: \(step)")
     }
     XCTAssertEqual(editor(app).value as? String, "Hello!", "The draft stays")
-    swipeBack(app, fromX: app.frame.width * 0.15, y: words.midY)
+    swipeBack(app, fromX: app.frame.width * 0.15, y: middle)
     XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 10), "A swipe right goes back")
   }
 

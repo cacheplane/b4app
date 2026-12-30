@@ -145,7 +145,7 @@ final class BannerLayoutTests: XCTestCase {
   }
 
   /// The composer's glass: in a thread the ＋ at the page's 16 pt gutter and the capsule after it, with no
-  /// row of choices; on a new thread no ＋, the capsule at the gutter, and the choices under it. Either way
+  /// row of choices; on a new thread no ＋, the capsule at the gutter, and once started the choices in it. Either way
   /// the draft is 16 pt into the capsule and Send at its trailing end.
   @MainActor
   func checkComposerAlignment(_ app: XCUIApplication, plus hasPlus: Bool) {
@@ -164,14 +164,19 @@ final class BannerLayoutTests: XCTestCase {
       // A new thread takes the cursor as it opens, and the keyboard carries the choices up. XCTest fails a
       // test that asks whether a moving element can be hit, so they are at rest first.
       XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
+      // A letter typed and taken back starts the page. (A tap in a field that has the cursor also opens iOS's own
+      // paste menu, which the next touch only closes.)
+      editor.typeText("a")
+      editor.typeText(XCUIKeyboardKey.delete.rawValue)
+      XCTAssertTrue(place.appears(within: 10), "The choices are in the field")
       _ = settledFrame(place)
       XCTAssertEqual(editor.frame.minX, 32, accuracy: 0.5, "Draft text is 16 pt into the capsule")
       XCTAssertTrue(place.isHittable)
       // The target reaches 8 pt past its icon, which starts under the draft's text.
       XCTAssertEqual(place.frame.minX, 24, accuracy: 0.5, "The folder starts under the draft's text")
-      XCTAssertEqual(
-        app.frame.maxX - app.buttons["picker-permission"].frame.maxX, 24, accuracy: 0.5,
-        "The permission ends as far from the edge")
+      XCTAssertLessThanOrEqual(
+        app.buttons["picker-permission"].frame.maxX, app.buttons["send"].frame.minX + 0.5,
+        "The permission ends before Send")
     }
     // Send's frame is its 44 pt target, which reaches the capsule's edge: the circle is 6 pt inside it.
     let send = app.buttons["send"]

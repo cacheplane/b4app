@@ -567,8 +567,14 @@ final class ErrorNoticeTests: XCTestCase {
 
   /// Opens "Start in" and picks the project on the new-thread screen.
   @MainActor private func pickTheProject(_ app: XCUIApplication) {
-    XCTAssertTrue(app.navigationBars.staticTexts["New thread"].appears(within: 60))
+    XCTAssertTrue(app.navigationBars["New thread"].appears(within: 60))
     XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
+    // A letter typed and taken back starts the page. (A tap in a field that has the cursor also opens iOS's own
+    // paste menu, which the next touch only closes.)
+    let composer = element(app, "composer")
+    composer.typeText("a")
+    composer.typeText(XCUIKeyboardKey.delete.rawValue)
+    XCTAssertTrue(app.buttons["picker-place"].appears(within: 10), "The choices are in the field")
     _ = settledFrame(app.buttons["picker-place"])
     app.buttons["picker-place"].tap()
     let environment = app.buttons["place-row-project-1"]
@@ -586,18 +592,21 @@ final class ErrorNoticeTests: XCTestCase {
     return notice
   }
 
-  /// A larger size alone takes nothing away: with room for the offline line and the headline, both are there.
-  @MainActor func testTheHeadlineStaysWhereThereIsRoom() {
+  /// The greeting is the screen's title at a larger size too, whole in the bar: only the offline line is over the
+  /// field.
+  @MainActor func testTheGreetingIsTheTitle() {
     let app = launch(
       "AccessibilityM", shorter: 0, extra: ["LAYOUT_SCREEN": "new-thread", "LAYOUT_NOTICE": "host-offline"])
     defer { app.terminate() }
     let notice = pickTheOfflineProject(app)
     let field = settledFrame(element(app, "composer"))
     _ = shot(app, "new-thread-offline-room")
-    let headline = app.staticTexts["Let's get started"]
-    XCTAssertTrue(headline.exists, "The headline")
-    XCTAssertLessThanOrEqual(notice.frame.maxY, headline.frame.minY)
-    XCTAssertLessThanOrEqual(headline.frame.maxY, field.minY)
+    let greeting = app.navigationBars.staticTexts["new-thread-greeting"]
+    XCTAssertTrue(greeting.exists, "The greeting")
+    let bar = app.navigationBars.firstMatch.frame
+    XCTAssertTrue(bar.contains(greeting.frame), "\(greeting.frame) in \(bar)")
+    XCTAssertGreaterThanOrEqual(greeting.frame.minX, app.navigationBars.buttons.firstMatch.frame.maxX)
+    XCTAssertLessThanOrEqual(notice.frame.maxY, field.minY)
   }
 
   /// A phone on its side leaves about this much room (by arithmetic): the default size is short of it too, and
@@ -610,7 +619,6 @@ final class ErrorNoticeTests: XCTestCase {
     let notice = pickTheOfflineProject(app)
     let field = settledFrame(element(app, "composer"))
     let screenshot = shot(app, "new-thread-offline-least")
-    XCTAssertFalse(app.staticTexts["Let's get started"].exists, "There is no room for the headline")
     XCTAssertLessThanOrEqual(
       app.buttons["picker-permission"].frame.maxY, keyboardTop(app),
       "The choices are over the keyboard")
@@ -642,7 +650,7 @@ final class ErrorNoticeTests: XCTestCase {
       let field = settledFrame(composer)
       let screenshot = shot(app, name)
       let keyboard = keyboardTop(app)
-      let choices = app.buttons["picker-permission"].frame.maxY
+      let choices = max(app.buttons["picker-permission"].frame.maxY, app.buttons["send"].frame.maxY)
       XCTAssertGreaterThanOrEqual(
         field.minY, app.navigationBars.firstMatch.frame.maxY, "\(name): the field is under the bar")
       XCTAssertLessThanOrEqual(app.buttons["send"].frame.maxY, keyboard, "\(name): over the keyboard")
@@ -664,7 +672,7 @@ final class ErrorNoticeTests: XCTestCase {
   }
 
   /// On a new thread the line over the field is the one that its Mac is offline.
-  /// It scrolls in the room left, where the headline was, and moves neither the field nor its choices.
+  /// It scrolls in the room left and moves neither the field nor its choices.
   @MainActor func testTheOfflineLineLeavesANewThreadsFieldOverTheKeyboard() {
     let app = launch(
       "AccessibilityXXXL", shorter: 82,
@@ -680,21 +688,31 @@ final class ErrorNoticeTests: XCTestCase {
     let room = CGRect(x: field.minX, y: bar, width: field.width, height: field.minY - bar)
     XCTAssertGreaterThan(room.height, 70, "Room for a line of it and more")
     XCTAssertGreaterThan(foregroundFraction(cropped(screenshot, to: room)), 0.02, "Its words are drawn")
+    /// The glass holds a line of the draft and the choices, under the notice.
+    func checkGlass(_ step: String) {
+      // The notice's own frame is all its words, scrolled or not.
+      let shown = app.scrollViews.containing(.any, identifier: "host-notice").firstMatch.frame
+      XCTAssertGreaterThanOrEqual(element(app, "composer").frame.minY, shown.maxY - 0.5, step)
+      XCTAssertLessThanOrEqual(
+        app.buttons["picker-permission"].frame.maxY, app.buttons["send"].frame.maxY + 0.5, step)
+    }
+    checkGlass("An empty draft")
     element(app, "composer").typeText("A draft of several lines at any size")
     _ = settledFrame(app.buttons["send"])
     let draft = settledFrame(element(app, "composer"))
     XCTAssertGreaterThanOrEqual(draft.minY - bar, 70, "The line keeps its room over it")
-    XCTAssertLessThanOrEqual(draft.maxY, app.buttons["picker-place"].frame.minY, "The choices are under it")
+    XCTAssertLessThanOrEqual(
+      draft.maxY, app.buttons["picker-place"].frame.minY + 1, "The choices are under it")
     XCTAssertLessThanOrEqual(
       app.buttons["picker-permission"].frame.maxY, keyboard, "And over the keyboard")
     _ = shot(app, "new-thread-offline-long-draft")
+    checkGlass("A long draft")
     element(app, "composer").typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40))
     _ = settledFrame(element(app, "composer"))
     app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: room.midX, dy: bar + 30)).tap()
     XCTAssertTrue(app.keyboards.firstMatch.disappears(within: 10), "A tap on it puts the keyboard away")
     _ = settledFrame(element(app, "composer"))
     _ = shot(app, "new-thread-offline-keyboard-down")
-    XCTAssertTrue(app.staticTexts["Let's get started"].exists, "The headline is back")
-    XCTAssertLessThanOrEqual(notice.frame.maxY, app.staticTexts["Let's get started"].frame.minY)
+    XCTAssertLessThanOrEqual(notice.frame.maxY, element(app, "composer").frame.minY)
   }
 }

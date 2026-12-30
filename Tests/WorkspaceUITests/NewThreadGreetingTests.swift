@@ -281,6 +281,46 @@ import WorkspaceProtocol
     #expect(!now.isQuiet)
   }
 
+  #if os(macOS)
+    // MARK: On the page
+
+    private static func greets(_ screen: HostedScreen) -> String {
+      screen.label("new-thread-greeting") ?? screen.value("new-thread-greeting") ?? ""
+    }
+
+    @Test func thePageSaysItsGreeting() async throws {
+      let model = try await ListFixture.model()
+      let screen = HostedScreen(
+        NewThreadView(model: model, greeting: Greeting(text: "Night owl")),
+        size: CGSize(width: 720, height: 480))
+      defer { screen.close() }
+      try await screen.until("the greeting") { screen.has("new-thread-greeting") }
+      #expect(Self.greets(screen) == "New thread. Night owl")
+      await model.disconnect()
+    }
+
+    @Test func aClaimNoLongerTrueGivesWay() async throws {
+      let model = try await ListFixture.model()
+      let greeting = Self.greeter(then: 0).next(at: Self.at(13), calendar: Self.calendar, work: model.workNow)
+      #expect(greeting.text == "b4app needs you")
+      let screen = HostedScreen(
+        NewThreadView(model: model, greeting: greeting), size: CGSize(width: 720, height: 480))
+      defer { screen.close() }
+      try await screen.until("the greeting") { screen.has("new-thread-greeting") }
+      #expect(Self.greets(screen) == "New thread. b4app needs you")
+      let threads = model.threads
+      model.threads = threads.filter { $0.id != "asks" }
+      try await screen.until("the hour's own") { !Self.greets(screen).contains("b4app") }
+      let words = Self.greets(screen)
+      #expect(Greeter.clock.contains { "New thread. " + $0.words[0] == words }, "\(words)")
+      // It does not come back with the thread.
+      model.threads = threads
+      try await Task.sleep(for: .milliseconds(200))
+      #expect(Self.greets(screen) == words)
+      await model.disconnect()
+    }
+  #endif
+
   /// A loose thread has no project to name.
   @Test func aThreadInNoFolderHasNoName() {
     let loose = ListFixture.thread("l", "Loose", environment: nil, turn: "t", status: .running, at: 1)

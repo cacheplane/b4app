@@ -1,7 +1,7 @@
 import SwiftUI
 import WorkspaceProtocol
 
-/// The face of one small menu under a composer (`ComposerChoicesRow`): a ghosted icon, the choice on one
+/// The face of one small menu of a composer (`ComposerChoicesRow`): a ghosted icon, the choice on one
 /// line, and a small arrow when it opens something. The words and the arrow take the colour around them,
 /// so a hovered choice's go to ink.
 struct ChoiceLabel: View {
@@ -17,10 +17,13 @@ struct ChoiceLabel: View {
     style == .mac ? 6 : LLA.Space.s
   }
 
-  /// The least a folder is cut to, its icon and arrow included.
+  /// The least a folder is cut to, its icon and arrow included; it grows with the text.
   static func folderFloor(_ style: ComposerChoicesRow.Style) -> CGFloat {
-    style == .mac ? 116 : 110
+    style == .mac ? 116 : 104
   }
+
+  /// The least the iPhone's model is cut to, its logo and arrow included.
+  static let phoneModelFloor: CGFloat = 76
 
   var icon: Icon? = nil
   let text: String
@@ -40,7 +43,7 @@ struct ChoiceLabel: View {
   var body: some View {
     Group {
       if let floor {
-        GivesWay(floor: floor) { face }
+        GivesWay(floor: floor * growth) { face }
       } else {
         face
       }
@@ -109,7 +112,7 @@ struct ChoiceMenu<Items: View>: View {
 /// when that is less, so a `ViewThatFits` counts a line as fitting while this can still be cut; laid out,
 /// it takes what it is offered between that and its own width. `keepsWidth(_:)` has the same floor but an
 /// ideal of the whole width.
-private struct GivesWay: Layout {
+struct GivesWay: Layout {
   var floor: CGFloat
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

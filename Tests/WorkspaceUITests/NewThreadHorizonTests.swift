@@ -83,31 +83,50 @@
         ?? 0
     }
 
-    /// Drawn on the screen with an empty draft, from the first; gone once there is text, back when it is
-    /// emptied, and never there for a draft that already has text.
-    @Test func itIsThereWhileTheDraftIsEmpty() async throws {
+    /// How far from the page's colour it is just under the field, at its middle.
+    private static func gathered(_ screen: HostedScreen, scheme: ColorScheme) throws -> Int {
+      let page = SidebarPixels.RGB(LLA.Palette.bg, scheme)
+      // The send button's bottom is 6 pt over the field's.
+      let bottom = size.height - (try #require(screen.frame("send"))).minY + 6
+      let points = stride(from: bottom + 2, through: bottom + 12, by: 0.5).map { CGPoint(x: 450, y: $0) }
+      return SidebarPixels.rgb(of: screen.window.host, at: points).compactMap { $0?.distance(to: page) }.max()
+        ?? 0
+    }
+
+    /// At rest it is low on the page; started it is under the field and no longer there; and back.
+    @Test(arguments: [ColorScheme.dark, .light])
+    func itGathersUnderTheFieldAndGoesBack(_ scheme: ColorScheme) async throws {
+      let model = try await ListFixture.model()
+      let screen = HostedScreen(Self.newThread(model), size: Self.size)
+      defer { screen.close() }
+      screen.window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+      try await screen.until("the field") { screen.has("send") }
+      try await screen.until("the line") { Self.light(screen, scheme: scheme) > 40 }
+      #expect(try Self.gathered(screen, scheme: scheme) <= 6)
+      model.newThreadDraft.text = "Find the flaky test"
+      try await screen.until("no line") { Self.light(screen, scheme: scheme) <= 2 }
+      try await screen.until("the light under the field") {
+        ((try? Self.gathered(screen, scheme: scheme)) ?? 0) > 10
+      }
+      screen.click(at: CGPoint(x: 40, y: 40))
+      try await screen.until("the line again") {
+        Self.light(screen, scheme: scheme) > 40
+          && ((try? Self.gathered(screen, scheme: scheme)) ?? 99) <= 6
+      }
+      await model.disconnect()
+    }
+
+    /// However long the draft gets, in a window with no room for the horizon.
+    @Test func theLightStaysUnderALongDraft() async throws {
       let model = try await ListFixture.model()
       let screen = HostedScreen(Self.newThread(model), size: Self.size)
       defer { screen.close() }
       screen.window.appearance = NSAppearance(named: .darkAqua)
       try await screen.until("the field") { screen.has("send") }
-      try await screen.until("the line") { Self.light(screen, scheme: .dark) > 40 }
-      model.newThreadDraft.text = "Find the flaky test"
-      try await screen.until("no line") { Self.light(screen, scheme: .dark) <= 2 }
-      model.newThreadDraft.text = ""
-      try await screen.until("the line again") { Self.light(screen, scheme: .dark) > 40 }
-      await model.disconnect()
-    }
-
-    /// The light appearance has it too (the owner's choice), and text sends it away there as well.
-    @Test func theLightAppearanceHasIt() async throws {
-      let model = try await ListFixture.model()
-      let screen = HostedScreen(Self.newThread(model), size: Self.size)
-      defer { screen.close() }
-      screen.window.appearance = NSAppearance(named: .aqua)
-      try await screen.until("the line") { Self.light(screen, scheme: .light) > 40 }
-      model.newThreadDraft.text = "Find the flaky test"
-      try await screen.until("no line") { Self.light(screen, scheme: .light) <= 2 }
+      for text in ["One", "One\nTwo\nThree\nFour\nFive"] {
+        model.newThreadDraft.text = text
+        try await screen.until(text) { ((try? Self.gathered(screen, scheme: .dark)) ?? 0) > 10 }
+      }
       await model.disconnect()
     }
 
@@ -124,7 +143,7 @@
       let date = Date(timeIntervalSince1970: moment)
       let zone = try #require(TimeZone(identifier: "America/Los_Angeles"))
       let screen = HostedScreen(
-        NewThreadHorizon(top: 100, isShown: true, moment: date).environment(\.timeZone, zone)
+        NewThreadHorizon(top: 100, moment: date).environment(\.timeZone, zone)
           .background(LLA.Color.bg), size: CGSize(width: 900, height: 400))
       defer { screen.close() }
       screen.window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
@@ -157,7 +176,7 @@
       }
     }
 
-    @Test func aDraftWithTextHasNone() async throws {
+    @Test func aDraftWithTextOpensGathered() async throws {
       let model = try await ListFixture.model()
       model.newThreadDraft.text = "Find the flaky test"
       let screen = HostedScreen(Self.newThread(model), size: Self.size)
@@ -170,6 +189,7 @@
       }
       try await screen.until("the field") { screen.has("send") }
       #expect(Self.light(screen, scheme: .dark) <= 2)
+      #expect(try Self.gathered(screen, scheme: .dark) > 10)
       await model.disconnect()
     }
 
@@ -181,7 +201,8 @@
       let model = try await ListFixture.model()
       func frames(plain: Bool) async throws -> [CGRect?] {
         let screen = HostedScreen(
-          NewThreadView(model: model).environment(\._accessibilityReduceTransparency, plain), size: size)
+          NewThreadView(model: model, isStarted: true).environment(\._accessibilityReduceTransparency, plain),
+          size: size)
         defer { screen.close() }
         screen.window.appearance = NSAppearance(named: .darkAqua)
         try await screen.until("the row") { screen.has("picker-model") && screen.has("send") }
@@ -202,7 +223,8 @@
       let zone = try #require(TimeZone(identifier: "America/Los_Angeles"))
       let size = CGSize(width: 1000, height: 700)
       let screen = HostedScreen(
-        NewThreadView(model: model).environment(\._accessibilityReduceTransparency, true), size: size)
+        NewThreadView(model: model, isStarted: true).environment(\._accessibilityReduceTransparency, true),
+        size: size)
       defer { screen.close() }
       try await screen.until("the row") { screen.has("picker-model") }
       let bottom = try #require(screen.frame("picker-model")).maxY
@@ -217,7 +239,7 @@
         let moment = Date(timeIntervalSince1970: 1_798_531_200 + Double(minute) * 60)
         for (scheme, look) in [(ColorScheme.dark, "dark"), (.light, "light")] {
           try SidebarPixels.write(
-            NewThreadHorizon(top: top, isShown: true, moment: moment).environment(\.timeZone, zone)
+            NewThreadHorizon(top: top, moment: moment).environment(\.timeZone, zone)
               .frame(width: size.width, height: size.height).background(LLA.Color.bg), scheme: scheme,
             to: "\(directory)/sky-\(look)-\(name).png")
         }

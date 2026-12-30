@@ -9,14 +9,19 @@
 
   extension View {
     /// A tap here puts the keyboard away while `composing`. Buttons, links and fields inside keep their taps.
-    func tapPutsKeyboardAway(while composing: Bool) -> some View {
-      gesture(TapGesture().onEnded { putKeyboardAway() }, isEnabled: composing)
+    /// `action` is for a screen with more to put away.
+    func tapPutsKeyboardAway(
+      while composing: Bool, _ action: @escaping @MainActor () -> Void = putKeyboardAway
+    ) -> some View {
+      gesture(TapGesture().onEnded { action() }, isEnabled: composing)
     }
 
     /// A drag down that starts here puts the keyboard away while `composing`, for a place with nothing to
     /// scroll: a scroll view has `scrollDismissesKeyboard`.
-    func dragDownPutsKeyboardAway(while composing: Bool) -> some View {
-      gesture(DragDown(isEnabled: composing, action: putKeyboardAway))
+    func dragDownPutsKeyboardAway(
+      while composing: Bool, _ action: @escaping @MainActor () -> Void = putKeyboardAway
+    ) -> some View {
+      gesture(DragDown(isEnabled: composing, action: action))
     }
   }
 
