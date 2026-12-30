@@ -20,3 +20,5 @@ check as the other motion tests. Both containment checks and the 700 ms wait
 remain, with the final frames reported on failure. All 58 card tests passed
 in one local process in 65.196 seconds. This does not establish a cause for
 the hosted failure.
+
+[Another hosted run](https://github.com/cacheplane/b4app/actions/runs/52665936054/job/162985527094) saw command 15 pass through the card as it opened, then fail the single check 700 ms later. That test now uses the same visible window and readiness check as the animation tests. It samples the card and command from the same tree, requiring a full 700 ms of sampled containment. The focused test took 1.37 seconds locally before and 1.25 seconds after within a passing run of all 58 card tests. Temporarily requesting command 1 instead of 15 failed the visibility check as intended. The correct request was restored.
