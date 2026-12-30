@@ -5,4 +5,5 @@
 - **Tests:** `ProjectCapsulesTests`, `CapsuleShelfTests`, `ProjectCapsulesViewTests` and `NewThreadHorizonTests`.
 - **Full run** before the review's fixes, on a machine under heavy load: 4,857 Mac tests, all passing but three (`recentsAndProjects`, `aVersionThatDoesNotAnswerIsNotIncompatible`, `aLateReceiptLosesNeitherTheAcknowledgementNorTheRequest`), each of which passes on its own.
 - **A fresh review** found nothing critical and four important things, each fixed with a test seen to fail first: a note taken back as the pointer came moved the row; an open capsule's rows changed place; "+3" could stay open over nothing when the window widened; and capsules slid under Reduce Motion.
-- **Not checked:** an iPad on screen, VoiceOver by hand, and a real agent's work.
+- **On the iPad Simulator,** upright, dark and light, on made-up threads in four projects: at rest over the keyboard, one opened, and closed by a press outside.
+- **Not checked:** VoiceOver by hand, and a real agent's work.
