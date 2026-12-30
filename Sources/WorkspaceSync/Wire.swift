@@ -300,9 +300,10 @@ public struct MeResponse: Codable, Sendable, Equatable {
   /// Every sign-in method of the user, oldest first.
   public var identities: [Identity]
   /// What the account may use, by key (`storage.retainedBytes`); a `null` value is no limit. Nil from a
-  /// hub older than entitlements.
+  /// hub older than entitlements. A value that is neither an integer nor `null` is left out: neither
+  /// this nor `usage` can fail the answer, which sync waits for.
   public var entitlements: [String: Int?]?
-  /// What the account uses now. Nil from a hub older than metering.
+  /// What the account uses now. Nil from a hub older than metering, or when it cannot be read.
   public var usage: Usage?
 
   public struct Usage: Codable, Sendable, Equatable {
@@ -343,6 +344,22 @@ public struct MeResponse: Codable, Sendable, Equatable {
 
   private enum UserKeys: String, CodingKey { case username, displayName, fullName }
 
+  /// One entitlement's value: `.some(nil)` for `null`, nil for one that is not an integer.
+  private struct Limit: Decodable {
+    let value: Int??
+
+    init(from decoder: Decoder) throws {
+      let container = try decoder.singleValueContainer()
+      if container.decodeNil() {
+        value = .some(nil)
+      } else if let limit = try? container.decode(Int.self) {
+        value = .some(limit)
+      } else {
+        value = nil
+      }
+    }
+  }
+
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     deviceId = try container.decode(String.self, forKey: .deviceId)
@@ -359,8 +376,9 @@ public struct MeResponse: Codable, Sendable, Equatable {
     createdAt = try container.decode(String.self, forKey: .createdAt)
     onboarded = try container.decodeIfPresent(Bool.self, forKey: .onboarded) ?? true
     identities = try container.decodeIfPresent([Identity].self, forKey: .identities) ?? []
-    entitlements = try container.decodeIfPresent([String: Int?].self, forKey: .entitlements)
-    usage = try container.decodeIfPresent(Usage.self, forKey: .usage)
+    entitlements = (try? container.decodeIfPresent([String: Limit].self, forKey: .entitlements))?
+      .compactMapValues(\.value)
+    usage = try? container.decodeIfPresent(Usage.self, forKey: .usage)
   }
 
   /// Writes `fullName` as `null` when unset, as the hub does.
