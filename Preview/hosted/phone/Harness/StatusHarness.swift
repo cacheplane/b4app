@@ -28,6 +28,8 @@ struct StatusHarness: App {
               : UIApplication.protectedDataDidBecomeAvailableNotification
             NotificationCenter.default.post(name: event, object: nil)
           }
+          .frame(maxWidth: .infinity)
+          .background(.background)
           .accessibilityIdentifier("fixture.lock")
         }
     }

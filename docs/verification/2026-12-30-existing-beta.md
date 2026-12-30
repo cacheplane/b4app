@@ -54,16 +54,21 @@ baseline health only. No project task ran in AWS.
   the actual role, schema, grant and closure statements. Five opt-in
   restore tests used local PostgreSQL. The recovery operator has no
   permission to export shared account data as a disposable trial.
-- XcodeGen, Swift 6 typechecking and arm64 iOS Simulator object compilation
-  passed for the status app, camera, harness and UI tests on Xcode 26.6.
-  A full Xcode build stalled before compilation. The temporary iPhone 17
-  Pro on iOS 26.5 exceeded ten minutes on first boot. Setup migration
-  failed on retry and the disposable simulator was removed.
+- On Xcode 26.6 the first disposable simulator failed during setup migration.
+  A fresh iPhone 16 simulator on iOS 26.5 linked the app and exposed two
+  problems with secure input during SwiftUI layout. The app now holds a
+  scan in a short-lived reference and tracks the native field being edited.
+  All four UI tests passed with no skips. The harness covered manual entry,
+  synthetic QR, large type, simulated protected-data loss, offline recovery,
+  revocation and explicit removal. Both temporary simulators were deleted.
+- The unsigned Release status app linked for arm64 iOS devices. Its bundle
+  used the test Hub origin and the separate `com.cacheplane.b4app.hosted.status`
+  identity. The device build contained no test harness controls.
 
 ### Open gates
 
-A signed installation, linked iOS app, physical camera and lock,
-VoiceOver, offline transitions, iPad, two physical Macs and observed
+A signed installation, physical camera and lock, spoken VoiceOver,
+real network transitions, iPad, two physical Macs and observed
 unaided onboarding remain unverified. Validate ECS startup, IAM,
 independent project recovery and cleanup before inviting testers.
 Activation, paid resources and credential storage need approval.

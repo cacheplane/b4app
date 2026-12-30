@@ -150,7 +150,7 @@ struct PreviewStatusView: View {
     }
     VStack(alignment: .leading, spacing: LLA.Space.s) {
       Text("Phone code").llaBody().accessibilityHidden(true)
-      PhoneCodeField(entry: entry)
+      PhoneCodeField(entry: entry, scan: entry.pendingScan)
         .padding(.horizontal, 10)
         .frame(minHeight: LLA.Metrics.control)
         .background(LLA.Color.surface, in: RoundedRectangle(cornerRadius: LLA.Radius.input))
@@ -279,52 +279,61 @@ private extension View {
   }
 }
 
-/// Only the native secure field holds draft text. SwiftUI observes validation flags.
+/// SwiftUI may create multiple native controls while measuring the same field. Only the
+/// control receiving edits owns a manual draft. A scan gets its own short-lived opaque grant.
 @MainActor
 @Observable
 private final class PhoneCodeEntry {
-  @ObservationIgnored weak var field: UITextField?
+  @ObservationIgnored private weak var editingField: UITextField?
+  private(set) var pendingScan: HostedCodeReference?
   private(set) var hasInput = false
   private(set) var valid = false
   private(set) var rejectedScan = false
   private(set) var invalidEntry = false
 
-  func edited() {
+  func edited(_ field: UITextField, finished: Bool) {
+    editingField = field
+    pendingScan?.erase()
+    pendingScan = nil
     rejectedScan = false
-    invalidEntry = false
-    hasInput = field?.hasText == true
-    valid = HostedPhoneCode.accepts(field?.text ?? "")
-  }
-
-  func done() {
-    field?.resignFirstResponder()
-    invalidEntry = hasInput && !valid
+    hasInput = field.hasText
+    valid = HostedPhoneCode.accepts(field.text ?? "")
+    invalidEntry = finished && hasInput && !valid
   }
 
   func acceptScan(_ value: String) {
+    clear()
     guard HostedPhoneCode.accepts(value) else {
-      clear()
       rejectedScan = true
       return
     }
-    field?.text = value
-    edited()
+    pendingScan = HostedCodeReference(value, expiresAt: Date.now.addingTimeInterval(900))
+    hasInput = true
+    valid = true
   }
 
   func clear() {
-    field?.resignFirstResponder()
-    field?.text = nil
-    edited()
+    editingField?.resignFirstResponder()
+    editingField?.text = nil
+    editingField = nil
+    pendingScan?.erase()
+    pendingScan = nil
+    hasInput = false
+    valid = false
+    rejectedScan = false
+    invalidEntry = false
   }
 
   func take() -> String {
     defer { clear() }
-    return field?.text ?? ""
+    if let pendingScan { return pendingScan.consume() ?? "" }
+    return editingField?.text ?? ""
   }
 }
 
 private struct PhoneCodeField: UIViewRepresentable {
   let entry: PhoneCodeEntry
+  let scan: HostedCodeReference?
 
   func makeUIView(context: Context) -> UITextField {
     let field = UITextField()
@@ -342,16 +351,26 @@ private struct PhoneCodeField: UIViewRepresentable {
     field.accessibilityLabel = "Phone code"
     field.accessibilityHint = "Enter the full code from Project sync on your Mac."
     field.accessibilityIdentifier = "status.code"
-    entry.field = field
     field.addAction(
-      UIAction { [weak entry] _ in
-        entry?.edited()
+      UIAction { [weak entry, weak field] _ in
+        if let field { entry?.edited(field, finished: false) }
       }, for: .editingChanged)
-    field.addAction(UIAction { [weak entry] _ in entry?.done() }, for: .editingDidEndOnExit)
+    field.addAction(
+      UIAction { [weak entry, weak field] _ in
+        if let field { entry?.edited(field, finished: true) }
+      }, for: .editingDidEnd)
+    field.addAction(
+      UIAction { [weak field] _ in field?.resignFirstResponder() }, for: .editingDidEndOnExit)
     return field
   }
 
-  func updateUIView(_ field: UITextField, context: Context) {}
+  func updateUIView(_ field: UITextField, context: Context) {
+    if let scan {
+      field.text = scan.read()
+    } else if !entry.hasInput {
+      field.text = nil
+    }
+  }
 
   static func dismantleUIView(_ field: UITextField, coordinator: ()) {
     field.text = nil

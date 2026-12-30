@@ -42,7 +42,7 @@ credential handling. Use two synthetic registrations on one Mac for now.
 | Services | Reuse the test listener, accounts, network and database. Render disabled project storage, API and worker resources. Check beta health, backups and cleanup deadlines. | Validate the images, retention and independent recovery before opening a window. Exercise removal of just the new routes. |
 | Mac | Invite, save the reviewed starter, review costs, approve the saved project and use a phone code. Keep backup and deployment choices separate. | Observe a signed clean install and unaided recovery. Defer a second physical Mac. |
 | Deployment | Bind one offer to the invited writer and first saved tree. Recheck consent on edits, bound spending, rotate a temporary worker key and reconcile interrupted submissions. | After approval only, verify one initial private deployment and one replacement, then close, drain and verify empty inventory. |
-| iOS | Read only the selected project's status. Enter a short-lived code by camera or hand. Hide data when inactive and recheck on return. | Run the isolated UI suite and check camera, lock, offline expiry, revocation, VoiceOver and iPad on hardware. |
+| iOS | Read only the selected project's status. Enter a short-lived code by camera or hand. Hide data when inactive and recheck on return. Four simulator checks passed. | Check camera, lock, offline expiry, revocation, VoiceOver and iPad on hardware. |
 
 ## 29 December 2026 · Self-service private beta
 
