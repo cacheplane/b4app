@@ -30,6 +30,8 @@ pub struct Assignment {
     pub value: Allowance,
     /// RFC 3339 in UTC. It may be past: an expired assignment stays stored but does not apply.
     pub expires_at: Option<String>,
+    /// Whether it had expired by the database's clock when it was read.
+    pub expired: bool,
     pub note: Option<String>,
 }
 
@@ -166,12 +168,14 @@ pub async fn list(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Vec<Assignment
         Option<Uuid>,
         Option<i64>,
         Option<String>,
+        bool,
         Option<String>,
     );
     let mut tx = db.tenant_tx(org_id).await?;
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT key, user_id, value, \
-                to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), note \
+                to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), \
+                COALESCE(expires_at <= now(), false), note \
          FROM entitlement_assignments \
          WHERE org_id = $1 AND (user_id = $2 OR user_id IS NULL) \
          ORDER BY key, user_id NULLS LAST",
@@ -183,13 +187,16 @@ pub async fn list(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Vec<Assignment
     tx.commit().await?;
     Ok(rows
         .into_iter()
-        .map(|(key, subject_user, value, expires_at, note)| Assignment {
-            key,
-            subject_user,
-            value: Allowance::from_stored(value),
-            expires_at,
-            note,
-        })
+        .map(
+            |(key, subject_user, value, expires_at, expired, note)| Assignment {
+                key,
+                subject_user,
+                value: Allowance::from_stored(value),
+                expires_at,
+                expired,
+                note,
+            },
+        )
         .collect())
 }
 

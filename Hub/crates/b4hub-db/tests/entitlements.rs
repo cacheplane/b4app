@@ -251,7 +251,7 @@ async fn expired_assignment_falls_through(pool: PgPool) {
     // It is still stored, so an operator can see that it ran out.
     let listed = entitlements::list(&app, d.org_id, d.user_id).await.unwrap();
     assert_eq!(listed.len(), 1);
-    assert!(listed[0].expires_at.is_some());
+    assert!(listed[0].expires_at.is_some() && listed[0].expired);
 }
 
 #[sqlx::test(migrations = false)]
@@ -281,6 +281,7 @@ async fn assigning_again_replaces(pool: PgPool) {
         assert_eq!(first.key, STORAGE_RETAINED_BYTES);
         assert_eq!(first.value, Allowance::Limit(100));
         assert_eq!(first.note.as_deref(), Some("trial"));
+        assert!(!first.expired);
         let expires_at = first.expires_at.unwrap();
         // `2026-12-30T10:15:30.123456Z`, and an hour from the database's now.
         assert_eq!(expires_at.len(), 27, "{expires_at}");
@@ -309,6 +310,7 @@ async fn assigning_again_replaces(pool: PgPool) {
         let second = find().await;
         assert_eq!(second.value, Allowance::Unlimited);
         assert_eq!((second.expires_at, second.note), (None, None));
+        assert!(!second.expired);
     }
     assert_eq!(
         common::count_rows_any_tenant(&admin, "entitlement_assignments").await,
