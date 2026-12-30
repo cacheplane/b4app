@@ -195,7 +195,7 @@ public struct LLAStateDot: View {
     }
     .frame(width: 14, height: 14)
     .onAppear {
-      guard !reduceMotion else { return }
+      guard !reduceMotion, state == .running || state == .stopping else { return }
       withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { pulse = true }
     }
     .accessibilityLabel(state.label)

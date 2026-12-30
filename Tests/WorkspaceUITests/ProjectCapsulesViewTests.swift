@@ -260,14 +260,7 @@
 
     // MARK: The rings
 
-    /// The arcs that turn, each by an animation the renderer runs by itself.
-    private func turning(_ screen: HostedScreen) -> Int {
-      func count(_ layer: CALayer) -> Int {
-        (layer.animation(forKey: TurningArc.key) == nil ? 0 : 1)
-          + (layer.sublayers ?? []).reduce(0) { $0 + count($1) }
-      }
-      return screen.window.host.layer.map(count) ?? 0
-    }
+    private func turning(_ screen: HostedScreen) -> Int { LayerMotionTests.moving(screen).count }
 
     /// The main thread has no part in it: SwiftUI's own repeating animation draws the whole window for each frame.
     @Test func theRingsStopWhenTheWindowIsNotInFront() async throws {

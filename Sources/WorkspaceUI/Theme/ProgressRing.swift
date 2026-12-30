@@ -22,7 +22,9 @@ struct ProgressRing: View {
   var body: some View {
     ZStack {
       arc(1, 0.22)
-      TurningArc(size: Self.size, line: Self.line, color: LLA.Color.ink.opacity(0.4), turns: turns)
+      LayerMotion(
+        shape: .arc(share: 0.2, line: Self.line), motion: .turns(seconds: 6),
+        size: CGSize(width: Self.size, height: Self.size), color: LLA.Color.ink.opacity(0.4), isMoving: turns)
       if let progress, progress > 0 {
         arc(progress, 1).animation(.easeOut(duration: 0.6), value: progress)
       }

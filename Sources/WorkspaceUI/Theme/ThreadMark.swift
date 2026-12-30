@@ -49,8 +49,6 @@ public struct ThreadMark: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// The marks of the Mac's hidden sidebar are still.
   @Environment(\.sidebarShown) private var sidebarShown
-  /// The phase of the one motion this mark has: the pulse ring spread out, or the arc turned once.
-  @State private var moved = false
   /// The box's side: 12 pt at the default size (8 when tiny, `box` when given), growing with the text.
   /// Every measurement below is in a 12 by 12 box scaled to it.
   @ScaledMetric private var size: CGFloat
@@ -109,12 +107,6 @@ public struct ThreadMark: View {
       switch state {
       case .approve, .reply, .failed:
         ZStack {
-          if movement == .pulse {
-            Circle().strokeBorder(ink, lineWidth: line(metrics.ringLine))
-              .frame(width: diameter, height: diameter)
-              .scaleEffect(moved ? 1.6 : 1.0)
-              .opacity(moved ? 0 : 1)
-          }
           // One filled path with the figure already cut out: no blend mode, so a widget's accented
           // or vibrant rendering cannot lose the hole.
           disc(figure: discFigure, line: line(metrics.figureLine))
@@ -130,14 +122,16 @@ public struct ThreadMark: View {
         ZStack {
           Circle().strokeBorder(ink.opacity(0.22), lineWidth: width)
             .frame(width: diameter, height: diameter)
-          Circle()
-            .trim(from: 0, to: 0.25)
-            .stroke(
-              LLA.Color.working, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
-            )
-            .frame(width: diameter - width, height: diameter - width)
-            // The trim starts at three o'clock; a still arc starts at twelve.
-            .rotationEffect(.degrees(movement == .orbit && moved ? 270 : -90))
+          if movement != .orbit {
+            Circle()
+              .trim(from: 0, to: 0.25)
+              .stroke(
+                LLA.Color.working, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
+              )
+              .frame(width: diameter - width, height: diameter - width)
+              // The trim starts at three o'clock; a still arc starts at twelve.
+              .rotationEffect(.degrees(-90))
+          }
         }
       case .quiet:
         Color.clear
@@ -146,25 +140,25 @@ public struct ThreadMark: View {
     .frame(width: 12, height: 12)
     .scaleEffect(scale * size / 12)
     .frame(width: size, height: size)
-    // Keyed by the motion, not by the state: a row keeps its identity when its state changes in place,
-    // and Reduce Motion can change while it is on screen. Each change resets the phase first, so a mark
-    // that stops and starts again begins from rest.
-    .task(id: movement) {
-      var reset = Transaction()
-      reset.disablesAnimations = true
-      withTransaction(reset) { moved = false }
-      guard movement != .none else { return }
-      try? await Task.sleep(for: .milliseconds(30))
-      guard !Task.isCancelled else { return }
-      let animation: Animation =
-        movement == .pulse
-        ? .easeOut(duration: 1.25).repeatForever(autoreverses: false)
-        : .linear(duration: 1.4).repeatForever(autoreverses: false)
-      withAnimation(animation) { moved = true }
+    .background { if movement == .pulse { moving(ink, share: 1, metrics.ringLine, .spreads) } }
+    .overlay {
+      if movement == .orbit {
+        moving(LLA.Color.working, share: 0.25, metrics.workingLine, .turns(seconds: 1.4))
+      }
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(state.spokenLabel)
     .accessibilityHidden(state == .quiet)
+  }
+
+  /// What moves, at its size on screen: a widget, where nothing does, can hold no layer of its own.
+  private func moving(
+    _ color: Color, share: Double, _ line: CGFloat, _ motion: LayerMotion.Motion
+  ) -> some View {
+    let side = metrics.disc * size / 12
+    return LayerMotion(
+      shape: .arc(share: share, line: line * size / 12), motion: motion,
+      size: CGSize(width: side, height: side), color: color)
   }
 
   /// The figure cut out of this state's disc.
