@@ -86,9 +86,12 @@ private typealias F = BackgroundTaskFixture
     }
 
     /// The scrolled document's height for `tasks` at the default panel width, with the grid's columns
-    /// adaptive (nil) or forced.
+    /// adaptive (nil) or forced. Two rows of square tiles are as tall as the content is wide, so a scroll
+    /// bar that takes 17 pt of the width takes 17 pt of the height. AppKit can change the style it prefers
+    /// for the whole process between two measurements (when a pointing device comes or goes), so each
+    /// one sets its own, and lays out and reads with no `await` between.
     private func documentHeight(
-      tasks: [WorkspaceProtocol.BackgroundTask], columns: Int?, legacyScrollers: Bool = false
+      tasks: [WorkspaceProtocol.BackgroundTask], columns: Int?, scrollers: NSScroller.Style
     ) async throws
       -> CGFloat
     {
@@ -102,14 +105,14 @@ private typealias F = BackgroundTaskFixture
       defer { window.window.close() }
       window.host.layoutSubtreeIfNeeded()
       let scroll = try #require(Self.scrollView(in: window.host))
-      if legacyScrollers {
-        // What a Mac set to always show scroll bars draws (CI's runner is one): the scroller takes width.
-        scroll.scrollerStyle = .legacy
-        scroll.autohidesScrollers = false
-        scroll.hasVerticalScroller = true
-        scroll.tile()
-        window.host.layoutSubtreeIfNeeded()
-      }
+      // Legacy is what a Mac set to always show scroll bars draws: the scroller takes width.
+      scroll.scrollerStyle = scrollers
+      scroll.autohidesScrollers = scrollers == .overlay
+      scroll.hasVerticalScroller = true
+      scroll.tile()
+      window.host.layoutSubtreeIfNeeded()
+      let width = scroll.contentView.bounds.width
+      #expect(scrollers == .legacy ? width < 300 : width == 300)
       let height = scroll.documentView?.frame.height ?? 0
       await model.disconnect()
       return height
@@ -117,18 +120,15 @@ private typealias F = BackgroundTaskFixture
 
     @Test func theGridIsTwoColumnsAtTheDefaultPanelWidth() async throws {
       // 300 - 2 * 12 = 276 holds two 128 pt minimum tiles and an 8 pt gap, not three. Measured against
-      // the same view with its columns forced, so the runner's tile height and scroll metrics cancel out.
+      // the same view with its columns forced, under the same scroll bars, so the scroll metrics cancel out.
       let tasks = (1...3).map { F.task("r\($0)", startedAt: PhoneFixture.at(Double($0))) }
-      let adaptive = try await documentHeight(tasks: tasks, columns: nil)
-      let two = try await documentHeight(tasks: tasks, columns: 2)
-      let one = try await documentHeight(tasks: tasks, columns: 1)
-      #expect(abs(adaptive - two) <= 1)
-      #expect(one > two + 50)
-      let legacy = try await documentHeight(tasks: tasks, columns: nil, legacyScrollers: true)
-      let legacyTwo = try await documentHeight(tasks: tasks, columns: 2, legacyScrollers: true)
-      let legacyOne = try await documentHeight(tasks: tasks, columns: 1, legacyScrollers: true)
-      #expect(abs(legacy - legacyTwo) <= 1)
-      #expect(legacyOne > legacyTwo + 50)
+      for scrollers in [NSScroller.Style.overlay, .legacy] {
+        let adaptive = try await documentHeight(tasks: tasks, columns: nil, scrollers: scrollers)
+        let two = try await documentHeight(tasks: tasks, columns: 2, scrollers: scrollers)
+        let one = try await documentHeight(tasks: tasks, columns: 1, scrollers: scrollers)
+        #expect(abs(adaptive - two) <= 1)
+        #expect(one > two + 50)
+      }
     }
 
     @Test func theColumnsAreHowMany128PointTilesTheWidthHolds() {
