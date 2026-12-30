@@ -150,6 +150,8 @@ class SharedWebTests(unittest.TestCase):
             .split("\nFROM ", 1)[0]
         )
         self.assertIn("USER 10001:10001", docker)
+        self.assertIn("COPY --chmod=0444 Preview/hosted/shared-web.sh", docker)
+        self.assertIn("import('./storage.mjs')", docker)
         self.assertIn(CA, docker)
         self.assertIn("sha256sum", docker)
         self.assertIn(

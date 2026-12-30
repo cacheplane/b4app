@@ -23,10 +23,14 @@ RUN curl --fail --silent --show-error --proto '=https' https://truststore.pki.rd
     echo '90a6f1a7978a1b1b096dca6c57511ca48d3b8cf052f8e704baf358f34ea2f21b  /etc/ssl/certs/rds-global-bundle.pem' | sha256sum --check --status && \
     chmod 0444 /etc/ssl/certs/rds-global-bundle.pem
 COPY --from=rust /build/debug/b4-project-hub /usr/local/bin/
-COPY Preview/common.mjs Preview/storage.mjs ./
-COPY Preview/hosted/shared-web.sh Preview/hosted/Shared.Caddyfile ./hosted/
+# The filtered host context is private (umask 077). Give the unprivileged
+# task read access only to the public runtime files inside its own image.
+COPY --chmod=0444 Preview/common.mjs Preview/storage.mjs ./
+COPY --chmod=0444 Preview/hosted/shared-web.sh Preview/hosted/Shared.Caddyfile ./hosted/
+RUN chmod 0444 package*.json && chmod 0555 hosted
 USER 10001:10001
-RUN bash -n hosted/shared-web.sh && caddy validate --config hosted/Shared.Caddyfile --adapter caddyfile
+RUN bash -n hosted/shared-web.sh && node -e "import('./storage.mjs')" && \
+    caddy validate --config hosted/Shared.Caddyfile --adapter caddyfile
 EXPOSE 8080
 ENTRYPOINT ["bash", "hosted/shared-web.sh"]
 

@@ -15,12 +15,22 @@ baseline health only. No project task ran in AWS.
 ### Local evidence
 
 - The focused Swift run completed successfully across 22 suites. Swift
-  reported 172 tests and flagged three opt-in hosted cases as skipped.
+  reported 172 tests and flagged three opt-in acceptance cases as skipped.
   The tests covered approval and refusal, the exact shared origin,
   rehearsal controls, the phone code round trip, status, handoff and
   sign-in separation. The compiled CLI prints the project consent flag.
 - The ordinary preview suite passed 99 tests with four optional skips.
   The separate local supervisor run below included its database cases.
+- The separate `Preview/test/rehearse.py` drill ran the two local Swift
+  acceptance cases on one Mac. A second synthetic registration restored
+  the first generation while generation two stayed current. Three isolated
+  Docker builds exercised replacement and rollback with a simulated
+  provider. Release, claim, stale-writer rejection, restart and pause
+  succeeded. Recovery restored 14 objects, five saves and three receipts.
+- The Linux ARM64 shared-web image built locally. Its non-root runtime
+  loaded storage and validated Caddy. With networking disabled, a read-only
+  container served the correct marker and restricted routes using the real
+  object handler and a stub account endpoint. No image was pushed.
 - The Rust companion passed three unit tests and 25 registry tests on
   disposable PostgreSQL, plus Clippy with warnings denied. The registry
   accepted an exact retry and rejected a different account, writer,
@@ -54,7 +64,7 @@ baseline health only. No project task ran in AWS.
 
 A signed installation, linked iOS app, physical camera and lock,
 VoiceOver, offline transitions, iPad, two physical Macs and observed
-unaided onboarding remain unverified. Validate image startup, IAM,
+unaided onboarding remain unverified. Validate ECS startup, IAM,
 independent project recovery and cleanup before inviting testers.
 Activation, paid resources and credential storage need approval.
 There was no hosted database write, provider deployment, new environment,
