@@ -932,6 +932,36 @@ private struct HubHarness {
     try db.close()
   }
 
+  /// The coordinator's own wake handler, not only `backgroundPush`: it pushes a backlog, but not while
+  /// the ceiling holds pushes.
+  @Test func aWakePushesTheBacklogExceptDuringAHold() async throws {
+    let h = try await HubHarness.start()
+    defer { Task { await h.close() } }
+    _ = try await h.join()
+    let db = h.coordinator.database
+    try await h.untilSyncQuiet(db)
+    // Each wake is further ahead than the last, which moved the watcher's own clock on.
+    func wake(ahead: Duration) async {
+      let gap = await h.coordinator.sleepWatcher.tick(continuous: .now + ahead, suspending: .now)
+      #expect(gap != nil)
+    }
+
+    // Written straight to the store, so no event nudges a push.
+    _ = try db.insertEnvironment(WorkEnvironment(id: "e1"), folders: ["/tmp/b4-wake-1"])
+    await wake(ahead: .seconds(120))
+    #expect(try db.unsyncedChangeCount() == 0)
+
+    await h.fake.setPushError(storageCeiling(retryAfterMs: 3_600_000))
+    _ = try db.insertEnvironment(WorkEnvironment(id: "e2"), folders: ["/tmp/b4-wake-2"])
+    await h.coordinator.hub.backgroundPush(reason: "timer")
+    #expect(try await h.status().lastError == ceilingNotice)
+    let refused = await h.fake.pushCalls
+    await wake(ahead: .seconds(240))
+    #expect(await h.fake.pushCalls == refused)
+    #expect(try db.unsyncedChangeCount() > 0)
+    #expect(try await h.status().lastError == ceilingNotice)
+  }
+
   @Test func pullsContinueDuringAHoldAndKeepItsNotice() async throws {
     let (db, fake, hub) = try await joinedSync(started: true)
     await fake.setDevices([
