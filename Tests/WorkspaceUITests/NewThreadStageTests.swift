@@ -150,6 +150,58 @@
       await model.disconnect()
     }
 
+    /// The list is over the page, and not outside it; past both it goes, and so do the options.
+    @Test func aClickPastTheListRestsThePage() async throws {
+      let (model, screen) = try await page()
+      defer { screen.close() }
+      model.newThreadDraft.text = "/"
+      try await screen.until("the list") { screen.has("slash-completions") }
+      try await Task.sleep(for: .milliseconds(300))
+      screen.window.host.layoutSubtreeIfNeeded()
+      let list = try #require(screen.frame("slash-completions"))
+      // Its edge, where no row takes it.
+      screen.click(at: CGPoint(x: list.minX + 3, y: Self.size.height - list.maxY + 3))
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(screen.has("picker-place"))
+      screen.click(at: CGPoint(x: 20, y: 20))
+      try await screen.until("at rest") { !screen.has("slash-completions") && !screen.has("picker-place") }
+      #expect(model.newThreadDraft.text == "/")
+      await model.disconnect()
+    }
+
+    /// The thread list's popover stands over the page's edge, and is none of it.
+    @Test func aClickInTheSidebarsPopoverIsNotOne() async throws {
+      let model = try await Phone.macModel(ScriptedTransport())
+      let peek = SidebarPeek()
+      let screen = HostedScreen(NewThreadView(model: model).environment(peek), size: Self.size)
+      defer { screen.close() }
+      model.newThreadDraft.text = "Find the flaky test"
+      try await screen.until("the options") { screen.has("picker-place") }
+      peek.popover = CGRect(x: 0, y: 20, width: 200, height: 120)
+      peek.hover.toggle("a", selected: nil)
+      screen.click(at: CGPoint(x: 40, y: 40))
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(screen.has("picker-place"))
+      peek.hover.dismiss()
+      screen.click(at: CGPoint(x: 40, y: 40))
+      try await screen.until("at rest") { !screen.has("picker-place") }
+      await model.disconnect()
+    }
+
+    /// For who reaches things by a switch, a key or a word: at rest nothing else says that there are options.
+    @Test func theFieldCanShowTheOptions() async throws {
+      let (model, screen) = try await page()
+      defer { screen.close() }
+      func action() -> NSAccessibilityCustomAction? {
+        screen.elements.lazy.flatMap(\.customActions).first { $0.name == "Show options" }
+      }
+      try await screen.until("the action") { action() != nil }
+      _ = action()?.handler?()
+      try await screen.until("the options") { screen.has("picker-place") }
+      try await screen.until("nothing more to show") { action() == nil }
+      await model.disconnect()
+    }
+
     /// Why Send is off is there with the options to fix it, on a page nobody has touched.
     @Test func aBlockedDraftShowsThemAtRest() async throws {
       let empty = WorkEnvironment(

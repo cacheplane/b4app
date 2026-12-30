@@ -258,6 +258,42 @@
       await model.disconnect()
     }
 
+    /// The keys go to nothing in particular after a press by key: the capsule pressed is gone.
+    @Test func escClosesAnOpenOne() async throws {
+      let (model, screen) = try await page()
+      defer { screen.close() }
+      try await open(screen, ListFixture.b4app, showing: "one")
+      let window = screen.window.window
+      window.makeFirstResponder(nil)
+      for type in [NSEvent.EventType.keyDown, .keyUp] {
+        let event = try #require(
+          NSEvent.keyEvent(
+            with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        window.sendEvent(event)
+      }
+      try await screen.until("closed") { !screen.has("capsule-agent-one") }
+      await model.disconnect()
+    }
+
+    /// The box that is leaving says nothing of the one that has come.
+    @Test func theBoxThatIsOpenHoldsItsOwnPresses() {
+      let desk = CapsuleDesk()
+      desk.shelf.update(
+        ["a", "b"].map {
+          ProjectCapsule(id: $0, title: $0, agents: [.init(id: "1\($0)", title: $0, state: .working)])
+        }, finished: [])
+      desk.shelf.press("a")
+      desk.boxes["a"] = CGRect(x: 0, y: 0, width: 100, height: 100)
+      #expect(desk.holds(CGPoint(x: 50, y: 50)))
+      desk.shelf.press("b")
+      desk.boxes["b"] = CGRect(x: 200, y: 0, width: 100, height: 100)
+      #expect(desk.holds(CGPoint(x: 250, y: 50)) && !desk.holds(CGPoint(x: 50, y: 50)))
+      desk.shelf.close()
+      #expect(!desk.holds(CGPoint(x: 250, y: 50)))
+    }
+
     // MARK: The rings
 
     private func turning(_ screen: HostedScreen) -> Int { LayerMotionTests.moving(screen).count }

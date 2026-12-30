@@ -10,6 +10,11 @@ import WorkspaceProtocol
   var hover = PopoverHover()
   /// The rows' fills in the window's (global) space, by thread id, as the rows report them.
   var rowFrames: [String: CGRect] = [:]
+  /// Where the open popover is, in the window's space.
+  @ObservationIgnored var popover = CGRect.null
+  /// Whether a press there, in the window's space, is the popover's.
+  func covers(_ point: CGPoint) -> Bool { hover.shown != nil && popover.contains(point) }
+
   /// Whether the list holds its answers, which holds the popover's too.
   var listHeld = false
   /// Whether the window is key. A row is told of the pointer in any window, but a popover opens only
@@ -102,6 +107,11 @@ nonisolated enum PopoverPlacement {
             // once, but for what the thread says, which fades in as on any change (`SidebarPopover`).
             SidebarPopover(model: model, thread: shown.thread, answersHeld: peek.listHeld) {
               peek.hover.dismiss()
+            }
+            .onGeometryChange(for: CGRect.self) {
+              $0.frame(in: .global)
+            } action: {
+              peek.popover = $0
             }
             .onHover { peek.hover.popoverHover(inside: $0, now: .now) }
             .transaction(value: shown.thread.id) { $0.animation = nil }
