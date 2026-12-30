@@ -325,7 +325,8 @@ private let withAMac = [
     // Not pairing links at all: another app link, a sign-in callback (dropped elsewhere), any page.
     for text in [
       "b4app://thread/abc", "b4app://auth?handoff=H-stray", "b4app-beta://auth?error=cancelled",
-      "b4app-local://auth?handoff=x", "https://b4.run/app/download", "https://example.com/",
+      "b4app-local://auth?handoff=x", "https://b4.run/app", "https://b4.run/app/download",
+      "https://example.com/",
     ] {
       for flavor in PhoneFlavor.allCases {
         #expect(flavor.pairLinkDecision(url(text)) == .ignored, "\(text)")
