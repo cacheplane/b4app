@@ -14,6 +14,13 @@ baseline health only. No project task ran in AWS.
 
 ### Local evidence
 
+- The focused Swift run completed successfully across 22 suites. Swift
+  reported 172 tests and flagged three opt-in hosted cases as skipped.
+  The tests covered approval and refusal, the exact shared origin,
+  rehearsal controls, the phone code round trip, status, handoff and
+  sign-in separation. The compiled CLI prints the project consent flag.
+- The ordinary preview suite passed 99 tests with four optional skips.
+  The separate local supervisor run below included its database cases.
 - The Rust companion passed three unit tests and 25 registry tests on
   disposable PostgreSQL, plus Clippy with warnings denied. The registry
   accepted an exact retry and rejected a different account, writer,
