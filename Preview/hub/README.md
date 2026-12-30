@@ -8,7 +8,7 @@ transactional queue through a separate database role.
 
 ## Run against a dedicated development Hub
 
-Use a local database with the Hub migrations through 0026. Apply
+Use a local database with the Hub migrations through 0026 or later. Apply
 [schema.sql](schema.sql) **once** as that database's owner after Hub migration.
 It creates `b4projects` with forced tenant row security and separate grants.
 The SQL is independent of the hosted Hub migration ledger. A repeated

@@ -833,3 +833,86 @@ What a rolling deploy looks like afterwards. ECS starts the new tasks first; eac
 4. The devices reconnect (their cookie names a deregistered target, so the ALB picks a live one), reach a new task, and are claimed there at once.
 
 Nothing is down at any point: each device reconnects about once per deploy, as before, and resumes from its cursor. Before D-172 the old task kept its users' claims until SIGTERM, so reconnects were refused for those 16 s and devices were offline 17 to 35 s. A task that crashes instead of draining keeps its users for up to 20 s (four heartbeats), after which the next link of each user is claimed by a live task; until then those devices see `409 relocated` and back off.
+
+### 14. Entitlements, usage and the storage ceiling
+
+The hub counts the bytes it stores for each user and can refuse a Mac's pushes once its user reaches a ceiling ([D-424](../docs/decisions/D-424-hub-entitlements-and-metering.md)). **Until defaults are set, every account is unlimited and nothing is refused.** Setting defaults is an operator action on each hub, recorded in `docs/verification/`; it is never part of a deploy.
+
+Every command below runs in the admin task's `hub` container:
+
+```bash
+Infra/scripts/admin-shell.sh $ENV hub
+```
+
+**Deploying migration 0027.** Deploy it in a quiet window, on the test hub first.
+
+- It creates a trigger on each of the eleven synced tables and fills `user_usage` from their rows in one transaction, holding locks on them. The hub's reads and writes of those tables wait until it commits. How long that takes on a hosted hub's data has not been measured.
+- It sets no lock timeout and can deadlock with a push in flight. If PostgreSQL ends the migration, it rolls back whole, the migrate task fails and the deploy stops before the service is touched. Nothing retries it: dispatch the deploy again ([runbook 5](#5-deploy-a-given-digest-or-roll-back)). If PostgreSQL ends the push instead, that request fails and the device retries it.
+- Afterwards an image without 0027 cannot be deployed as a rollback (runbook 5).
+- From then on every insert or update of a synced row also serialises the row to measure it, twice on an update. The cost on the hosted hubs has not been measured: after the deploy, watch the `rds-cpu` alarm's metric and `elapsed_ms` on the `POST /v1/changes` lines in the hub log.
+
+**Read usage.**
+
+```sh
+b4hub usage top                              # the 20 users with the most stored bytes; --limit <n> for more
+b4hub usage show --org <slug> --user <username>
+```
+
+`top` prints `<org> <username> <bytes>` per line, largest first. `show` prints `storedBytes <n>` and `recountedAt <time>` (or `never`).
+
+**Set the defaults.** They apply to every account with no assignment of its own or its org's, from its next request. Choose them from `usage top` on that hub, on test first, then on production once the owner approves. The numbers in the design (30 days, 1 GiB served, 25 GiB retained) are placeholders; do not set them unmeasured.
+
+```sh
+b4hub entitlements defaults show
+b4hub entitlements defaults set --key storage.retainedBytes --value <bytes>
+b4hub entitlements defaults clear --key storage.retainedBytes
+```
+
+`show` prints `<key> <value> <source>` for each key, where the source is `default` or, with none set, `fallback`. Only `storage.retainedBytes` is enforced today; `history.servedDays` and `history.servedBytes` are stored and reported to the apps.
+
+Never edit the setting (`default_entitlements` in `hub_settings`) by hand. A malformed value is not read as unlimited: it is an error, so `GET /v1/me` and every Mac push answer 500 until it is fixed. `defaults show` fails too, which is how to check. If one key's value is malformed, `defaults set` replaces it and `defaults clear` removes it. If the whole setting is not a JSON object, both refuse and leave it as it is, and no command repairs it: the row has to be corrected in SQL as the owner role.
+
+**Change one account.**
+
+```sh
+b4hub entitlements show --org <slug> --user <username>
+b4hub entitlements assign --org <slug> --user <username> --key storage.retainedBytes \
+  --value <bytes> --expires-in-days 30 --note "<why>"
+b4hub entitlements remove --org <slug> --user <username> --key storage.retainedBytes
+```
+
+- `show` prints what applies, with its source (`user`, `org`, `default` or `fallback`), then each stored assignment, or `no assignments`. An expired one is still listed, marked `expired`, and does not apply.
+- **Without `--user`, `assign` and `remove` act on the whole organisation.** The most specific value wins, not the largest: a user's own assignment beats the org's, which beats the default, so an assignment can also lower one account.
+- `assign` replaces the subject's assignment of that key whole. Leaving out `--expires-in-days` or `--note` clears the old one.
+- `--key` accepts only the three keys this build knows. `--value` is `unlimited` or a whole number from 0 to 9223372036854775807. `--expires-in-days` is 1 to 36500; without it the assignment never expires. `--note` is trimmed and must not be empty; `show` prints it, so keep secrets out of it.
+
+**A Mac was refused.** The hub logs this `WARN` line at most once per user per hour on each instance, however often the Mac retries:
+
+```
+fields @timestamp, org, user, device, stored_bytes, ceiling
+| filter message = "refused a push at the storage ceiling"
+| sort @timestamp desc
+```
+
+`org`, `user` and `device` are ids, not names. `stored_bytes` and `ceiling` are the numbers at the refusal. The client got `403 storage_ceiling` (`Hub/API.md`). Nothing was lost: the Mac keeps its unsent changes, says that the hub is not accepting more history, and keeps pulling, and the phone still works.
+
+1. Find the account. In `Infra/scripts/admin-shell.sh $ENV psql`, `psql -X -d b4hub -c "SELECT slug FROM orgs WHERE id = '<org>'"` gives the slug; `b4hub usage top` lists its username (raise `--limit` if it is not there).
+2. Decide whether the use is real. If the number looks wrong, recount the org first (below).
+3. If it is, `entitlements assign` a larger `storage.retainedBytes`, or `unlimited`. Nothing else clears it: the hub never deletes synced rows to make room (D-089).
+4. The Mac pushes its backlog by itself once its hold passes, up to an hour after its last refusal.
+
+A Mac build that predates this does not know the error and retries every 30 seconds and after each local write. That is expected, and is why the hub refuses before reading the body.
+
+**Recount.** Every instance recounts every organisation when it starts, so on every deploy, and then every 24 hours. To do it now:
+
+```sh
+b4hub usage recount --org <slug>             # every org without --org
+```
+
+It prints `corrected <org> <username> from <recorded> to <actual>` for each wrong number, then `<n> corrected`. An org that fails prints `failed <org>: <error>`, the others still run, and the command exits 1.
+
+- A recount reads every synced row of the organisation while that organisation's pushes wait. The time on a large one has not been measured, so prefer `--org` and a quiet moment.
+- Stored bytes can be wrong, even negative, between a write the hub did not count (a migration, or SQL by hand) and the next recount.
+- The hub's own recount logs `corrected a user's stored bytes` at `WARN` for each correction, with `org`, `user`, `recorded` and `actual`, and `recounting stored bytes failed` at `ERROR` with `org` and `error`. In these two lines `org` is the slug, not the id. A correction nobody can explain by a migration or hand-written SQL means a write path is miscounting; investigate it. A failure can be an account deleted while it was being counted: that org is skipped until the next pass, so act only if it repeats.
+
+On a Compose host the same commands run through the `migrate` service, as for maintenance mode: `docker compose run --rm migrate usage top`.
