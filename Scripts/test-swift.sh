@@ -21,8 +21,11 @@ discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)
 # These tests follow the Mac card frame by frame. Even the bounded discovery
 # batch kept its main thread busy for an entire animation on a hosted Mac.
 motion='^WorkspaceUITests\.ThreadCardViewTests/'
+# These fixtures need prompt main actor turns for network replies and layout.
+# Keep them away from the sidebar press loop and the unbounded UI batch.
+deadlines='^WorkspaceSyncTests\.PhonePreviewStatusTests/|^WorkspaceUITests\.(PhoneListViewsTests/aCoveredListDoesNotFollowTheSelection|TranscriptScrollTests/openingAStepLeavesItsRowWhereItWas)'
 database='^(WorkspaceStorageTests|CoordinatorTests)\.'
-already_run="$database|$discovery|$motion"
+already_run="$database|$discovery|$motion|$deadlines"
 
 if [[ $# == 1 && $1 == --ci ]]; then
   status=0
@@ -32,6 +35,8 @@ if [[ $# == 1 && $1 == --ci ]]; then
     swift test --skip-build --filter "$discovery" || status=1
   SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 \
     swift test --skip-build --filter "$motion" || status=1
+  SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2 \
+    swift test --skip-build --filter "$deadlines" || status=1
   swift test --skip-build --skip "$already_run" || status=1
   B4APP_TIMING=1 swift test --skip-build --filter 'ParserTimingTests|CodeColouringTimingTests' || status=1
   exit "$status"
@@ -49,4 +54,5 @@ fi
 swift test -j "$jobs" --filter "$database" --skip "$discovery"
 swift test --skip-build --filter "$discovery"
 SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 swift test --skip-build --filter "$motion"
+swift test --skip-build --filter "$deadlines"
 swift test --skip-build --skip "$already_run"
