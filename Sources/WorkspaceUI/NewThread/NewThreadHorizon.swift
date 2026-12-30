@@ -134,18 +134,22 @@ private struct GatheringLight: View, Animatable {
 
   /// At rest its glow and its ends are gone by the page's own ends, which would cut them off.
   private func fade(_ line: HorizonGather, in size: CGSize, _ context: GraphicsContext) {
-    guard size.height > 0 else { return }
+    guard size.height > 0, size.width > 0 else { return }
     var context = context
     context.blendMode = .destinationIn
     let end = Color.black.opacity(line.gathered)
-    let (top, bottom) = (min(48 / size.height, 0.5), min(28 / size.height, 0.5))
-    context.fill(
-      Path(CGRect(origin: .zero, size: size)),
-      with: .linearGradient(
-        Gradient(stops: [
-          .init(color: end, location: 0), .init(color: .black, location: top),
-          .init(color: .black, location: 1 - bottom), .init(color: end, location: 1),
-        ]), startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+    /// `first` and `last`: how far from either end it is whole, of `length`.
+    func ends(_ first: CGFloat, _ last: CGFloat, of length: CGFloat, to point: CGPoint) {
+      context.fill(
+        Path(CGRect(origin: .zero, size: size)),
+        with: .linearGradient(
+          Gradient(stops: [
+            .init(color: end, location: 0), .init(color: .black, location: min(first / length, 0.5)),
+            .init(color: .black, location: 1 - min(last / length, 0.5)), .init(color: end, location: 1),
+          ]), startPoint: .zero, endPoint: point))
+    }
+    ends(48, 28, of: size.height, to: CGPoint(x: 0, y: size.height))
+    ends(64, 64, of: size.width, to: CGPoint(x: size.width, y: 0))
   }
 
   private func draw(_ line: HorizonGather, _ sky: HorizonSky, in size: CGSize, _ context: GraphicsContext) {

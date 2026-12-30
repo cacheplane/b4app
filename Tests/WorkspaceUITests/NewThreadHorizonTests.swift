@@ -342,6 +342,25 @@
       }
     }
 
+    /// Nor do its sides, with the sun just up at the left or going down at the right: an iPhone on its side cuts
+    /// them where its camera is.
+    @Test(arguments: [8, 16.4])
+    func itHasNoEdgeAtTheSides(_ hour: Double) throws {
+      let page = SidebarPixels.RGB(LLA.Palette.bg, .dark)
+      let size = CGSize(width: 750, height: 300)
+      let zone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+      // Midnight there on 30 December.
+      let moment = Date(timeIntervalSince1970: 1_798_617_600 + hour * 3600)
+      let light = NewThreadHorizon(top: 230, shaded: false, moment: moment)
+        .environment(\.timeZone, zone)
+        .frame(width: size.width, height: size.height).background(LLA.Color.bg)
+      for x in [0, size.width - 0.5] {
+        let side = SidebarPixels.colours(
+          of: light, in: CGRect(x: x, y: 0, width: 0.5, height: size.height), scheme: .dark)
+        #expect((side.map { $0.distance(to: page) }.max() ?? 99) <= 3, "\(x)")
+      }
+    }
+
     /// Why a start failed goes under the field with the options to fix it, and the horizon stays clear of them.
     @Test func aFailedStartIsClearOfTheHorizon() async throws {
       let transport = ScriptedTransport()
