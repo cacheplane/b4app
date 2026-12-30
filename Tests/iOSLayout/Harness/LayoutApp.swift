@@ -583,6 +583,7 @@ struct LayoutApp: App {
           }
         }
         .catchesUpForLonger()
+        .slowerCardGrowth()
         .overlay(alignment: .bottomTrailing) {
           if screen.hasPrefix("notification") || screen == "protocol-tabs", !notificationSynced {
             VStack {
@@ -690,7 +691,7 @@ struct LayoutApp: App {
           listen("open-third") { model.requestOpenThread("thread-3") }
           listen("delete-first-open-second-mid-slide") {
             DrawnScreens.restart()
-            DrawnScreens.midSlide = {
+            DrawnScreens.holdNextSlide {
               let sliding = DrawnScreens.log.last
               mac.delete(Self.backgroundThread)
               Task {
@@ -698,6 +699,9 @@ struct LayoutApp: App {
                 while DrawnScreens.log.last == sliding { try? await Task.sleep(for: .milliseconds(5)) }
                 DrawnScreens.noteDone("chosen")
                 FieldActions.press(row: "Layout thread 02")
+                // The press is drawn before the slide is over.
+                try? await Task.sleep(for: .milliseconds(100))
+                DrawnScreens.letGo()
               }
             }
           }

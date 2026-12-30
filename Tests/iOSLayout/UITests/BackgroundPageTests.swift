@@ -610,30 +610,26 @@ final class BackgroundPageTests: XCTestCase {
   }
 
   /// The thread goes as Back slides to the list, and before that slide ends another is chosen in the list:
-  /// it stays. The harness presses the row, since a test's touch waits for the slide to end. The slide is half
-  /// a second, which a busy Mac can spend on drawing the empty column: then it says nothing, and is run again.
+  /// it stays. The harness presses the row, since a test's touch waits for the slide to end, and the slide
+  /// is not over until it has (`DrawnScreens.holdNextSlide`): a busy Mac takes longer than a slide to draw
+  /// the empty column.
   @MainActor func testAThreadOpenedAsTheListSlidesInStaysOpen() {
-    var missed: [[String]] = []
-    for _ in 0..<5 {
-      let app = launchIntoThePage()
-      leaveThePage(app, swiping: false)
-      armForTheNextSlide(app, "delete-first-open-second-mid-slide")
-      tapBack(app)
-      let drawn = element(app, "fixture.drawn-screens")
-      let deadline = Date.now.addingTimeInterval(30)
-      while Date.now < deadline, screens(drawn).last != second.1 {
-        pause(afterLookStartedAt: .now, atLeast: 0.1)
-      }
-      // A request that still waited would run now that the slides are over.
-      pause(afterLookStartedAt: .now, atLeast: 1.5)
-      let seen = screens(drawn)
-      XCTAssertTrue(seen.contains { $0.contains(second.1) }, "Thread-2 does not open: \(seen)")
-      XCTAssertEqual(seen.last, second.1, "The thread chosen is not in front: \(seen)")
-      if seen.contains("chosen over Threads + untitled") { return }
-      missed.append(seen)
-      app.terminate()
+    let app = launchIntoThePage()
+    leaveThePage(app, swiping: false)
+    armForTheNextSlide(app, "delete-first-open-second-mid-slide")
+    tapBack(app)
+    let drawn = element(app, "fixture.drawn-screens")
+    let deadline = Date.now.addingTimeInterval(30)
+    while Date.now < deadline, screens(drawn).last != second.1 {
+      pause(afterLookStartedAt: .now, atLeast: 0.1)
     }
-    XCTFail("Never chosen during the slide: \(missed)")
+    // A request that still waited would run now that the slides are over.
+    pause(afterLookStartedAt: .now, atLeast: 1.5)
+    let seen = screens(drawn)
+    XCTAssertTrue(
+      seen.contains("chosen over Threads + untitled"), "Not chosen during the slide: \(seen)")
+    XCTAssertTrue(seen.contains { $0.contains(second.1) }, "Thread-2 does not open: \(seen)")
+    XCTAssertEqual(seen.last, second.1, "The thread chosen is not in front: \(seen)")
   }
 
   /// With another tab open the thread's neighbour takes the screen, not the list.
