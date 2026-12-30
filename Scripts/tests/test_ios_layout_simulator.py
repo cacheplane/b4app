@@ -330,15 +330,16 @@ class SimulatorWorkflowTests(unittest.TestCase):
                     if label == 'skip':
                         self.assertIn('::warning::Skipped, neither passed nor failed: Gestures/testGesture()', result.stdout)
 
-    def test_only_clean_layout_runs_skip_trace_and_all_runs_save_the_bundle(self):
+    def test_trace_skips_clean_runs_and_cancelled_prs(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         trace = workflow.split('      - &layout-trace\n')[1].split('      - &upload-layout')[0]
         self.assertIn("steps.layout-tests.outcome != 'success' || steps.layout-tests.outputs.clean != 'true'", trace)
         self.assertIn("MAC_SETUP_STARTED: ${{ steps.select-xcode.outputs.started }}", trace)
         self.assertIn("MAC_JOB_MINUTES: ${{ github.event_name == 'merge_group' && '120' || '90' }}", trace)
         self.assertIn('python3 Scripts/collect_layout_trace.py "$B4APP_LAYOUT_SIMULATOR_UDID"', trace)
+        self.assertIn("(github.event_name != 'pull_request' || !cancelled()) && "
+                      "needs.scope.outputs.layout != 'false' && steps.simulator.outputs.udid != ''", trace)
         upload = workflow.split('      - &upload-layout\n')[1].split('      - name:')[0]
-        self.assertIn("if: always() && needs.scope.outputs.layout != 'false'\n", upload)
         self.assertIn('compression-level: 0', upload)
         self.assertIn('.build/iOSLayout/Results-*.xcresult', upload)
         self.assertIn('.build/iOSLayout/layout-trace.log', upload)
