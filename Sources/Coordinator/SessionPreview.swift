@@ -1,3 +1,4 @@
+import CodexAdapter
 import Foundation
 import WorkspaceProtocol
 import WorkspaceStorage
@@ -27,9 +28,10 @@ extension SessionService {
     }
     let ref = NativeSessionRef(
       nativeSessionId: native, nativeScope: params.expectedNativeScope, importDirectory: directory)
-    let worker = SessionScan<ThreadPreview.Result>(
-      adapter: adapter, budget: SessionPreviewBudget.timeout(for: initial.kind)
-    ) {
+    let budget =
+      initial.kind == .codex
+      ? CodexAdapter.previewTimeout(in: context.environment) : SessionPreviewBudget.timeout(for: initial.kind)
+    let worker = SessionScan<ThreadPreview.Result>(adapter: adapter, budget: budget) {
       try await Self.checkPreviewFolder(directory)
       let pair = try await reader.previewSession(ref)
       try await Self.checkPreviewFolder(directory)

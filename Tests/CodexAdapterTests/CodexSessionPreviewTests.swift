@@ -5,6 +5,11 @@ import WorkspaceProtocol
 @testable import CodexAdapter
 
 struct CodexSessionPreviewTests {
+  @Test func theLimitIsThreeSecondsUnlessTheEnvironmentSetsOne() {
+    #expect(CodexAdapter.previewTimeout(in: [:]) == .seconds(3))
+    #expect(CodexAdapter.previewTimeout(in: ["B4APP_CODEX_PREVIEW_TIMEOUT": "20"]) == .seconds(20))
+    #expect(CodexAdapter.previewTimeout(in: ["B4APP_CODEX_PREVIEW_TIMEOUT": "0"]) == .seconds(3))
+  }
   @Test func noResume() async throws {
     let log = NSTemporaryDirectory() + UUID().uuidString
     defer { try? FileManager.default.removeItem(atPath: log) }
