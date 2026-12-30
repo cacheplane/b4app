@@ -182,39 +182,41 @@
 
     // MARK: The rings
 
-    /// Whether what is drawn where the first ring is changes by itself.
-    private func turns(_ screen: HostedScreen, _ id: String) async throws -> Bool {
-      try await screen.until("the capsule") { screen.has(id) }
-      // Past its coming in.
-      try await Task.sleep(for: .milliseconds(700))
-      let at = try frame(screen, id)
-      let points = (0..<18).flatMap { x in
-        (0..<18).map { CGPoint(x: at.minX + 11 + CGFloat(x), y: at.minY + 6 + CGFloat($0)) }
+    /// The arcs that turn, each by an animation the renderer runs by itself.
+    private func turning(_ screen: HostedScreen) -> Int {
+      func count(_ layer: CALayer) -> Int {
+        (layer.animation(forKey: TurningArc.key) == nil ? 0 : 1)
+          + (layer.sublayers ?? []).reduce(0) { $0 + count($1) }
       }
-      let first = SidebarPixels.rgb(of: screen.window.host, at: points)
-      for _ in 0..<12 {
-        try await Task.sleep(for: .milliseconds(100))
-        screen.window.host.layoutSubtreeIfNeeded()
-        let now = SidebarPixels.rgb(of: screen.window.host, at: points)
-        let differs = zip(first, now).contains { was, here in
-          guard let was, let here else { return false }
-          return was.distance(to: here) > 24
-        }
-        if differs {
-          return true
-        }
-      }
-      return false
+      return screen.window.host.layer.map(count) ?? 0
     }
 
+    /// The main thread has no part in it: SwiftUI's own repeating animation draws the whole window for each frame.
     @Test func theRingsStopWhenTheWindowIsNotInFront() async throws {
       SystemMotion.on()
-      for active in [true, false] {
-        let (model, screen) = try await page([Self.working("one")], active: active)
-        defer { screen.close() }
-        #expect(try await turns(screen, Self.id(ListFixture.b4app)) == active)
-        await model.disconnect()
-      }
+      let (model, screen) = try await page()
+      defer { screen.close() }
+      try await screen.until("two rings; the third project asks") { turning(screen) == 2 }
+      model.newThreadDraft.text = "Find the flaky test"
+      try await screen.until("none on a started page") { turning(screen) == 0 }
+      await model.disconnect()
+      let (behind, other) = try await page(active: false)
+      defer { other.close() }
+      try await other.until("the capsules") { other.has(Self.id(ListFixture.b4app)) }
+      try await Task.sleep(for: .milliseconds(200))
+      other.window.host.layoutSubtreeIfNeeded()
+      #expect(turning(other) == 0)
+      await behind.disconnect()
+    }
+
+    @Test func theRingsStandStillUnderReduceMotion() async throws {
+      let screen = HostedScreen(
+        ProgressRing(progress: nil, isTurning: true).environment(\._accessibilityReduceMotion, true),
+        size: CGSize(width: 40, height: 40))
+      defer { screen.close() }
+      try await Task.sleep(for: .milliseconds(200))
+      screen.window.host.layoutSubtreeIfNeeded()
+      #expect(turning(screen) == 0)
     }
 
     // MARK: Open

@@ -7,7 +7,6 @@ struct ProgressRing: View {
   /// It turns once in six seconds. Never under Reduce Motion.
   let isTurning: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var turned = false
 
   static let size: CGFloat = 13
   private static let line: CGFloat = 1.8
@@ -23,20 +22,12 @@ struct ProgressRing: View {
   var body: some View {
     ZStack {
       arc(1, 0.22)
-      // By the renderer's own repeating animation, as a thread's mark: the page is not drawn again for it.
-      arc(0.2, 0.4).rotationEffect(.degrees(turned ? 360 : 0))
+      TurningArc(size: Self.size, line: Self.line, color: LLA.Color.ink.opacity(0.4), turns: turns)
       if let progress, progress > 0 {
         arc(progress, 1).animation(.easeOut(duration: 0.6), value: progress)
       }
     }
     .frame(width: Self.size, height: Self.size)
-    .task(id: turns) {
-      var still = Transaction()
-      still.disablesAnimations = true
-      withTransaction(still) { turned = false }
-      guard turns, (try? await Task.sleep(for: .milliseconds(30))) != nil else { return }
-      withAnimation(.linear(duration: 6).repeatForever(autoreverses: false)) { turned = true }
-    }
     // What holds it says it.
     .accessibilityHidden(true)
   }
