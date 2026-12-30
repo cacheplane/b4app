@@ -1,6 +1,7 @@
 import ObjectiveC
 import SwiftUI
 import UIKit
+import WorkspaceUI
 
 /// Which of the navigation stack's screens were in the window, by their titles, after each turn of the
 /// main thread. A test that looks for a screen can miss one that is there for a moment, and on a slow Mac
@@ -63,6 +64,17 @@ enum DrawnScreens {
     return true
   }()
 
+  /// The model's `sidebarRequest` as the shell last heard of it (`DrawnScreensMark`).
+  static var listAsks = 0
+
+  /// Whether the app has the thread's deletion, which comes by the fixture's sync: an open thread gives way in
+  /// the same step, and the shell hears in a later update that the list is asked for.
+  static func isGone(_ threadId: String, from model: WorkspaceModel) -> Bool {
+    if model.selectedThreadId == threadId { return false }
+    if model.threads.contains(where: { $0.id == threadId }) { return false }
+    return listAsks == model.sidebarRequest
+  }
+
   /// Notes something done, and over which screens.
   static func noteDone(_ what: String) { log.append("\(what) over \(log.last ?? "")") }
 
@@ -92,11 +104,21 @@ enum DrawnScreens {
   }
 }
 
-/// Says `DrawnScreens.log` when a test reads its value, so nothing has to draw for it to be right.
-struct DrawnScreensMark: UIViewRepresentable {
-  func makeUIView(context: Context) -> CardMotionMark.Mark {
-    CardMotionMark.Mark("fixture.drawn-screens") { DrawnScreens.log.joined(separator: "\n") }
+/// Says `DrawnScreens.log` when a test reads its value, so nothing has to draw for it to be right. It hears
+/// that the list is asked for in the update in which the shell does: both watch the same count, from the
+/// window's own view.
+struct DrawnScreensMark: View {
+  let model: WorkspaceModel
+
+  var body: some View {
+    Log().onChange(of: model.sidebarRequest, initial: true) { DrawnScreens.listAsks = $1 }
   }
 
-  func updateUIView(_ view: CardMotionMark.Mark, context: Context) {}
+  private struct Log: UIViewRepresentable {
+    func makeUIView(context: Context) -> CardMotionMark.Mark {
+      CardMotionMark.Mark("fixture.drawn-screens") { DrawnScreens.log.joined(separator: "\n") }
+    }
+
+    func updateUIView(_ view: CardMotionMark.Mark, context: Context) {}
+  }
 }

@@ -570,7 +570,7 @@ struct LayoutApp: App {
           if screen.hasPrefix("background") { NavigationLayoutsMark().frame(width: 1, height: 1) }
         }
         .overlay(alignment: .topTrailing) {
-          if screen.hasPrefix("background") { DrawnScreensMark().frame(width: 1, height: 1) }
+          if screen.hasPrefix("background") { DrawnScreensMark(model: model).frame(width: 1, height: 1) }
         }
         .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
@@ -685,11 +685,8 @@ struct LayoutApp: App {
               DrawnScreens.holdNextSlide {
                 mac.delete(id)
                 Task {
-                  // The deletion comes by the fixture's sync, and the open thread then gives way in one step.
-                  while model.selectedThreadId == id { try? await Task.sleep(for: .milliseconds(5)) }
+                  while !DrawnScreens.isGone(id, from: model) { try? await Task.sleep(for: .milliseconds(5)) }
                   DrawnScreens.noteDone("deleted")
-                  // The shell hears of it before the slide is over.
-                  try? await Task.sleep(for: .milliseconds(100))
                   DrawnScreens.letGo()
                 }
               }

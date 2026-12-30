@@ -599,7 +599,7 @@ final class BackgroundPageTests: XCTestCase {
 
   /// Deleted while a slide is under way: the owner's Back from the page, one let go of early, and one
   /// from the thread to the list let go of early. No slide is over until the app has the deletion
-  /// (`DrawnScreens.holdNextSlide`), however slow the Mac is.
+  /// and its shell is asked for the list (`DrawnScreens.holdNextSlide`), however slow the Mac is.
   @MainActor func testAThreadDeletedInTheMiddleOfASlideGoesToTheList() {
     let tapped = launchIntoThePage()
     armForTheNextSlide(tapped, from: "Background", "delete-first-mid-slide")
