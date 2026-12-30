@@ -71,6 +71,7 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
                 self.assertEqual(batches(f'WorkspaceUITests.ThreadCardViewTests/{case}()'), [2])
             self.assertTrue(runs[2].startswith('1 0 test --skip-build --filter '))
             self.assertEqual(batches('WorkspaceUITests.PhoneListViewsTests/aCoveredListDoesNotFollowTheSelection(_:)'), [3])
+            self.assertEqual(batches('WorkspaceUITests.PhoneListViewsTests/aCoveredListsTimesWaitForItsReturn(_:)'), [3])
             self.assertEqual(batches('WorkspaceUITests.TranscriptScrollTests/openingAStepLeavesItsRowWhereItWas()'), [3])
             self.assertEqual(batches('WorkspaceSyncTests.PhonePreviewStatusTests/revokedGrantClearsCodeAndSummary(_:)'), [3])
             self.assertEqual(batches('WorkspaceUITests.WorkspaceModelTests/other()'), [4])

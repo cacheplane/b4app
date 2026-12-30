@@ -23,7 +23,7 @@ discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)
 motion='^WorkspaceUITests\.ThreadCardViewTests/'
 # These fixtures need prompt main actor turns for network replies and layout.
 # Keep them away from the sidebar press loop and the unbounded UI batch.
-deadlines='^WorkspaceSyncTests\.PhonePreviewStatusTests/|^WorkspaceUITests\.(PhoneListViewsTests/aCoveredListDoesNotFollowTheSelection|TranscriptScrollTests/openingAStepLeavesItsRowWhereItWas)'
+deadlines='^WorkspaceSyncTests\.PhonePreviewStatusTests/|^WorkspaceUITests\.(PhoneListViewsTests/|TranscriptScrollTests/openingAStepLeavesItsRowWhereItWas)'
 database='^(WorkspaceStorageTests|CoordinatorTests)\.'
 already_run="$database|$discovery|$motion|$deadlines"
 
