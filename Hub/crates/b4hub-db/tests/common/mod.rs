@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use b4hub_core::change::{table_spec, Change, SYNCED_TABLES};
+use b4hub_core::change::{table_spec, Change, ChangeOp, SYNCED_TABLES};
 use b4hub_core::entitlements::{Allowance, Source, STORAGE_RETAINED_BYTES};
 use b4hub_db::devices::{self, AuthedDevice, Platform};
 use b4hub_db::{changes, entitlements, orgs, Db};
@@ -140,6 +140,80 @@ pub fn filtered_fixture() -> Vec<Change> {
     changes
 }
 
+/// An insert of the whole row `value`, as a device records it.
+pub fn insert(seq: i64, table: &str, row: &str, value: Value) -> Change {
+    Change {
+        device_seq: seq,
+        wall: 1_761_900_000_000 + seq,
+        table: table.into(),
+        row_id: row.into(),
+        op: ChangeOp::Insert,
+        column: None,
+        value: Some(value),
+        hlc: None,
+    }
+}
+
+/// An update of one column.
+pub fn update(seq: i64, table: &str, row: &str, column: &str, value: Option<Value>) -> Change {
+    Change {
+        op: ChangeOp::Update,
+        column: Some(column.into()),
+        value,
+        ..insert(seq, table, row, Value::Null)
+    }
+}
+
+/// A delete of the row.
+pub fn delete(seq: i64, table: &str, row: &str) -> Change {
+    Change {
+        op: ChangeOp::Delete,
+        value: None,
+        ..insert(seq, table, row, Value::Null)
+    }
+}
+
+/// One row's columns as JSON (`null` when the row is absent), read under `who`'s tenant context.
+pub async fn row(app: &Db, who: &AuthedDevice, table: &str, key: &str, id: &str) -> Option<Value> {
+    let mut tx = app.tenant_tx(who.org_id).await.unwrap();
+    let found: Option<Value> = sqlx::query_scalar(&format!(
+        "SELECT to_jsonb(t) FROM \"{table}\" t WHERE org_id = $1 AND \"{key}\" = $2"
+    ))
+    .bind(who.org_id)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    found
+}
+
+/// A thread's life, one push per batch: inserted (with its connection), retitled, deleted, and
+/// inserted again.
+pub fn lifecycle_batches() -> Vec<Vec<Change>> {
+    let thread = |title: &str| json!({"id": "thread-1", "connectionId": "conn-1", "title": title});
+    vec![
+        vec![
+            insert(
+                1,
+                "connections",
+                "conn-1",
+                json!({"id": "conn-1", "kind": "codex"}),
+            ),
+            insert(2, "threads", "thread-1", thread("Original")),
+        ],
+        vec![update(
+            3,
+            "threads",
+            "thread-1",
+            "title",
+            Some(json!("A rather longer title")),
+        )],
+        vec![delete(4, "threads", "thread-1")],
+        vec![insert(5, "threads", "thread-1", thread("Back"))],
+    ]
+}
+
 /// Pushes the shared fixture as `device`.
 pub async fn push_fixture(app: &Db, device: &AuthedDevice) {
     let batch = fixture();
@@ -162,6 +236,22 @@ pub async fn stored_bytes(app: &Db, device: &AuthedDevice) -> i64 {
             .unwrap();
     tx.rollback().await.unwrap();
     stored.unwrap_or(0)
+}
+
+/// Overwrites what `user_usage` records for `device`'s user, creating the row if there is none.
+pub async fn set_stored_bytes(app: &Db, device: &AuthedDevice, bytes: i64) {
+    let mut tx = app.tenant_tx(device.org_id).await.unwrap();
+    sqlx::query(
+        "INSERT INTO user_usage (org_id, user_id, stored_bytes) VALUES ($1, $2, $3) \
+         ON CONFLICT (org_id, user_id) DO UPDATE SET stored_bytes = EXCLUDED.stored_bytes",
+    )
+    .bind(device.org_id)
+    .bind(device.user_id)
+    .bind(bytes)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
 }
 
 /// What `device`'s user really stores: `b4hub_row_bytes` summed over every synced table. `admin`

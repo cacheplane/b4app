@@ -21,6 +21,7 @@ pub mod settings;
 pub mod signals;
 pub mod snapshot;
 mod tenant;
+pub mod usage;
 
 /// Everything that can go wrong in this crate. Messages never include a connection URL.
 #[derive(Debug, thiserror::Error)]

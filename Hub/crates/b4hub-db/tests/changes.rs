@@ -8,62 +8,17 @@ use b4hub_core::hlc::Hlc;
 use b4hub_db::changes::{self, PushOutcome, Rejected};
 use b4hub_db::devices::{AuthedDevice, Platform};
 use b4hub_db::Db;
+use common::{delete, insert, row, update};
 use serde_json::{json, Value};
 use sqlx::types::Uuid;
 use sqlx::PgPool;
 use std::time::Duration;
-
-fn insert(seq: i64, table: &str, row: &str, value: Value) -> Change {
-    Change {
-        device_seq: seq,
-        wall: 1_761_900_000_000 + seq,
-        table: table.into(),
-        row_id: row.into(),
-        op: ChangeOp::Insert,
-        column: None,
-        value: Some(value),
-        hlc: None,
-    }
-}
 
 /// `push`, reduced to `acceptedThrough`.
 async fn push_through(app: &Db, who: &AuthedDevice, batch: &[Change]) -> b4hub_db::Result<i64> {
     changes::push(app, who, batch)
         .await
         .map(|outcome| outcome.accepted_through)
-}
-
-fn update(seq: i64, table: &str, row: &str, column: &str, value: Option<Value>) -> Change {
-    Change {
-        op: ChangeOp::Update,
-        column: Some(column.into()),
-        value,
-        ..insert(seq, table, row, Value::Null)
-    }
-}
-
-fn delete(seq: i64, table: &str, row: &str) -> Change {
-    Change {
-        op: ChangeOp::Delete,
-        value: None,
-        ..insert(seq, table, row, Value::Null)
-    }
-}
-
-/// One row's columns as JSON (`null` when the row is absent), read under `who`'s tenant context.
-/// `columns` are the quoted column names to read.
-async fn row(app: &Db, who: &AuthedDevice, table: &str, key: &str, id: &str) -> Option<Value> {
-    let mut tx = app.tenant_tx(who.org_id).await.unwrap();
-    let found: Option<Value> = sqlx::query_scalar(&format!(
-        "SELECT to_jsonb(t) FROM \"{table}\" t WHERE org_id = $1 AND \"{key}\" = $2"
-    ))
-    .bind(who.org_id)
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-    found
 }
 
 async fn count(app: &Db, who: &AuthedDevice, table: &str) -> i64 {
