@@ -284,7 +284,7 @@ final class TabStripTests: XCTestCase {
     app.terminate()
   }
 
-  /// On a new thread the open tabs are under the row of choices, once the keyboard is down, and what became
+  /// On a new thread the open tabs are under the field and its choices, once the keyboard is down, and what became
   /// of the start is between them.
   @MainActor func testNewThreadShowsTheTabsUnderTheChoices() {
     for dark in [false, true] {
@@ -293,9 +293,13 @@ final class TabStripTests: XCTestCase {
       back(app)
       app.buttons["new-thread-dock"].tap()
       let permission = app.buttons["picker-permission"]
-      XCTAssertTrue(permission.appears(within: 30), "The choices show")
       let strip = element(app, "tab-strip")
-      XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
+      XCTAssertTrue(app.keyboards.firstMatch.appears(within: 30), "The keyboard is up")
+      // A letter typed and taken back starts the page. (A tap in a field that has the cursor also opens iOS's own
+      // paste menu, which the next touch only closes.)
+      element(app, "composer").typeText("a")
+      element(app, "composer").typeText(XCUIKeyboardKey.delete.rawValue)
+      XCTAssertTrue(permission.appears(within: 10), "The choices show")
       XCTAssertFalse(strip.exists, "No strip while the keyboard is up")
       notify_post("com.cacheplane.b4app.layout.hide-keyboard")
       XCTAssertTrue(strip.appears(within: 10), "The strip shows once the keyboard is down")

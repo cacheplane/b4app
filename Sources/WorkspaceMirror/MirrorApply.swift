@@ -170,6 +170,9 @@ extension MirrorStore {
     batch.touchedItems = try state.itemIds.compactMap {
       try one(DisplayItem.self, "displayItems", #"SELECT * FROM "displayItems" WHERE "id" = ?"#, [.text($0)])
     }
+    // The thread list shows how far a plan is (`ThreadActivity.planProgress`).
+    batch.touchedThreadIds.formUnion(
+      batch.touchedItems.filter { $0.type == TaskList.itemType }.map(\.threadId))
     return batch
   }
 

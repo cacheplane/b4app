@@ -23,13 +23,16 @@ import WorkspaceProtocol
   struct ComposerPickerRow: View {
     @Bindable var model: WorkspaceModel
     let source: ComposerPickerMenu.Source
+    /// See `ComposerChoicesRow.isShown`.
+    let isShown: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showingPlaces = false
 
-    init(model: WorkspaceModel, _ source: ComposerPickerMenu.Source) {
+    init(model: WorkspaceModel, _ source: ComposerPickerMenu.Source, isShown: Bool = true) {
       self.model = model
       self.source = source
+      self.isShown = isShown
     }
 
     var body: some View {
@@ -37,19 +40,19 @@ import WorkspaceProtocol
         if typeSize.isAccessibilitySize {
           // One picker a line, so none is cut to a sliver or pushed past the edge.
           VStack(alignment: .leading, spacing: 0) {
-            place
-            permissionMenu
-            runtimeMenu
+            place.modifier(ChoiceArrival(isShown: isShown, order: 0))
+            permissionMenu.modifier(ChoiceArrival(isShown: isShown, order: 1))
+            runtimeMenu.modifier(ChoiceArrival(isShown: isShown, order: 2))
           }
         } else {
           HStack(alignment: .center, spacing: 2) {
             // The place gives way first, but keeps enough to show its name's ends.
-            place.keepsWidth(Self.placeFloor)
+            place.keepsWidth(Self.placeFloor).modifier(ChoiceArrival(isShown: isShown, order: 0))
             Spacer(minLength: LLA.Space.s)
             // Room goes to the permission first, then the runtime, so at the narrowest window the place
             // truncates first and the runtime's label (a long connection label and model id) next.
-            permissionMenu.layoutPriority(2)
-            runtimeMenu.layoutPriority(1)
+            permissionMenu.modifier(ChoiceArrival(isShown: isShown, order: 1)).layoutPriority(2)
+            runtimeMenu.modifier(ChoiceArrival(isShown: isShown, order: 2)).layoutPriority(1)
           }
         }
       }
@@ -57,6 +60,8 @@ import WorkspaceProtocol
       .font(LLAFont.small)
       // Row and label padding together match the field's inner text inset.
       .padding(.horizontal, ComposerField<EmptyView>.textLeading - PickerLabel.horizontalInset)
+      .allowsHitTesting(isShown)
+      .accessibilityHidden(!isShown)
       .placeSheet(for: source, isPresented: $showingPlaces)
     }
 

@@ -287,6 +287,13 @@ final class NewThreadDraft {
     return nil
   }
 
+  /// Whether another folder, model or permission could be what lets it be sent. Waiting for the link or for an
+  /// earlier start is not that.
+  var optionsCanUnblock: Bool {
+    guard let reason = blockedReason else { return false }
+    return reason != workspace.hubLinkNotice && reason != workspace.unsettledStartReason
+  }
+
   /// An earlier start is still open: the Mac may yet run it, so a second one is not offered.
   private var unsettled: Bool {
     startedThreadId.flatMap { workspace.pendingSends[$0]?.state.isUnsettled } ?? false

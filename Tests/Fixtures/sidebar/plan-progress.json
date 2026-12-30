@@ -1,0 +1,30 @@
+{
+  "comment": "How far a turn is through its plan (PlanProgress), for the Mac's query, the phone's and the rule. Steps are [text, status].",
+  "cases": [
+    {"name": "three-of-five", "status": "running", "expected": {"done": 3, "total": 5},
+     "list": [["A", "completed"], ["B", "completed"], ["C", "completed"], ["D", "inProgress"], ["E", "pending"]]},
+    {"name": "carried-over", "status": "running", "expected": {"done": 1, "total": 2},
+     "earlier": [["A", "completed"], ["B", "completed"], ["C", "pending"], ["D", "pending"]],
+     "list": [["A", "completed"], ["B", "completed"], ["C", "completed"], ["D", "inProgress"]]},
+    {"name": "carried-over-nothing-begun", "status": "running", "expected": null,
+     "earlier": [["A", "completed"], ["B", "completed"], ["C", "pending"], ["D", "pending"]],
+     "list": [["A", "completed"], ["B", "completed"], ["C", "pending"], ["D", "pending"]]},
+    {"name": "reopened", "status": "running", "expected": {"done": 0, "total": 2},
+     "earlier": [["A", "completed"], ["B", "pending"]],
+     "list": [["A", "inProgress"], ["B", "pending"]]},
+    {"name": "between-steps", "status": "running", "expected": {"done": 1, "total": 3},
+     "list": [["A", "completed"], ["B", "pending"], ["C", "pending"]]},
+    {"name": "all-done", "status": "running", "expected": null,
+     "list": [["A", "completed"], ["B", "completed"]]},
+    {"name": "none-begun", "status": "running", "expected": null,
+     "list": [["A", "pending"], ["B", "pending"]]},
+    {"name": "one-step", "status": "running", "expected": null, "list": [["A", "inProgress"]]},
+    {"name": "cleared", "status": "running", "expected": null, "list": []},
+    {"name": "no-plan-yet", "status": "running", "expected": null,
+     "earlier": [["A", "completed"], ["B", "inProgress"]]},
+    {"name": "sub-agent-only", "status": "running", "expected": null,
+     "subAgent": [["A", "completed"], ["B", "inProgress"]]},
+    {"name": "ended-turn", "status": "terminal", "expected": null,
+     "list": [["A", "completed"], ["B", "inProgress"]]}
+  ]
+}

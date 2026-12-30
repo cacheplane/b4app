@@ -267,6 +267,7 @@ final class BackgroundWindow: NSWindow, WindowPressState {
     if simulatedButton != nil && event.type == .leftMouseDown {
       for receive in monitors.values { receive(event) }
     } else {
+      if event.type == .leftMouseDown { for receive in monitors.values { receive(event) } }
       super.sendEvent(event)
     }
   }
@@ -451,12 +452,12 @@ final class BackgroundWindow: NSWindow, WindowPressState {
   @Test func newThreadComposer() async throws {
     let model = try await ListFixture.model()
     try await render("newThreadComposer", size: CGSize(width: 760, height: 420)) {
-      NewThreadView(model: model)
+      NewThreadView(model: model, greeting: Greeting(text: "Good morning"))
     }
     // The place palette open over the veiled view: each environment, its folders when it has several,
     // the check on the current place, and the footer's two actions.
     try await render("placePalette", size: CGSize(width: 760, height: 520)) {
-      NewThreadView(model: model, placesOpen: true)
+      NewThreadView(model: model, placesOpen: true, greeting: Greeting(text: "Good morning"), isStarted: true)
     }
   }
 
@@ -1557,7 +1558,7 @@ final class BackgroundWindow: NSWindow, WindowPressState {
     }
     let composerModel = try await model()
     try await render("composer-choices-new-thread", size: CGSize(width: 720, height: 420)) {
-      NewThreadView(model: composerModel)
+      NewThreadView(model: composerModel, greeting: Greeting(text: "Good morning"), isStarted: true)
     }
 
     // A long chosen folder, Claude Code with Plan mode, at 420 pt: the folder is cut in the middle.
@@ -1567,7 +1568,7 @@ final class BackgroundWindow: NSWindow, WindowPressState {
     draft.selectRuntime(connectionId: "c2", model: nil)
     draft.selectPermission("plan")
     try await render("composer-choices-new-thread-narrow", size: CGSize(width: 420, height: 420)) {
-      NewThreadView(model: composerModel)
+      NewThreadView(model: composerModel, greeting: Greeting(text: "Good morning"), isStarted: true)
     }
 
     // The narrowest line the window allows, 432 pt between the composer's margins.
@@ -1576,11 +1577,13 @@ final class BackgroundWindow: NSWindow, WindowPressState {
       "composer-choices-new-thread-narrowest",
       size: CGSize(width: WindowColumns.middleFloor, height: 420)
     ) {
-      NewThreadView(model: composerModel)
+      NewThreadView(model: composerModel, greeting: Greeting(text: "Good morning"), isStarted: true)
     }
 
     // The pointer on the model: ink words on the raised fill.
-    let hovered = HostedScreen(NewThreadView(model: composerModel), size: CGSize(width: 720, height: 420))
+    let hovered = HostedScreen(
+      NewThreadView(model: composerModel, greeting: Greeting(text: "Good morning"), isStarted: true),
+      size: CGSize(width: 720, height: 420))
     defer { hovered.close() }
     try await hovered.until("the row") { hovered.has("picker-model") }
     let place = try #require(hovered.frame("picker-model"))
@@ -1595,14 +1598,14 @@ final class BackgroundWindow: NSWindow, WindowPressState {
     let send = Task { await starting.newThreadDraft.send() }
     try await waitUntil("starting") { transport.heldCount(.threadStart) == 1 }
     try await render("composer-choices-new-thread-starting", size: CGSize(width: 720, height: 420)) {
-      NewThreadView(model: starting)
+      NewThreadView(model: starting, greeting: Greeting(text: "Good morning"), isStarted: true)
     }
     transport.release(.threadStart, with: .failure(WorkspaceError(.endpointUnavailable, "Stopped.")))
     await send.value
     // The start failed: the row stays, the failure under it.
     #expect(starting.newThreadDraft.statusIsFailure)
     try await render("composer-choices-new-thread-failed", size: CGSize(width: 720, height: 420)) {
-      NewThreadView(model: starting)
+      NewThreadView(model: starting, greeting: Greeting(text: "Good morning"), isStarted: true)
     }
     await starting.disconnect()
     await composerModel.disconnect()
@@ -1617,7 +1620,7 @@ final class BackgroundWindow: NSWindow, WindowPressState {
     blocked.newThreadDraft.selectEnvironment("p4")
     #expect(blocked.newThreadDraft.blockedReason == "This environment has no folder yet.")
     try await render("composer-choices-new-thread-blocked", size: CGSize(width: 720, height: 420)) {
-      NewThreadView(model: blocked)
+      NewThreadView(model: blocked, greeting: Greeting(text: "Good morning"), isStarted: true)
     }
     await blocked.disconnect()
   }

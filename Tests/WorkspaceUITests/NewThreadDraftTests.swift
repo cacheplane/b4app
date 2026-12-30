@@ -377,6 +377,8 @@ enum Phone {
     let second = NewThreadDraft(model: model, environmentId: "p1")
     second.text = "Once only"
     #expect(second.blockedReason == "Waiting to hear whether your last new thread started.")
+    // Nothing in the options can help with that, so a page at rest does not bring them.
+    #expect(!second.optionsCanUnblock)
     #expect(!second.canSend)
     await second.send()
     #expect(second.status == "Waiting to hear whether your last new thread started.")
@@ -493,6 +495,16 @@ enum Phone {
     await model.disconnect()
   }
 
+  @Test func connectingIsNotForTheOptionsToFix() async throws {
+    let model = try await Phone.model(ScriptedTransport(), clock: TestClock())
+    let draft = NewThreadDraft(model: model, environmentId: "p1")
+    #expect(!draft.optionsCanUnblock)
+    model.hubLinkPhase = .connecting
+    #expect(draft.blockedReason == RelayCopy.connecting)
+    #expect(!draft.optionsCanUnblock)
+    await model.disconnect()
+  }
+
   @Test func disabledWhenTheMacIsOffline() async throws {
     let transport = ScriptedTransport()
     let model = try await Phone.model(transport, clock: TestClock())
@@ -507,6 +519,7 @@ enum Phone {
     // With nothing remembered the sheet opens on "No folder"; p1 is chosen by hand.
     #expect(draft.isNoFolder)
     draft.selectEnvironment("p1")
+    #expect(draft.optionsCanUnblock)
     draft.text = "Hello?"
     #expect(draft.blockedReason == reason)
     #expect(!draft.canSend)

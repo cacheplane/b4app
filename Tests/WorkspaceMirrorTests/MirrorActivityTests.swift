@@ -79,7 +79,119 @@ private func requestRow(
       payload: [:], createdAt: "2026-10-31T13:00:00Z", updatedAt: "2026-10-31T13:00:00Z"))
 }
 
+/// One case of `Tests/Fixtures/sidebar/plan-progress.json`, as the rows it stands for: the turn before (only
+/// where it left a plan), the latest turn, and their plans.
+private struct PlanCase: Decodable {
+  var name: String
+  var status: TurnStatus
+  var expected: PlanProgress?
+  var list: [[String]]?
+  var earlier: [[String]]?
+  var subAgent: [[String]]?
+
+  static func load(file: StaticString = #filePath) throws -> [PlanCase] {
+    struct File: Decodable { var cases: [PlanCase] }
+    let url = URL(fileURLWithPath: "\(file)").deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("Fixtures/sidebar/plan-progress.json")
+    return try JSONCoding.decoder.decode(File.self, from: Data(contentsOf: url)).cases
+  }
+
+  var turns: [Turn] {
+    func turn(_ id: String, _ status: TurnStatus, _ hour: Int) -> Turn {
+      let at = "2026-10-31T1\(hour):00:00Z"
+      return Turn(
+        id: "\(id)-\(name)", threadId: name, operationId: "op-\(id)-\(name)", status: status,
+        submission: .acknowledged, outcome: status == .terminal ? .completed : nil, createdAt: at,
+        updatedAt: at)
+    }
+    return (earlier == nil ? [] : [turn("old", .terminal, 0)]) + [turn("new", status, 1)]
+  }
+
+  /// The turn's plan written twice, so that the last one counts, and the sub-agent's after it.
+  var items: [DisplayItem] {
+    func item(
+      _ id: String, _ turn: String, _ sequence: Int, _ steps: [[String]], parent: String? = nil
+    ) -> DisplayItem {
+      let list = TaskList(steps: steps.map { .init(text: $0[0], status: TaskList.status($0[1])) })
+      var payload = list.payload.objectValue ?? [:]
+      if let parent { payload["parentNativeItemId"] = .string(parent) }
+      return DisplayItem(
+        id: "\(id)-\(name)", threadId: name, turnId: "\(turn)-\(name)",
+        nativeItemId: TaskList.nativeItemId(turn: "\(id)-\(name)"),
+        role: .tool,
+        type: TaskList.itemType, payload: .object(payload), sequence: sequence, provenance: .live)
+    }
+    var items: [DisplayItem] = []
+    if let earlier { items.append(item("earlier", "old", 1, earlier)) }
+    if let list {
+      items.append(
+        item("first", "new", 2, [["Another", "completed"], ["Thing", "inProgress"], ["Last", "pending"]]))
+      items.append(item("list", "new", 3, list))
+    }
+    if let subAgent { items.append(item("agents", "new", 4, subAgent, parent: "call")) }
+    return items
+  }
+}
+
 @Suite struct MirrorActivityTests {
+  @Test func planProgressFollowsTheFixture() throws {
+    let connection = Connection(id: "c1", kind: .codex, label: "Codex", target: "/usr/local/bin/codex")
+    var rows = [change("connections", "c1", "insert", value: try JSONValue(encoding: connection))]
+    let cases = try PlanCase.load()
+    for one in cases {
+      let thread = ConversationThread(
+        id: one.name, connectionId: "c1", nativeThreadId: "n-\(one.name)", title: one.name, context: "/tmp/p",
+        createdAt: "2026-10-31T09:00:00Z", updatedAt: "2026-10-31T09:00:00Z")
+      rows.append(change("threads", thread.id, "insert", value: try JSONValue(encoding: thread)))
+      for turn in one.turns {
+        rows.append(change("turns", turn.id, "insert", value: try JSONValue(encoding: turn)))
+      }
+      for item in one.items {
+        rows.append(change("displayItems", item.id, "insert", value: try JSONValue(encoding: item)))
+      }
+    }
+    let store = try MirrorStore.inMemory()
+    let batch = try store.apply(rows)
+    #expect(batch.skipped == 0 && batch.undecodableRows == 0)
+    let threads = try store.threads(includeArchived: false, connectionId: nil, query: nil)
+    let listed = Dictionary(uniqueKeysWithValues: threads.map { ($0.id, $0) })
+    for one in cases {
+      #expect(try store.thread(id: one.name)?.activity?.planProgress == one.expected, "\(one.name)")
+      #expect(listed[one.name]?.activity?.planProgress == one.expected, "\(one.name), listed")
+    }
+  }
+
+  /// The list shows a plan, so a change to one is a change to its thread; other items are not.
+  @Test func aChangedPlanTouchesItsThread() throws {
+    let store = try MirrorStore.inMemory()
+    let one = try #require(try PlanCase.load().first { $0.name == "three-of-five" })
+    let connection = Connection(id: "c1", kind: .codex, label: "Codex", target: "/usr/local/bin/codex")
+    let thread = ConversationThread(
+      id: one.name, connectionId: "c1", nativeThreadId: "n1", title: "One", context: "/tmp/p",
+      createdAt: "2026-10-31T09:00:00Z", updatedAt: "2026-10-31T09:00:00Z")
+    var rows = [
+      change("connections", "c1", "insert", value: try JSONValue(encoding: connection)),
+      change("threads", thread.id, "insert", value: try JSONValue(encoding: thread)),
+    ]
+    for turn in one.turns {
+      rows.append(change("turns", turn.id, "insert", value: try JSONValue(encoding: turn)))
+    }
+    _ = try store.apply(rows)
+    let plan = try #require(one.items.last)
+    let synced = try store.apply([
+      change("displayItems", plan.id, "insert", value: try JSONValue(encoding: plan))
+    ])
+    #expect(synced.touchedThreadIds == [one.name])
+    var said = plan
+    (said.id, said.nativeItemId, said.type, said.role) = ("said", "n-said", "agentMessage", .assistant)
+    said.sequence = 9
+    said.payload = ["type": "agentMessage", "text": "Hello."]
+    let message = try store.apply([
+      change("displayItems", said.id, "insert", value: try JSONValue(encoding: said))
+    ])
+    #expect(message.touchedThreadIds.isEmpty && message.touchedItems.count == 1)
+  }
+
   @Test func activityMatchesTheSharedFixture() throws {
     let fixture = try AttentionFixture.load()
     let store = try fixture.store()
