@@ -255,6 +255,59 @@ async fn defaults_are_shown_set_and_cleared(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_key_this_build_does_not_know_can_be_cleared(pool: PgPool) {
+    let (admin, _) = migrated(&pool).await;
+    let ada = seeded(&admin, "o", "ada").await;
+    for subject in [None, Some(ada.user_id)] {
+        sqlx::query(
+            "INSERT INTO entitlement_assignments (org_id, user_id, key, value) \
+             VALUES ($1, $2, 'nope.x', 1)",
+        )
+        .bind(ada.org_id)
+        .bind(subject)
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO hub_settings (key, value) VALUES ('default_entitlements', \
+         '{\"nope.x\": 5, \"storage.retainedBytes\": 300}')",
+    )
+    .execute(&admin.pool)
+    .await
+    .unwrap();
+
+    assert_eq!(
+        text(
+            &admin,
+            "entitlements remove --org o --user ada --key nope.x"
+        )
+        .await
+        .unwrap(),
+        "removed the assignment of nope.x from user ada in org o"
+    );
+    assert_eq!(count_assignments(&admin).await, 1);
+    text(&admin, "entitlements remove --org o --key nope.x")
+        .await
+        .unwrap();
+    assert_eq!(count_assignments(&admin).await, 0);
+
+    assert_eq!(
+        text(&admin, "entitlements defaults clear --key nope.x")
+            .await
+            .unwrap(),
+        "cleared the default of nope.x"
+    );
+    let stored: String = sqlx::query_scalar(
+        "SELECT value::text FROM hub_settings WHERE key = 'default_entitlements'",
+    )
+    .fetch_one(&admin.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, r#"{"storage.retainedBytes": 300}"#);
+}
+
+#[sqlx::test(migrations = false)]
 async fn unknown_org_or_user_is_an_error_naming_it(pool: PgPool) {
     let (admin, _) = migrated(&pool).await;
     seeded(&admin, "o", "ada").await;

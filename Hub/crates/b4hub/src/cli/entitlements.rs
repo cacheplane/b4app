@@ -43,9 +43,9 @@ pub enum DefaultsAction {
     },
     /// Remove the hub's default for an entitlement.
     Clear {
-        /// Entitlement key.
-        #[arg(long, value_parser = parse_key)]
-        key: &'static str,
+        /// Entitlement key; it may be one this build does not know.
+        #[arg(long, value_parser = parse_non_empty)]
+        key: String,
     },
 }
 
@@ -79,9 +79,9 @@ pub struct RemoveArgs {
     /// Username in the org; the whole org when omitted.
     #[arg(long, value_parser = parse_non_empty)]
     pub user: Option<String>,
-    /// Entitlement key.
-    #[arg(long, value_parser = parse_key)]
-    pub key: &'static str,
+    /// Entitlement key; it may be one this build does not know.
+    #[arg(long, value_parser = parse_non_empty)]
+    pub key: String,
 }
 
 #[derive(Debug, Args)]
@@ -170,7 +170,7 @@ pub async fn run_entitlements(action: EntitlementsAction, db: &Db) -> Result<Str
             let (org_id, user_id) = subject(db, &args.org, args.user.as_deref()).await?;
             let whom = describe_subject(&args.org, args.user.as_deref());
             Ok(
-                if entitlements::remove(db, org_id, user_id, args.key).await? {
+                if entitlements::remove(db, org_id, user_id, &args.key).await? {
                     format!("removed the assignment of {} from {whom}", args.key)
                 } else {
                     format!("no assignment of {} for {whom}", args.key)
@@ -209,7 +209,7 @@ async fn run_defaults(action: DefaultsAction, db: &Db) -> Result<String, CliErro
             Ok(format!("default {key} {}", describe_allowance(value)))
         }
         DefaultsAction::Clear { key } => {
-            entitlements::set_default(db, key, None).await?;
+            entitlements::set_default(db, &key, None).await?;
             Ok(format!("cleared the default of {key}"))
         }
     }

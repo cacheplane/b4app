@@ -1332,14 +1332,21 @@ mod tests {
         for line in [
             "entitlements assign --org o --key nope.x --value 1",
             "entitlements defaults set --key nope.x --value 1",
-            "entitlements defaults clear --key nope.x",
-            "entitlements remove --org o --key nope.x",
+            "entitlements defaults clear --key=",
+            "entitlements remove --org o --key=",
             "entitlements assign --key storage.retainedBytes --value 1",
             "entitlements remove --key storage.retainedBytes",
             "entitlements show --org o",
             "usage show --org o",
         ] {
             assert!(!parses(line), "{line}");
+        }
+        // What a later build no longer knows can still be cleared.
+        for line in [
+            "entitlements defaults clear --key nope.x",
+            "entitlements remove --org o --key nope.x",
+        ] {
+            assert!(parses(line), "{line}");
         }
         for (days, ok) in [("0", false), ("1", true), ("36500", true), ("36501", false)] {
             assert_eq!(
