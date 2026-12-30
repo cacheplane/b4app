@@ -279,15 +279,24 @@ struct CalloutEdgeTimes: Equatable {
     unseen = !first.presence.inFront
   }
 
+  /// How lit the edge is, arrivals apart.
+  private func lit(at now: Date) -> Double {
+    CalloutEdgeFrame(
+      sinceShown: now.timeIntervalSince(shownAt), arrivalElapsed: nil, laps: false,
+      sinceAcknowledged: acknowledgedAt.map { now.timeIntervalSince($0) },
+      clock: now.timeIntervalSinceReferenceDate, reduceMotion: false
+    ).lit
+  }
+
   mutating func note(_ new: Watched, after old: Watched, now: Date) {
     // A return is told by `since` too: the list can go and come back between two updates.
     let stayed =
       old.presence.inFront && new.presence.inFront && old.presence.since == new.presence.since
     if new.asks != old.asks {
       if new.asks {
-        // Asking again: the line comes up anew.
+        // Asking again: the line comes up anew, from what is left of the light it had.
+        shownAt = now.addingTimeInterval(-CalloutEdgeFrame.lineIn * (stayed ? lit(at: now) : 0))
         acknowledgedAt = nil
-        shownAt = now
         unseen = !new.presence.inFront
       } else {
         acknowledgedAt = CalloutEdge.releasedAt(now, presence: new.presence, wasInFront: stayed)

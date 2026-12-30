@@ -38,6 +38,8 @@ import WorkspaceProtocol
   @Test(arguments: [
     (59.0, "in about 1h"), (52, "in about 50m"), (3, "in about 5m"), (102, "in about 1h 40m"),
     (120, "in about 2h"), (1436, "about Mon"),
+    // Now is a Sunday evening: next Saturday has a name of its own, and next Sunday does not.
+    (8640, "about Sat"), (9072, "about Nov 8"), (9936, "about Nov 8"),
   ])
   func whenIsRounded(minutes: Double, words: String) {
     #expect(UsagePace.when(now.addingTimeInterval(minutes * 60), now: now, calendar: utc) == words)

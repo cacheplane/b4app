@@ -394,6 +394,33 @@ import Testing
     return times
   }
 
+  /// How lit an edge is at `seconds`.
+  private static func lit(_ times: CalloutEdgeTimes, _ seconds: TimeInterval) -> Double {
+    let now = at(seconds)
+    return CalloutEdgeFrame(
+      sinceShown: now.timeIntervalSince(times.shownAt), arrivalElapsed: nil, laps: false,
+      sinceAcknowledged: times.acknowledgedAt.map { now.timeIntervalSince($0) },
+      clock: now.timeIntervalSinceReferenceDate, reduceMotion: false
+    ).lit
+  }
+
+  /// A second request that comes while the first one's light still goes takes it up where it is.
+  @Test(arguments: [0.3, 5.0, 40.0], [0.05, 0.2, 0.44, 2])
+  func askingAgainNeverDipsTheLight(answered: TimeInterval, later: TimeInterval) {
+    let (asks, rests) = (Self.watched(true, ListPresence()), Self.watched(false, ListPresence()))
+    let again = answered + later
+    let before = Self.times(from: asks, [(answered, rests)])
+    let after = Self.times(from: asks, [(answered, rests), (again, asks)])
+    #expect(abs(Self.lit(after, again) - Self.lit(before, again)) < 0.001)
+    var last = Self.lit(after, again)
+    for step in stride(from: 0.02, through: 0.6, by: 0.02) {
+      let now = Self.lit(after, again + step)
+      #expect(now >= last - 0.001, "\(step)")
+      last = now
+    }
+    #expect(last == 1)
+  }
+
   private static func watched(_ asks: Bool, _ presence: ListPresence) -> CalloutEdgeTimes.Watched {
     CalloutEdgeTimes.Watched(asks: asks, presence: presence)
   }
@@ -523,3 +550,63 @@ import Testing
     #expect(ArrivalTraceFrame.segment == 0.12)
   }
 }
+
+#if os(macOS)
+  import AppKit
+
+  /// A lit edge in a window.
+  @MainActor @Suite(.serialized) struct CalloutEdgeWindowTests {
+    @Observable final class Card {
+      var tone = CalloutEdge.Tone.asks
+      var asks = true
+    }
+
+    private struct Probe: View {
+      let card: Card
+      var body: some View {
+        Rectangle().fill(LLA.Color.surfaceRaised)
+          .calloutEdge(
+            arrival: nil, asksForAttention: card.asks,
+            style: CalloutEdgeStyle(tone: card.tone, radius: 10, reach: .threadCard)
+          )
+          .padding(20)
+      }
+    }
+
+    /// A request whose thread then fails: the line goes from one colour to the other without going out.
+    @Test func aLitCardChangesColourInPlace() async throws {
+      let card = Card()
+      let screen = HostedScreen(Probe(card: card), size: CGSize(width: 240, height: 140))
+      defer { screen.close() }
+      screen.window.appearance = NSAppearance(named: .darkAqua)
+      func line() throws -> SidebarPixels.RGB {
+        screen.window.host.layoutSubtreeIfNeeded()
+        return try #require(
+          SidebarPixels.rgb(of: screen.window.host, at: [CGPoint(x: 20.5, y: 45)]).first ?? nil)
+      }
+      func off(_ colour: SidebarPixels.RGB) -> Int {
+        max(abs(colour.red - colour.green), abs(colour.blue - colour.green))
+      }
+      try await screen.until("the line") { (try? line()).map { $0.blue > $0.red + 60 } == true }
+      try await Task.sleep(for: .milliseconds(600))
+      let asks = try line()
+      card.tone = .failed
+      var least = 255
+      var seen: Set<String> = []
+      let end = ContinuousClock.now + .milliseconds(500)
+      while ContinuousClock.now < end {
+        let now = try line()
+        least = min(least, max(now.red, now.blue))
+        seen.insert(now.description)
+        try await Task.sleep(for: .milliseconds(8))
+      }
+      let failed = try line()
+      #expect(failed.red > failed.blue + 60, "\(failed)")
+      #expect(seen.count > 2, "it turned at once: \(seen)")
+      // The line's strongest component never falls much under what the two colours have between them.
+      let fill = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .dark)
+      let half = (min(asks.blue, failed.red) + max(fill.red, fill.blue)) / 2
+      #expect(least > half, "\(asks) to \(failed), \(least) at the least; \(seen)")
+    }
+  }
+#endif

@@ -92,6 +92,47 @@ import WorkspaceProtocol
       await calm.disconnect()
     }
 
+    /// However long the name and however large the text, the words that say when are drawn whole.
+    @Test(arguments: [DynamicTypeSize.large, .accessibility1, .accessibility5])
+    func theTimeIsNeverCut(size: DynamicTypeSize) {
+      func drawn(_ when: String) -> [SidebarPixels.RGB] {
+        let warning = UsagePace.Warning(
+          name: "Claude Code on the work laptop, the second one", when: when, date: Date())
+        return SidebarPixels.colours(
+          of: UsageLine(warning: warning).font(LLAFont.caption).environment(\.dynamicTypeSize, size)
+            .frame(width: 150, height: 120, alignment: .topLeading),
+          in: CGRect(x: 0, y: 0, width: 150, height: 120), scheme: .light)
+      }
+      let first = drawn("in about 1h 40m")
+      #expect(Set(first.map(\.description)).count > 1)
+      #expect(first != drawn("in about 1h 50m") && first != drawn("in about 2h 40m"))
+      #expect(drawn("about Nov 8") != drawn("about Nov 9"))
+    }
+
+    /// With nothing else to redraw it, the footer reads the clock again and lets a warning go.
+    @Test func theFooterFollowsTheClock() async throws {
+      let model = try await Self.model(used: 99.97)
+      let screen = HostedScreen(SidebarFooter(model: model, tick: 0.2), size: CGSize(width: 240, height: 80))
+      defer { screen.close() }
+      try await screen.until("the warning") {
+        screen.value("profile-button") == "Codex runs out in about 5m"
+      }
+      try await screen.until("its end") { screen.value("profile-button") == "Coordinator connected" }
+      await model.disconnect()
+    }
+
+    /// Usage read before the link was lost says nothing until the coordinator answers again.
+    @Test func aLinkStillConnectingSaysSo() async throws {
+      let model = try await Self.model()
+      await model.disconnect()
+      model.connect()
+      #expect(!model.connections.isEmpty && !model.usage.isEmpty)
+      #expect(model.link == .connecting)
+      #expect(model.usageWarning(now: Date()) == nil)
+      #expect(model.profileLine(now: Date()) == "Connecting to coordinator\u{2026}")
+      await model.disconnect()
+    }
+
     /// With B4APP_SNAPSHOT_DIR, the meters and the footer in both appearances.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] != nil))
     func captures() async throws {

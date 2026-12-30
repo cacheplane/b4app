@@ -392,7 +392,13 @@ struct ProfileLogOutAlerts: ViewModifier {
     /// The avatar follows the name's text size; 26 pt at the default size.
     @ScaledMetric(relativeTo: .body) private var avatarSize: CGFloat = 26
 
-    init(model: WorkspaceModel) { self.model = model }
+    /// Seconds between readings of a usage warning, which counts down and then goes.
+    private let tick: TimeInterval
+
+    init(model: WorkspaceModel, tick: TimeInterval = 60) {
+      self.model = model
+      self.tick = tick
+    }
 
     var body: some View {
       VStack(spacing: 0) {
@@ -438,25 +444,15 @@ struct ProfileLogOutAlerts: ViewModifier {
     /// What the chevrons' image leaves empty after their ink, to a quarter of a point.
     private static let chevronBearing: CGFloat = 1.5
 
-    /// Read again each minute, since a usage warning counts down and then goes.
     private var profileButton: some View {
-      TimelineView(.everyMinute) { context in profileButton(now: context.date) }
+      TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: tick)) { context in
+        profileButton(now: context.date)
+      }
     }
 
     @ViewBuilder private func line(now: Date) -> some View {
       if let warning = model.usageWarning(now: now) {
-        if typeSize.isAccessibilitySize {
-          Text(warning.full).lineLimit(2)
-        } else {
-          ViewThatFits(in: .horizontal) {
-            Text(warning.full).lineLimit(1)
-            Text(warning.short).lineLimit(1)
-            HStack(spacing: 0) {
-              Text(warning.name).lineLimit(1)
-              Text(warning.rest).lineLimit(1).fixedSize()
-            }
-          }
-        }
+        UsageLine(warning: warning)
       } else {
         Text(model.linkStatusText).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
       }
@@ -492,6 +488,35 @@ struct ProfileLogOutAlerts: ViewModifier {
       .accessibilityValue(model.profileLine(now: now))
       .accessibilityHint("Opens the profile menu")
       .accessibilityIdentifier("profile-button")
+    }
+  }
+
+  /// The warning by the owner's name. In a narrow sidebar the connection's name gives way, never the time.
+  struct UsageLine: View {
+    let warning: UsagePace.Warning
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+      if typeSize.isAccessibilitySize {
+        // Two lines, as the link's words have there.
+        VStack(alignment: .leading, spacing: 0) {
+          Text(warning.name).lineLimit(1)
+          ViewThatFits(in: .horizontal) {
+            Text("runs out \(warning.when)").lineLimit(1)
+            Text(warning.left).lineLimit(1)
+            Text(warning.left).lineLimit(1).minimumScaleFactor(0.4)
+          }
+        }
+      } else {
+        ViewThatFits(in: .horizontal) {
+          Text(warning.full).lineLimit(1)
+          Text(warning.short).lineLimit(1)
+          HStack(spacing: 0) {
+            Text(warning.name).lineLimit(1)
+            Text(warning.rest).lineLimit(1).fixedSize()
+          }
+        }
+      }
     }
   }
 

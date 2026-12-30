@@ -144,6 +144,51 @@
       await model.disconnect()
     }
 
+    /// The columns, from the row's left, in which two drawings of a step differ: where its track is.
+    private static func track(
+      _ time: StepTimes, width: CGFloat, size: DynamicTypeSize = .large
+    ) -> ClosedRange<Int>? {
+      func columns(_ stretch: StepTimes.Stretch) -> [SidebarPixels.RGB] {
+        var time = time
+        time.stretches = [stretch]
+        let row = CardStepRow(
+          text: longStep, mark: Color.clear, weight: .muted, time: time, canOpen: true, open: false,
+          toggle: {})
+        // One line of pixels through the track.
+        return SidebarPixels.colours(
+          of: row.environment(\.dynamicTypeSize, size).frame(width: width, height: CardMetrics.row),
+          in: CGRect(x: 0, y: CardMetrics.row / 2 - 1, width: width, height: 0.25), scheme: .dark)
+      }
+      let pair = zip(columns(.init(from: 0, to: 1)), columns(.init(from: 0.5, to: 0.5)))
+      let differ = pair.enumerated().filter { $0.element.0 != $0.element.1 }.map(\.offset)
+      return differ.first.map { $0...differ[differ.count - 1] }
+    }
+
+    /// The bars are for a row whose words keep half of it beside them.
+    @Test func theBarsLeaveTheWordsHalfTheRow() throws {
+      let time = StepTimes(seconds: 38, stretches: [])
+      for width in [CGFloat(380), 440, 479] { #expect(Self.track(time, width: width) == nil, "\(width)") }
+      for width in [CGFloat(480), 672] {
+        let track = try #require(Self.track(time, width: width), "\(width)")
+        // Four pixels a point; the mark and its gap before the words, and the arrow after them.
+        let words = CGFloat(track.lowerBound) / 4 - (LLA.Metrics.mark + CardMetrics.markGap) - 35
+        #expect(words >= width / 2, "\(width): \(words)")
+      }
+    }
+
+    /// A turn with a step of an hour or more: the bars still stand under one another.
+    @Test(arguments: [(3990, DynamicTypeSize.large), (3990, .accessibility2), (39_990, .large)])
+    func theBarsLineUpWhateverTheClocksSay(long: Int, size: DynamicTypeSize) throws {
+      let steps = Array(F.steps.prefix(2))
+      let work = [(0, 0), (1, long)].map { step, at in F.runs("c\(at)", step: step, at: at) }
+      let plan = try #require(
+        TurnPlan.of(group: "t1", items: F.numbered([F.plan(done: 2, steps)] + work), earlier: nil))
+      let times = StepTimes.of(plan, turn: F.ended(took: long + 10)).values.sorted { $0.seconds < $1.seconds }
+      try #require(times.map(\.seconds) == [10, long])
+      let tracks = times.map { Self.track($0, width: 900, size: size) }
+      #expect(tracks[0] != nil && tracks[0]?.lowerBound == tracks[1]?.lowerBound, "\(tracks)")
+    }
+
     @Test func aBarIsAlwaysSeenAndStaysOnItsTrack() {
       #expect(StepTrack.bar(.init(from: 0, to: 0.5)) == (0, 60))
       #expect(StepTrack.bar(.init(from: 0.5, to: 0.5)) == (60, 3))
