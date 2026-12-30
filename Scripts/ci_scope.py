@@ -33,6 +33,10 @@ def jobs_for(path):
     if path.startswith("Tests/B4Runtime/"):
         # AgentProtocolArtifactTests checks the runtime lockfile.
         return {"apple", "runtime"}
+    # The standalone layout project builds its own host and UI tests. Keep the package
+    # job for recursive Swift format lint, including on a Queue Mac.
+    if path.startswith("Tests/iOSLayout/"):
+        return {"apple", "layout"}
     if path.startswith(MAC_ONLY):
         return {"apple", "apps"}
     if path.startswith("Tests/") and path.split("/")[1].endswith("Tests"):

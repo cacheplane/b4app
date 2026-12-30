@@ -10,6 +10,25 @@ hosted_error() {
   exit 1
 }
 
+# Match HubURL.hostedOrigin byte for byte. A bundle has one destination for its lifetime.
+valid_hosted_origin() {
+  local LC_ALL=C
+  [[ "$1" == https://preview.test.b4.run ||
+     "$1" =~ ^https://[a-z0-9]{10}\.execute-api\.us-east-2\.amazonaws\.com$ ]]
+}
+
+verify_direct_app() {
+  local plist="$hosted_app/Contents/Info.plist" origin
+  verify_hosted_app
+  origin=$(plutil -extract B4HostedOrigin raw -o - "$plist") || hosted_error "Missing hosted HTTPS origin."
+  valid_hosted_origin "$origin" || hosted_error "Invalid hosted HTTPS origin."
+  [[ "$origin" == "$1" && ! -e "$hosted_app/Contents/embedded.provisionprofile" &&
+     ! -e "$hosted_app/Contents/MacOS/Agent Workspace.debug.dylib" &&
+     ! -e "$hosted_app/Contents/MacOS/__preview.dylib" &&
+     "$(plutil -extract B4HostedConfiguration raw -o - "$plist")" == Release-Local ]] ||
+    hosted_error "Check the private beta build configuration and destination."
+}
+
 verify_hosted_app() {
   local plist="$hosted_app/Contents/Info.plist"
   [[ -x "$hosted_app/Contents/Helpers/agent-workspace" &&
@@ -60,6 +79,10 @@ hosted_mac() {
   if [[ "$action" == verify ]]; then
     echo "Verified the private Mac app and bundled CLI."
     return
+  fi
+  if [[ -e "$hosted_app/Contents/Info.plist" ]] &&
+      plutil -extract B4HostedOrigin raw -o - "$hosted_app/Contents/Info.plist" >/dev/null 2>&1; then
+    hosted_error "Use this tool only with the operator's SSH rehearsal bundle."
   fi
   check_hosted_tunnel
   case "$action" in

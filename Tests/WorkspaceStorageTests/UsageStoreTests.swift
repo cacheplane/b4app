@@ -25,6 +25,23 @@ private func seed(_ db: WorkspaceDatabase, _ id: String = "c1", kind: Connection
     #expect(readings["c1"] == second)
   }
 
+  @Test func apiBillingClearsLocalAndSyncedSubscriptionReadings() throws {
+    let db = try WorkspaceDatabase.temporary()
+    try seed(db)
+    try seed(db, "other")
+    let reading = UsageReading(blocked: true, planType: "pro", observedAt: "2026-11-01T10:00:00.000Z")
+    for id in ["c1", "other"] {
+      try db.saveUsage(connectionId: id, reading: reading)
+      try db.saveSyncedUsage(ConnectionUsage(connectionId: id, reading: reading))
+    }
+    _ = try db.updateConnection(id: "c1") { $0.nativeScope = "apiKey" }
+    #expect(try db.usageReadings() == ["other": reading])
+    #expect(try db.syncedUsage(connectionId: "c1") == ConnectionUsage(connectionId: "c1"))
+    #expect(try db.syncedUsage(connectionId: "other")?.reading == reading)
+    _ = try db.updateConnection(id: "c1") { $0.nativeScope = "owner@example.com" }
+    #expect(try db.usageReadings()["c1"] == nil)
+  }
+
   @Test func tokensSumSinceABoundaryAndCountATurnOnce() throws {
     let db = try WorkspaceDatabase.temporary()
     try seed(db, kind: .b4)

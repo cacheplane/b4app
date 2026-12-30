@@ -77,6 +77,10 @@ impl Test {
     }
 
     async fn with_restore(pool: PgPool, restore_token: Option<String>) -> Self {
+        Self::configured(pool, restore_token, false).await
+    }
+
+    async fn configured(pool: PgPool, restore_token: Option<String>, phone: bool) -> Self {
         let mut admin_url = Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
         // Hub migration also configures a cluster-wide login. Run only on
         // the disposable local test cluster or the CI container.
@@ -146,8 +150,12 @@ impl Test {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
-        let router =
-            b4_project_hub::router(app.clone(), &origin, TOKEN.to_owned(), restore_token).unwrap();
+        let build = if phone {
+            b4_project_hub::router_with_phone_status
+        } else {
+            b4_project_hub::router
+        };
+        let router = build(app.clone(), &origin, TOKEN.to_owned(), restore_token).unwrap();
         Self {
             admin,
             app,
@@ -1108,4 +1116,83 @@ async fn second_mac_can_discover_and_restore_after_writer_revocation_until_delet
         (200, json!({"backups":[], "nextAfter":null}))
     );
     assert_eq!(f.send(&path, &Value::Null, &mac.token, 2).await.0, 404);
+}
+
+#[sqlx::test(migrations = false)]
+async fn default_companion_has_no_phone_capabilities(pool: PgPool) {
+    let f = Test::new(pool).await;
+    f.check("commit", &payload(0, true, "code"), 200).await;
+    f.check("phone-status", &json!({}), 404).await;
+    let request = Request::builder()
+        .uri("/v1/phone/status")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        f.router.clone().oneshot(request).await.unwrap().status(),
+        404
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn phone_is_read_only_rotatable_and_follows_session_revocation(pool: PgPool) {
+    let f = Test::configured(pool, Some(RESTORE.into()), true).await;
+    let read = |token: &str| {
+        let router = f.router.clone();
+        let request = Request::builder()
+            .uri("/v1/phone/status")
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        async move {
+            let response = router.oneshot(request).await.unwrap();
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            let status = response.status().as_u16();
+            let body = to_bytes(response.into_body(), 2048).await.unwrap();
+            (status, serde_json::from_slice::<Value>(&body).unwrap())
+        }
+    };
+    f.check("phone-status", &json!({}), 404).await;
+    f.check("commit", &payload(0, true, "private code"), 200)
+        .await;
+    let other = enroll(&f.admin, &f.app, "fixture", "other", "macos").await;
+    assert_eq!(
+        f.send("phone-status", &json!({}), &other.token, 2).await.0,
+        404
+    );
+    let first = f.check("phone-status", &json!({}), 200).await;
+    let token = first["code"].as_str().unwrap();
+    assert_eq!(token.len(), 47);
+    assert_eq!(read(&f.device.token).await.0, 401);
+    let duplicate = Request::builder()
+        .uri("/v1/phone/status")
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        f.router.clone().oneshot(duplicate).await.unwrap().status(),
+        401
+    );
+    assert_eq!(f.send("status", &Value::Null, token, 2).await.0, 401);
+    let (status, view) = read(token).await;
+    assert_eq!(status, 200);
+    assert_eq!(view.as_object().unwrap().len(), 5);
+    assert_eq!(view["projectId"], json!(f.id));
+    assert_eq!(view["generation"], 1);
+    assert_eq!(view["previewState"], "queued");
+    assert_eq!(view["expiresAt"], first["expiresAt"]);
+    let ttl = view["expiresAt"].as_u64().unwrap() - view["observedAt"].as_u64().unwrap();
+    assert!((880..=900).contains(&ttl));
+    let second = f.check("phone-status", &json!({}), 200).await;
+    assert_eq!(read(token).await.0, 401);
+    let token = second["code"].as_str().unwrap();
+    assert_eq!(read(token).await.0, 200);
+    let mut tx = f.admin.tenant_tx(f.device.org_id).await.unwrap();
+    sqlx::query("UPDATE public.device_tokens SET revoked_at=now() WHERE device_id=$1")
+        .bind(f.device.device_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(read(token).await.0, 401);
 }

@@ -1,5 +1,9 @@
 # Isolated hosted project drill
 
+For invitation-only HTTPS, a separate worker and PostgreSQL, see the
+[self-service rehearsal](BETA.md). Keep each private run directory paired
+with its own stack and matching operator command.
+
 This is a temporary, single-operator rehearsal in the B4 test account in
 Ohio. It uses synthetic project data only. It is unsuitable for customers,
 untrusted projects, production use or unattended operation.

@@ -182,6 +182,66 @@ final class TokenSequence: @unchecked Sendable {
     #expect(recorder.all.filter { !$0.body.isEmpty }.count == 1)
   }
 
+  @Test func hostedHTTPSRequestsRequireOnePinnedOriginAndNeverEchoAnInvite() async throws {
+    let host = "b4mac12345.execute-api.us-east-2.amazonaws.com"
+    let pin = try #require(HubURL.hostedOrigin("https://\(host)"))
+    let session = StubProtocol.session()
+    defer { session.invalidateAndCancel(); StubProtocol.unregister(host: host) }
+    let recorder = Recorder()
+    let id = UUID()
+    let code = "b4s_" + String(repeating: "X", count: 43)
+    let expiry = Int(Date().timeIntervalSince1970) + 800
+    StubProtocol.register(host: host) { captured in
+      recorder.add(captured)
+      switch captured.request.url?.path {
+      case "/hosted-beta": return .json(200, "b4-isolated-preview-v1")
+      case "/readyz":
+        return .json(
+          200,
+          #"{"ok":true,"migrations":"current","relay":"ok","instances":"ok","minClientProtocol":2,"supportedClientProtocol":2}"#
+        )
+      case "/v1/enroll":
+        return .json(401, #"{"error":{"kind":"request_error","message":"BCDF2345"}}"#)
+      case "/v1/projects/\(id.uuidString.lowercased())/phone-status":
+        return .json(200, #"{"code":"\#(code)","expiresAt":\#(expiry)}"#)
+      default: return .json(404, "{}")
+      }
+    }
+    let other = HTTPHubAPI(
+      baseURL: pin, token: { "secret" }, session: session,
+      hostedOrigin: URL(string: "https://preview.test.b4.run"))
+    await #expect(throws: HubError.self) { try await other.me() }
+    #expect(recorder.all.isEmpty)
+    let api = HTTPHubAPI(baseURL: pin, token: { "secret" }, session: session, hostedOrigin: pin)
+    let error = await #expect(throws: HubError.self) {
+      try await api.enroll(.init(code: "BCDF2345", deviceName: "Beta Mac", platform: "macos"))
+    }
+    #expect(error?.status == 401 && error?.message.contains("BCDF2345") == false)
+    #expect(recorder.all.allSatisfy { $0.request.value(forHTTPHeaderField: "Authorization") == nil })
+    let result = try await api.hostedPhoneCode(id)
+    #expect(result.code == code && !String(reflecting: result).contains(code))
+    #expect(!result.isValid(at: Date(timeIntervalSince1970: Double(expiry))))
+    let sent = try #require(recorder.all.last)
+    #expect(sent.request.value(forHTTPHeaderField: "Authorization") == "Bearer secret")
+    #expect(sent.body == Data("{}".utf8) && sent.request.httpMethod == "POST")
+    #expect(sent.request.value(forHTTPHeaderField: "Cache-Control") == "no-store")
+    // Foundation can leave a custom URLProtocol redirect open until the transport times out.
+    // Exercise terminal responses here and the actual redirect delegate with the loopback peer
+    // in ProjectSyncHTTPTests.restoreNeverFollowsAnHTTPRedirect.
+    StubProtocol.register(host: host) { captured in
+      if captured.request.url?.path == "/hosted-beta" { return .json(200, "b4-isolated-preview-v1") }
+      return .json(307, "{}")
+    }
+    let redirect = await #expect(throws: HubError.self) { try await api.hostedPhoneCode(id) }
+    #expect(redirect?.status == 307)
+    StubProtocol.register(host: host) { captured in
+      if captured.request.url?.path == "/hosted-beta" { return .json(200, "b4-isolated-preview-v1") }
+      return .init(status: 200, body: Data(), responseURL: pin.appendingPathComponent("other"))
+    }
+    let changed = await #expect(throws: HubError.self) { try await api.hostedPhoneCode(id) }
+    #expect(changed?.code == "wrong_endpoint")
+  }
+
   @Test func readinessReportsSupportSeparatelyFromActiveMinimumAndUsesTheDeploymentBase() async throws {
     let host = "readiness-base.test"
     let recorder = Recorder()

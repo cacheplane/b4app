@@ -555,14 +555,16 @@ struct AccountSettingsView: View {
           StepUpCodeRow(model: model)
         }
         AccountDevicesView(model: model)
-        Hairline().padding(.top, LLA.Space.s)
-        Button(content.delete) {
-          model.deleteFailure = nil
-          deleting = true
+        if model.signInConfiguration.hostedOrigin == nil {
+          Hairline().padding(.top, LLA.Space.s)
+          Button(content.delete) {
+            model.deleteFailure = nil
+            deleting = true
+          }
+          .buttonStyle(.llaDanger)
+          .disabled(model.link != .ready || content.orgName.isEmpty)
+          .accessibilityIdentifier("account.delete")
         }
-        .buttonStyle(.llaDanger)
-        .disabled(model.link != .ready || content.orgName.isEmpty)
-        .accessibilityIdentifier("account.delete")
       }
       .padding(LLA.Metrics.margin)
       .frame(maxWidth: 820, alignment: .leading)
@@ -572,7 +574,7 @@ struct AccountSettingsView: View {
     .navigationTitle("Account")
     .task(id: model.accountStatus?.account?.id) {
       name = content.fullName
-      await model.refreshIdentities()
+      if model.signInConfiguration.hostedOrigin == nil { await model.refreshIdentities() }
     }
     .onChange(of: content.fullName) { _, saved in name = saved }
     .alert(

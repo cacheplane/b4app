@@ -1,0 +1,4 @@
+## 2026-12-29 (Codex authentication and billing)
+
+- **D-407 Keep the installed Codex login as the default and verify the runtime account before work.** Extends D-011 and the roadmap’s section 7. The owner wants the open-source client to keep Codex-managed ChatGPT sign-in across all flavours. The Mac runs Codex and the provider owns its credentials. The B4 hub URL does not select billing. This decision does not determine which deployments qualify under the [App Server authentication guidance](https://learn.chatgpt.com/docs/app-server#auth-endpoints).
+  - **API billing.** Explicit `B4APP_CODEX_AUTH=api` requires Codex's existing API key login. Codex owns the key. No login, plan usage request or automatic switch to another mode. The schema reports no key identity, so a key change within one Codex home cannot be distinguished.

@@ -7,6 +7,8 @@ import WorkspaceUI
 /// caller decides what it means. Offered only where a camera exists (`isAvailable`), so never in the
 /// Simulator. Nothing it reads is logged.
 struct QRScannerView: View {
+  var deniedMessage =
+    "Camera access is off for Agent Workspace. Allow it in Settings, or type the hub URL and code instead."
   let onScan: (String) -> Void
 
   @Environment(\.dismiss) private var dismiss
@@ -37,12 +39,10 @@ struct QRScannerView: View {
           }
           .ignoresSafeArea(edges: .bottom)
         case .denied:
-          Text(
-            "Camera access is off for Agent Workspace. Allow it in Settings, or type the hub URL and code instead."
-          )
-          .font(LLAFont.small)
-          .foregroundStyle(LLA.Color.ink)
-          .padding(LLA.Metrics.margin)
+          Text(deniedMessage)
+            .font(LLAFont.small)
+            .foregroundStyle(LLA.Color.ink)
+            .padding(LLA.Metrics.margin)
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)

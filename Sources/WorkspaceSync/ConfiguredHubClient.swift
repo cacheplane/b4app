@@ -60,9 +60,11 @@ package final class ConfiguredHubClient: Sendable, CustomStringConvertible,
   }
 
   package static func liveHTTP(
-    baseURL: URL, credentials: HubCredentialSource, session: URLSession = .shared
+    baseURL: URL, credentials: HubCredentialSource, session: URLSession = .shared, hostedOrigin: URL? = nil
   ) -> ConfiguredHubClient {
-    let api = HTTPHubAPI(baseURL: baseURL, token: { try await credentials.value() }, session: session)
+    let api = HTTPHubAPI(
+      baseURL: baseURL, token: { try await credentials.value() }, session: session, hostedOrigin: hostedOrigin
+    )
     let source = HTTPProofSource(api: api, credentials: credentials, baseURL: baseURL)
     return ConfiguredHubClient(api: api, baseURL: baseURL, credentials: credentials, source: source)
   }

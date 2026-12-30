@@ -691,6 +691,42 @@ private func sha256Hex(_ text: String) -> String {
     await profile.disconnect()
   }
 
+  @Test func hostedMacAcceptsOnlyAConfirmedInviteAndChecksTheAccount() async throws {
+    let transport = ScriptedTransport()
+    let origin = try #require(HubURL.hostedOrigin("https://preview.test.b4.run"))
+    let configuration = SignInConfiguration(
+      siteDomain: "hosted.invalid", appleSignIn: false, badge: Flavor.hosted.badge,
+      enrollmentOnly: true, hostedOrigin: origin)
+    let model = try await mac(signedOut, transport: transport, configuration: configuration)
+    let content = SignInContent(model: model)
+    #expect(content.invite != nil && content.apple == nil && content.passkey == nil)
+    #expect(!content.intro.text.contains("Terminal"))
+    await model.enrollHostedMac(invite: "wrong")
+    #expect(transport.recorded(.hubJoin).isEmpty)
+    let joined = HubStatus.Result(joined: true, url: origin.absoluteString, unsyncedChanges: 0)
+    transport.script(.hubJoin, [.failure(WorkspaceError(.authRequired, "BCDF2345")), try reply(joined)])
+    await model.enrollHostedMac(invite: "BCDF2345")
+    #expect(model.signInProgress.failure?.contains("expired") == true)
+    #expect(!String(reflecting: model.signInProgress).contains("BCDF2345"))
+    var account = theAccount
+    account.hubURL = origin.absoluteString
+    transport.script(.accountStatus, [try status(.init(state: .signedIn, account: account))])
+    await model.enrollHostedMac(invite: "  bcdf3456\n")
+    let call = try #require(transport.recorded(.hubJoin).last)
+    #expect(call.params["code"] == "BCDF3456" && call.params["url"]?.stringValue == origin.absoluteString)
+    #expect(call.operationId != nil && call.params["deviceName"]?.stringValue?.hasPrefix("Beta Mac ") == true)
+    #expect(model.accountState == .signedIn && model.signInProgress == SignInProgress())
+    await model.enrollHostedMac(invite: "BCDF5678")
+    #expect(transport.recorded(.hubJoin).count == 2)
+    await model.disconnect()
+
+    let regular = ScriptedTransport()
+    let ordinary = try await mac(signedOut, transport: regular)
+    await ordinary.enrollHostedMac(invite: "BCDF3456")
+    #expect(regular.recorded(.hubJoin).isEmpty && SignInContent(model: ordinary).invite == nil)
+    await ordinary.disconnect()
+  }
+
   @Test func thePhoneFlavourAgreesWithTheMacs() {
     let sharedFlavors = Flavor.allCases.filter { $0 != .hosted }
     #expect(PhoneFlavor(rawValue: Flavor.hosted.rawValue) == nil)

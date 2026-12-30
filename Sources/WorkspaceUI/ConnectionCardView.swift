@@ -4,6 +4,10 @@ import WorkspaceProtocol
 /// The line under a connection's name: the plan and account, the try while checking, or the reason in
 /// a few words when it needs you. Pure, so the copy is pinned by tests.
 enum ConnectionSummary {
+  static func usesCodexAPI(_ connection: Connection) -> Bool {
+    connection.kind == .codex && connection.nativeScope == "apiKey"
+  }
+
   static func subtitle(
     _ connection: Connection, reading: UsageReading?, check: ConnectionCheck?, now: Date = Date()
   ) -> String {
@@ -11,9 +15,11 @@ enum ConnectionSummary {
     if let check {
       return check.attempt > 1 ? "Checking… try \(check.attempt) of \(check.attempts)" : "Checking…"
     }
-    if let reason = reason(connection, blocked: reading.map { isBlocked($0, now: now) } ?? false) {
+    let api = usesCodexAPI(connection)
+    if let reason = reason(connection, blocked: !api && (reading.map { isBlocked($0, now: now) } ?? false)) {
       return reason
     }
+    if api { return "OpenAI API billing" }
     if connection.kind == .b4 { return host(connection.target) ?? connection.target }
     let plan = reading?.planType.flatMap(planName)
     guard let account = connection.nativeScope, !account.isEmpty else { return plan ?? "Not signed in" }
@@ -119,7 +125,10 @@ struct ConnectionCardView: View {
   @Environment(\.dynamicTypeSize) private var typeSize
   @ScaledMetric(relativeTo: .body) private var markSlot: CGFloat = 24
 
-  private var usage: ConnectionUsage? { model.usage[connection.id] }
+  private var usage: ConnectionUsage? {
+    // A previous ChatGPT reading can still be in the phone mirror after a billing change.
+    ConnectionSummary.usesCodexAPI(connection) ? nil : model.usage[connection.id]
+  }
   private var check: ConnectionCheck? { model.checks[connection.id] }
 
   var body: some View {
@@ -187,8 +196,12 @@ struct ConnectionCardView: View {
       }
       if connection.kind != .b4 { Button("Edit…", action: edit) }
       if connection.kind == .codex || connection.kind == .claude, connection.authStatus != .authenticated {
-        Button(connection.kind == .codex ? "Sign in with ChatGPT…" : "Sign in to Claude…") {
-          Task { await model.login(connectionId: connection.id) }
+        if ConnectionSummary.usesCodexAPI(connection) {
+          Text("Check the API key login in Codex.")
+        } else {
+          Button(connection.kind == .codex ? "Sign in with ChatGPT…" : "Sign in to Claude…") {
+            Task { await model.login(connectionId: connection.id) }
+          }
         }
       }
       if connection.canRemoveIndividually {
@@ -226,6 +239,8 @@ struct ConnectionCardView: View {
       } else {
         note(ConnectionSummary.noUsage(.b4))
       }
+    } else if ConnectionSummary.usesCodexAPI(connection) {
+      note("API charges are separate from ChatGPT plans.")
     } else if let reading = usage?.reading, reading.fiveHour != nil || reading.weekly != nil {
       VStack(alignment: .leading, spacing: LLA.Space.s) {
         meters(reading, now: now)
