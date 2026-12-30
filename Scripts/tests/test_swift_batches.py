@@ -39,7 +39,7 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
         self.assertTrue(local[0].startswith('2 0 test -j 2 --filter '))
         self.assertEqual([line.split(' --', 1)[1].removeprefix('skip-build --') for line in local],
                          [line.split(' --skip-build --')[1] for line in ci[:5]])
-        self.assertEqual([line.split()[0] for line in ci], ['8', '4', '1', '2', 'default', 'default'])
+        self.assertEqual([line.split()[0] for line in ci], ['8', '4', '1', '2', '4', 'default'])
         self.assertIn('1 test --skip-build --filter ParserTimingTests|CodeColouringTimingTests', ci[5])
         self.assertIn('CoordinatorTests', local[0])
         self.assertIn('SessionDiscoveryTests', local[1])
@@ -74,6 +74,12 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
             self.assertEqual(batches('WorkspaceUITests.PhoneListViewsTests/aCoveredListsTimesWaitForItsReturn(_:)'), [3])
             self.assertEqual(batches('WorkspaceUITests.TranscriptScrollTests/openingAStepLeavesItsRowWhereItWas()'), [3])
             self.assertEqual(batches('WorkspaceSyncTests.PhonePreviewStatusTests/revokedGrantClearsCodeAndSummary(_:)'), [3])
+            for adapter in ('Claude', 'Codex'):
+                suite = f'{adapter}AdapterTests.{adapter}InspectorTests'
+                self.assertEqual(batches(f'{suite}/aVersionThatDoesNotAnswerIsNotIncompatible()'), [3])
+                self.assertEqual(batches(f'{suite}/other()'), [4])
+            self.assertEqual(batches('WorkspaceUITests.MarkdownViewTests/aTokenDoesNotRerunTheGrouping()'), [4])
+            self.assertEqual(batches('WorkspaceUITests.SignInTests/logOutNeverWaitsLongForTheSideConnection()'), [4])
             self.assertEqual(batches('WorkspaceUITests.WorkspaceModelTests/other()'), [4])
             self.assertEqual(batches('WorkspaceMirrorTests.StoreTests/other()'), [4])
 
