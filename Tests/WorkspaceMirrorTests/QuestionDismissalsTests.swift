@@ -187,7 +187,7 @@ import WorkspaceSync
   }
 
   @Test func schemaMigratesFrom13() throws {
-    #expect(MirrorSchema.version == 14)
-    #expect(MirrorSchema.migrations.last?.version == 14)
+    #expect(MirrorSchema.version == 15)
+    #expect(MirrorSchema.migrations.last?.version == 15)
   }
 }
