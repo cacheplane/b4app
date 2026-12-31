@@ -1002,16 +1002,50 @@ extension MirrorSyncTests {
     #expect(bench.probed.pullWaits.first == 0)
   }
 
-  /// `not_found` too: the hub has the thread deleted, and would refuse for ever.
-  @Test(arguments: [("transcript_withheld", 403), ("not_found", 404)])
-  func aRefusedFetchClearsTheDebt(code: String, status: Int) async throws {
+  /// One failing thread does not hold up the others: they are fetched in the same turn.
+  @Test func aFailedFetchDoesNotBlockTheOtherThreads() async throws {
+    let bench = try await Bench()
+    var second = try #require(try fixtureAsStored()[1].value?.objectValue)
+    second["id"] = "thread-2"
+    second["nativeThreadId"] = "native-2"
+    _ = try bench.store.apply([change("threads", "thread-2", "insert", value: .object(second))])
+    await bench.hub.setTranscript([page([item("a", 1, text: "one")])], threadId: "thread-1")
+    await bench.hub.setTranscript(
+      [page([change("displayItems", "z", "insert", value: itemJSON(id: "z", threadId: "thread-2"))])],
+      threadId: "thread-2")
+    await bench.hub.setFailNextTranscript(
+      HubError(kind: "execution_error", code: "transport", message: "down", status: 0))
+    await bench.hub.changeWindow([
+      Self.served, WindowEntry(threadId: "thread-2", served: true, hasTranscript: true),
+    ])
+    let (store, probed) = (bench.store, bench.probed)
+    let pulls = Mutex<[Int]>([])
+    let owedAtRetry = Mutex<[String]>([])
+    await bench.hub.setOnTranscript { call in
+      pulls.withLock { $0.append(probed.pullWaits.count) }
+      if call == 3 { owedAtRetry.withLock { $0 = (try? store.owedTranscripts()) ?? [] } }
+    }
+    try await bench.run(until: "the retry") { try bench.texts == ["a": "one"] }
+    #expect(await bench.hub.transcriptCalls.map(\.threadId) == ["thread-1", "thread-2", "thread-1"])
+    let counts = pulls.withLock { $0 }
+    #expect(counts.count == 3 && counts[0] == counts[1] && counts[1] < counts[2])
+    #expect(owedAtRetry.withLock { $0 } == ["thread-1"])
+    #expect(try store.items(threadId: "thread-2").map(\.id) == ["z"])
+    #expect(try store.owedTranscripts().isEmpty)
+  }
+
+  /// A withheld thread's history is on the Mac. One the hub does not have is nowhere, so it keeps no state.
+  @Test(arguments: [
+    ("transcript_withheld", 403, ThreadHistoryState.onMac), ("not_found", 404, .local),
+  ])
+  func aRefusedFetchClearsTheDebt(code: String, status: Int, state: ThreadHistoryState) async throws {
     let bench = try await Bench()
     await bench.hub.setFailNextTranscript(
       HubError(kind: "request_error", code: code, message: "no", status: status))
     await bench.hub.changeWindow([Self.served])
     try await bench.run(until: "the refusal") {
       try await !bench.hub.transcriptCalls.isEmpty
-        && bench.store.historyState(threadId: "thread-1") == .onMac
+        && bench.store.historyState(threadId: "thread-1") == state
     }
     #expect(try bench.store.owedTranscripts().isEmpty && bench.store.items(threadId: "thread-1").isEmpty)
     #expect(await bench.hub.transcriptCalls.count == 1)

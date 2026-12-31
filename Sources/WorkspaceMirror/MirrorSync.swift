@@ -277,22 +277,36 @@ public actor MirrorSync {
     if unauthorized { await onUnauthorized?() }
   }
 
-  /// Fetches every transcript owed, one after another. A thread the hub refuses (it stopped serving it
-  /// since, or it is deleted there) is owed nothing more; any other failure leaves the rest owed.
+  /// Fetches every transcript owed, one after another. A thread the hub stopped serving since is owed
+  /// nothing more, nor is one it does not have, which keeps no state. A thread that fails otherwise stays
+  /// owed and does not hold up the ones after it; the first such error is thrown once all were tried.
+  /// Stopping, suspending and a refused token end the round at once.
   private func fetchTranscripts() async throws {
-    for threadId in try store.owedTranscripts() {
+    var failure: (any Error)?
+    let owed = try store.owedTranscripts()
+    for (index, threadId) in owed.enumerated() {
       do {
-        try await fetchTranscript(threadId)
-      } catch let error as HubError where ["transcript_withheld", "not_found"].contains(error.code) {
+        try await fetchTranscript(threadId, position: "\(index + 1) of \(owed.count)")
+      } catch let error as HubError where error.code == "transcript_withheld" {
         try store.applyWindow([WindowEntry(threadId: threadId, served: false, hasTranscript: true)])
         await onBatch(AppliedBatch(touchedThreadIds: [threadId]))
+      } catch let error as HubError where error.code == "not_found" {
+        try store.finishTranscript(threadId: threadId)
+        await onBatch(AppliedBatch(touchedThreadIds: [threadId]))
+      } catch let error as HubError where error.status == 401 {
+        throw error
+      } catch {
+        if error is Suspending || error is CancellationError || stopped { throw error }
+        failure = failure ?? error
       }
     }
+    if let failure { throw failure }
   }
 
   /// Replaces the thread's transcript with the hub's, page by page, then reports the thread once: an open
-  /// one is read again whole, which costs less than an event for each item.
-  private func fetchTranscript(_ threadId: String) async throws {
+  /// one is read again whole, which costs less than an event for each item. `position` is the thread's
+  /// place among those owed, for the log.
+  private func fetchTranscript(_ threadId: String, position place: String) async throws {
     try store.beginTranscript(threadId: threadId)
     var fetched = AppliedBatch(touchedThreadIds: [threadId])
     var position: (sequence: Int, id: String)?
@@ -301,6 +315,11 @@ public actor MirrorSync {
       let page = try await transcript(threadId, after: position)
       // Withdrawn while the page was on its way.
       guard let batch = try store.applyTranscript(page.changes, threadId: threadId) else { return }
+      if batch.skipped > 0 || batch.undecodableRows > 0 {
+        Self.logger.warning(
+          "a transcript page of owed thread \(place, privacy: .public) holds \(batch.skipped, privacy: .public) rows not applied and \(batch.undecodableRows, privacy: .public) this build cannot read"
+        )
+      }
       fetched.skipped += batch.skipped
       fetched.undecodableRows += batch.undecodableRows
       guard page.more else { break }

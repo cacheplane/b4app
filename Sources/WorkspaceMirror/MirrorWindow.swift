@@ -70,7 +70,8 @@ extension MirrorStore {
     }
   }
 
-  /// Every page is applied: the transcript is here, and the thread has no state any more.
+  /// The fetch is over, because every page is applied or the hub does not have the thread: the thread has
+  /// no state any more.
   func finishTranscript(threadId: String) throws {
     try locked {
       try run(#"DELETE FROM "threadWindow" WHERE "threadId" = ? AND "fetchOwed" = 1"#, [.text(threadId)])
