@@ -1002,22 +1002,54 @@ extension MirrorSyncTests {
     #expect(bench.probed.pullWaits.first == 0)
   }
 
-  /// One failing thread does not hold up the others: they are fetched in the same turn.
-  @Test func aFailedFetchDoesNotBlockTheOtherThreads() async throws {
-    let bench = try await Bench()
+  private static let secondServed = WindowEntry(threadId: "thread-2", served: true, hasTranscript: true)
+
+  private func addSecondThread(_ bench: Bench) async throws {
     var second = try #require(try fixtureAsStored()[1].value?.objectValue)
     second["id"] = "thread-2"
     second["nativeThreadId"] = "native-2"
     _ = try bench.store.apply([change("threads", "thread-2", "insert", value: .object(second))])
+  }
+
+  /// The feed does not wait for every owed transcript: each turn pulls, without waiting for news, and
+  /// fetches one.
+  @Test func eachTurnFetchesOneThread() async throws {
+    let bench = try await Bench()
+    try await addSecondThread(bench)
+    await bench.hub.changeWindow([Self.served, Self.secondServed])
+    let (hub, store, probed) = (bench.hub, bench.store, bench.probed)
+    let pulls = Mutex<[Int]>([])
+    let titleAtSecond = Mutex<String?>(nil)
+    await hub.setOnTranscript { call in
+      pulls.withLock { $0.append(probed.pullWaits.count) }
+      if call == 1 {
+        await hub.append([change("threads", "thread-1", "update", column: "title", value: "News", seq: 30)])
+      } else {
+        titleAtSecond.withLock { $0 = (try? store.thread(id: "thread-1"))??.title }
+      }
+    }
+    try await bench.run(until: "both") {
+      try await hub.transcriptCalls.count == 2 && store.owedTranscripts().isEmpty
+    }
+    #expect(await hub.transcriptCalls.map(\.threadId) == ["thread-1", "thread-2"])
+    let counts = pulls.withLock { $0 }
+    #expect(counts.count == 2 && counts[1] == counts[0] + 1)
+    #expect(titleAtSecond.withLock { $0 } == "News")
+    #expect(probed.pullWaits[counts[0]] == 0)
+  }
+
+  /// One failing thread does not hold up the others: the next turn goes on to another at once, and the
+  /// failing one is tried again when all were.
+  @Test func aFailedFetchDoesNotBlockTheOtherThreads() async throws {
+    let bench = try await Bench()
+    try await addSecondThread(bench)
     await bench.hub.setTranscript([page([item("a", 1, text: "one")])], threadId: "thread-1")
     await bench.hub.setTranscript(
       [page([change("displayItems", "z", "insert", value: itemJSON(id: "z", threadId: "thread-2"))])],
       threadId: "thread-2")
     await bench.hub.setFailNextTranscript(
       HubError(kind: "execution_error", code: "transport", message: "down", status: 0))
-    await bench.hub.changeWindow([
-      Self.served, WindowEntry(threadId: "thread-2", served: true, hasTranscript: true),
-    ])
+    await bench.hub.changeWindow([Self.served, Self.secondServed])
     let (store, probed) = (bench.store, bench.probed)
     let pulls = Mutex<[Int]>([])
     let owedAtRetry = Mutex<[String]>([])
@@ -1028,7 +1060,7 @@ extension MirrorSyncTests {
     try await bench.run(until: "the retry") { try bench.texts == ["a": "one"] }
     #expect(await bench.hub.transcriptCalls.map(\.threadId) == ["thread-1", "thread-2", "thread-1"])
     let counts = pulls.withLock { $0 }
-    #expect(counts.count == 3 && counts[0] == counts[1] && counts[1] < counts[2])
+    #expect(counts.count == 3 && counts[1] == counts[0] + 1 && counts[1] < counts[2])
     #expect(owedAtRetry.withLock { $0 } == ["thread-1"])
     #expect(try store.items(threadId: "thread-2").map(\.id) == ["z"])
     #expect(try store.owedTranscripts().isEmpty)
