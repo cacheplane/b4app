@@ -220,7 +220,8 @@ impl PullParams {
     }
 }
 
-fn number<T: std::str::FromStr>(name: &str, value: &str) -> Result<T, ApiError> {
+/// The number a query parameter holds.
+pub(super) fn number<T: std::str::FromStr>(name: &str, value: &str) -> Result<T, ApiError> {
     value
         .parse()
         .map_err(|_| ApiError::invalid_request(format!("{name} must be a whole number")))

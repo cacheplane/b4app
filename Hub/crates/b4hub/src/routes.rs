@@ -11,3 +11,4 @@ pub mod pairing;
 pub mod push_token;
 pub mod snapshot;
 pub mod step_up;
+pub mod transcript;

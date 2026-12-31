@@ -28,6 +28,7 @@ use crate::request_log;
 use crate::routes::changes::CeilingLog;
 use crate::routes::{
     apple, auth, changes, devices, enroll, health, me, pairing, push_token, snapshot, step_up,
+    transcript,
 };
 use crate::signals;
 
@@ -181,6 +182,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/self", delete(me::end_session))
         .route("/v1/devices", get(devices::list))
         .route("/v1/snapshot", get(snapshot::get))
+        .route("/v1/threads/{id}/transcript", get(transcript::get))
         .route("/v1/devices/revoke", post(devices::revoke_other))
         .route("/v1/devices/self", delete(devices::revoke_self))
         .route("/v1/auth/config", get(auth::config))

@@ -3,18 +3,23 @@
 //! `0028_thread_window.sql` keeps the bytes in the transaction that writes an item; the push path
 //! keeps the activity through [`refresh_activity`]. From these [`decide`] picks the served
 //! threads, in each push and, through [`recompute`], in the daily maintenance pass. Pulls and
-//! snapshots leave out the transcripts of the others and report the states to the device.
+//! snapshots leave out the transcripts of the others and report the states to the device, which
+//! reads the transcript of a thread that is served again through [`transcript`].
 
-use b4hub_core::change::WindowEntry;
+use b4hub_core::change::{TranscriptPage, WindowEntry, MAX_PULL_LIMIT};
 use b4hub_core::entitlements::{Allowance, HISTORY_SERVED_BYTES, HISTORY_SERVED_DAYS};
+use b4hub_core::protocol::ClientProtocol;
 use b4hub_core::window::{cutoff, served, Candidate};
+use serde_json::Value;
 use sqlx::postgres::PgConnection;
 use sqlx::types::Uuid;
 use sqlx::{FromRow, Postgres, Transaction};
 
 use crate::changes::lock_org;
+use crate::devices::AuthedDevice;
 use crate::entitlements::effective_in;
-use crate::{Db, Result};
+use crate::snapshot::{synthetic_insert, HUB_COLUMNS};
+use crate::{Db, Error, Result};
 
 /// One thread's row in the window.
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
@@ -149,6 +154,112 @@ fn entries(rows: Vec<(String, bool, bool)>) -> Vec<WindowEntry> {
             has_transcript,
         })
         .collect()
+}
+
+/// A page of the transcript of `auth`'s user's thread `thread_id`: its items that are not deleted,
+/// by `sequence` and then `id` (bytewise), from the one after the position `after`, or from the
+/// start. An item with no `sequence` counts as at 0. The page holds up to `limit` items (clamped to
+/// 1 to the page maximum) and stops before the one that would take the sum of the values' sizes
+/// past `max_bytes`, but always holds the first, as a pull's does.
+///
+/// A thread the user does not have, or that is deleted, is [`Error::ThreadNotFound`]; one whose
+/// transcript is withheld now is [`Error::TranscriptWithheld`], whatever pages came before.
+pub async fn transcript(
+    db: &Db,
+    auth: &AuthedDevice,
+    thread_id: &str,
+    after: Option<(i64, String)>,
+    limit: usize,
+    max_bytes: usize,
+    client: ClientProtocol,
+) -> Result<TranscriptPage> {
+    let limit = limit.clamp(1, MAX_PULL_LIMIT);
+    let (mut tx, _) = db.protocol_read_tx(auth.org_id, client).await?;
+    let served: Option<bool> = sqlx::query_scalar(
+        "SELECT w.served IS NOT FALSE FROM \"threads\" t \
+         LEFT JOIN thread_window w ON w.org_id = t.org_id AND w.user_id = t.user_id \
+              AND w.thread_id = t.\"id\" \
+         WHERE t.org_id = $1 AND t.user_id = $2 AND t.\"id\" = $3 \
+               AND t.deleted_at IS NULL AND t.\"userDeletedAt\" IS NULL",
+    )
+    .bind(auth.org_id)
+    .bind(auth.user_id)
+    .bind(thread_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match served {
+        None => return Err(Error::ThreadNotFound),
+        Some(false) => return Err(Error::TranscriptWithheld),
+        Some(true) => {}
+    }
+
+    let (after_sequence, after_id) = after.unzip();
+    // One item more than the page can hold says whether another page follows. Only the values of
+    // the items inside the page are returned.
+    let rows: Vec<TranscriptRow> = sqlx::query_as(&format!(
+        "SELECT id, owner, inside, CASE WHEN inside THEN value END AS value, \
+                (SELECT max(c.hlc COLLATE \"C\") FROM column_clocks c \
+                 WHERE c.org_id = $1 AND c.\"table\" = 'displayItems' AND c.row_id = page.id) \
+                    AS clock \
+         FROM ( \
+             SELECT id, owner, value, n, \
+                    n <= $6 AND (n = 1 OR sum(octet_length(value::text)) OVER (ORDER BY n) <= $7) \
+                        AS inside \
+             FROM ( \
+                 SELECT i.\"id\" AS id, i.owner_device_id AS owner, \
+                        to_jsonb(i) - '{HUB_COLUMNS}'::text[] AS value, \
+                        row_number() OVER (ORDER BY COALESCE(i.\"sequence\", 0), \
+                                                    i.\"id\" COLLATE \"C\") AS n \
+                 FROM ( \
+                     SELECT d.* FROM \"displayItems\" d \
+                     WHERE d.org_id = $1 AND d.user_id = $2 AND d.\"threadId\" = $3 \
+                           AND d.deleted_at IS NULL \
+                           AND ($4::bigint IS NULL \
+                                OR (COALESCE(d.\"sequence\", 0)::bigint, d.\"id\" COLLATE \"C\") \
+                                   > ($4, $5::text)) \
+                     ORDER BY COALESCE(d.\"sequence\", 0), d.\"id\" COLLATE \"C\" \
+                     LIMIT $6 + 1 \
+                 ) i \
+             ) numbered \
+         ) page \
+         ORDER BY n"
+    ))
+    .bind(auth.org_id)
+    .bind(auth.user_id)
+    .bind(thread_id)
+    .bind(after_sequence)
+    .bind(after_id)
+    .bind(limit as i64)
+    .bind(i64::try_from(max_bytes).unwrap_or(i64::MAX))
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(TranscriptPage {
+        more: rows.iter().any(|row| !row.inside),
+        changes: rows
+            .into_iter()
+            .filter_map(|row| {
+                let value = row.value?;
+                Some(synthetic_insert(
+                    "displayItems",
+                    row.id,
+                    row.owner,
+                    value,
+                    row.clock,
+                ))
+            })
+            .collect(),
+    })
+}
+
+/// An item read for a page of a transcript. `value` is null for one outside the page.
+#[derive(FromRow)]
+struct TranscriptRow {
+    id: String,
+    owner: Uuid,
+    inside: bool,
+    value: Option<Value>,
+    clock: Option<String>,
 }
 
 /// What [`decide`] reads of one thread.

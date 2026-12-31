@@ -4,13 +4,16 @@
 
 mod common;
 
-use b4hub_core::change::{Change, Page, StoredChange, WindowEntry};
+use b4hub_core::change::{
+    Change, Page, StoredChange, TranscriptPage, WindowEntry, MAX_PAGE_BYTES, MAX_PULL_LIMIT,
+};
 use b4hub_core::entitlements::{Allowance, HISTORY_SERVED_BYTES, HISTORY_SERVED_DAYS};
+use b4hub_core::protocol::ClientProtocol;
 use b4hub_core::window::cutoff;
 use b4hub_db::accounts::{self, Deletion, DeviceSpec, Identity, Principal, SealedAppleTokens};
 use b4hub_db::devices::{self, AuthedDevice, Platform};
 use b4hub_db::window::{self, ThreadNumbers, Transition, WindowDrift};
-use b4hub_db::{changes, entitlements, snapshot, Db};
+use b4hub_db::{changes, entitlements, snapshot, Db, Error};
 use common::{delete, enrolled, enrolled_as, enrolled_in, insert, migrated, update};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -1050,5 +1053,261 @@ async fn unlimited_responses_have_no_window_field(pool: PgPool) {
         serde_json::to_value(&whole).unwrap(),
     ] {
         assert!(body.get("window").is_none(), "{body}");
+    }
+}
+
+// ---- One thread's transcript ----
+
+/// An item of `thread` at `sequence`.
+fn item_at(seq: i64, id: &str, thread: &str, sequence: Value) -> Change {
+    let row = json!({"id": id, "threadId": thread, "sequence": sequence, "payload": "text"});
+    insert(seq, "displayItems", id, row)
+}
+
+async fn transcript_after(
+    app: &Db,
+    who: &AuthedDevice,
+    thread: &str,
+    after: Option<(i64, String)>,
+    limit: usize,
+    max_bytes: usize,
+) -> b4hub_db::Result<TranscriptPage> {
+    let client = ClientProtocol::LEGACY;
+    window::transcript(app, who, thread, after, limit, max_bytes, client).await
+}
+
+/// The first page of the thread's transcript, within the limits the route uses.
+async fn transcript(
+    app: &Db,
+    who: &AuthedDevice,
+    thread: &str,
+) -> b4hub_db::Result<TranscriptPage> {
+    transcript_after(app, who, thread, None, MAX_PULL_LIMIT, MAX_PAGE_BYTES).await
+}
+
+/// Every page of the thread's transcript, each asked for with the last change of the one before.
+async fn transcript_pages(
+    app: &Db,
+    who: &AuthedDevice,
+    thread: &str,
+    limit: usize,
+    max_bytes: usize,
+) -> Vec<TranscriptPage> {
+    let mut pages: Vec<TranscriptPage> = Vec::new();
+    loop {
+        let after = pages.last().map(|page| {
+            let last = page
+                .changes
+                .last()
+                .expect("a page before another is not empty");
+            let sequence = last.value.as_ref().unwrap()["sequence"].as_i64();
+            (sequence.unwrap_or(0), last.row_id.clone())
+        });
+        let page = transcript_after(app, who, thread, after, limit, max_bytes)
+            .await
+            .unwrap();
+        let more = page.more;
+        pages.push(page);
+        if !more {
+            return pages;
+        }
+        assert!(pages.len() < 20, "the pages do not end");
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn it_returns_the_threads_items_as_inserts_in_order(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    push(&app, &d, &thread(1, "thread-1")).await;
+    push(&app, &d, &thread(3, "thread-2")).await;
+    push(
+        &app,
+        &d,
+        &[
+            item_at(5, "a", "thread-1", json!(10)),
+            item_at(6, "z", "thread-1", json!(2)),
+            item_at(7, "b", "thread-1", json!(2)),
+            item_at(8, "B", "thread-1", json!(2)),
+            item_at(9, "other", "thread-2", json!(1)),
+        ],
+    )
+    .await;
+    let phone = enrolled_as(&admin, &app, "ada", "ios").await;
+    let page = transcript(&app, &phone, "thread-1").await.unwrap();
+    assert!(!page.more);
+    // By number, then by id bytewise.
+    assert_eq!(ids(&page.changes, "displayItems"), ["B", "b", "z", "a"]);
+
+    // Each is the change the snapshot has for the row.
+    let whole = snapshot::take(&app, &phone).await.unwrap();
+    for change in &page.changes {
+        let same = whole
+            .changes
+            .iter()
+            .find(|c| c.table == "displayItems" && c.row_id == change.row_id);
+        assert_eq!(Some(change), same);
+    }
+
+    // A thread nothing was said in has an empty transcript, not an error.
+    push(&app, &d, &thread(10, "thread-3")).await;
+    let empty = transcript(&app, &phone, "thread-3").await.unwrap();
+    assert!(empty.changes.is_empty() && !empty.more);
+}
+
+#[sqlx::test(migrations = false)]
+async fn it_pages(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    push(&app, &d, &thread(1, "thread-1")).await;
+    // Pages break between items of one sequence, and an item with none counts as at 0.
+    push(
+        &app,
+        &d,
+        &[
+            item_at(3, "a", "thread-1", json!(1)),
+            item_at(4, "b", "thread-1", json!(1)),
+            item_at(5, "c", "thread-1", json!(1)),
+            item_at(6, "d", "thread-1", json!(2)),
+            item_at(7, "e", "thread-1", Value::Null),
+        ],
+    )
+    .await;
+    let pages = transcript_pages(&app, &d, "thread-1", 2, MAX_PAGE_BYTES).await;
+    let found: Vec<_> = pages
+        .iter()
+        .map(|page| (ids(&page.changes, "displayItems"), page.more))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (vec!["e", "a"], true),
+            (vec!["b", "c"], true),
+            (vec!["d"], false)
+        ]
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_page_stops_at_the_byte_budget_but_holds_at_least_one(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    push(&app, &d, &thread(1, "thread-1")).await;
+    let batch: Vec<_> = (1..=3)
+        .map(|n| item_at(n + 2, &format!("item-{n}"), "thread-1", json!(n)))
+        .collect();
+    push(&app, &d, &batch).await;
+    let whole = transcript(&app, &d, "thread-1").await.unwrap();
+    // The three are of one size, measured as PostgreSQL writes the value.
+    let size: i32 = sqlx::query_scalar("SELECT octet_length($1::jsonb::text)")
+        .bind(whole.changes[0].value.as_ref())
+        .fetch_one(&admin.pool)
+        .await
+        .unwrap();
+    let size = usize::try_from(size).unwrap();
+
+    for (budget, counts) in [
+        (1, vec![1, 1, 1]),
+        (2 * size - 1, vec![1, 1, 1]),
+        (2 * size, vec![2, 1]),
+        (3 * size, vec![3]),
+    ] {
+        let pages = transcript_pages(&app, &d, "thread-1", 1000, budget).await;
+        let found: Vec<_> = pages.iter().map(|page| page.changes.len()).collect();
+        assert_eq!(found, counts, "a budget of {budget}");
+        let changes: Vec<_> = pages.into_iter().flat_map(|page| page.changes).collect();
+        assert_eq!(changes, whole.changes);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn deleted_items_are_left_out(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    push(&app, &d, &thread(1, "thread-1")).await;
+    push(
+        &app,
+        &d,
+        &[
+            item_at(3, "kept", "thread-1", json!(1)),
+            item_at(4, "gone", "thread-1", json!(2)),
+            delete(5, "displayItems", "gone"),
+        ],
+    )
+    .await;
+    let page = transcript(&app, &d, "thread-1").await.unwrap();
+    assert_eq!(ids(&page.changes, "displayItems"), ["kept"]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_withheld_thread_is_refused(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, now) = one_withheld(&admin, &app).await;
+    let refused = transcript(&app, &mac, "old").await;
+    assert!(
+        matches!(refused, Err(Error::TranscriptWithheld)),
+        "{refused:?}"
+    );
+    let new = transcript(&app, &mac, "new").await.unwrap();
+    assert_eq!(ids(&new.changes, "displayItems"), ["item-new"]);
+
+    // Served again, it is there whole.
+    push(&app, &mac, &[aged_turn(9, "turn-2", "old", now, 0)]).await;
+    let old = transcript(&app, &mac, "old").await.unwrap();
+    assert_eq!(ids(&old.changes, "displayItems"), ["item-old"]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_transcript_of_a_thread_with_no_row_is_served(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, _) = one_withheld(&admin, &app).await;
+    sqlx::query("DELETE FROM thread_window")
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    let old = transcript(&app, &mac, "old").await.unwrap();
+    assert_eq!(ids(&old.changes, "displayItems"), ["item-old"]);
+}
+
+async fn assert_not_found(db: &Db, who: &AuthedDevice, thread: &str) {
+    let found = transcript(db, who, thread).await;
+    assert!(
+        matches!(found, Err(Error::ThreadNotFound)),
+        "{thread}: {found:?}"
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_unknown_thread_and_another_users_thread_are_not_found(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, _) = one_withheld(&admin, &app).await;
+    assert_not_found(&app, &mac, "nothing").await;
+    // Not even that the thread is withheld is told to another user.
+    let bob = enrolled(&admin, &app, "bob").await;
+    assert_not_found(&app, &bob, "new").await;
+    assert_not_found(&app, &bob, "old").await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_deleted_thread_is_not_found(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    push(&app, &d, &aged(1, "removed", now(), 0)).await;
+    push(&app, &d, &aged(4, "binned", now(), 0)).await;
+    let binned = update(7, "threads", "binned", "userDeletedAt", Some(json!(at(1))));
+    push(&app, &d, &[binned, delete(8, "threads", "removed")]).await;
+    assert_not_found(&app, &d, "removed").await;
+    assert_not_found(&app, &d, "binned").await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn another_org_is_not_found(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (_, _) = one_withheld(&admin, &app).await;
+    let theirs = enrolled_in(&admin, &app, "elsewhere", "bob").await;
+    // The owner here bypasses row-level security, so the query must name the org itself.
+    for db in [&app, &admin] {
+        assert_not_found(db, &theirs, "new").await;
+        assert_not_found(db, &theirs, "old").await;
     }
 }

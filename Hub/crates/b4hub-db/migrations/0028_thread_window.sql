@@ -37,6 +37,7 @@ CREATE TABLE thread_window (
 );
 CREATE INDEX thread_window_by_user ON thread_window (org_id, user_id);
 CREATE INDEX thread_window_withheld ON thread_window (org_id, user_id) WHERE NOT served;
+CREATE INDEX thread_window_changed ON thread_window (org_id, changed_seq) WHERE changed_seq IS NOT NULL;
 ALTER TABLE thread_window ENABLE ROW LEVEL SECURITY;
 ALTER TABLE thread_window FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON thread_window

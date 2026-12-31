@@ -21,8 +21,31 @@ fn zero_clock(owner: Uuid) -> String {
     format!("000000000000-0000-{owner}")
 }
 
+/// The insert that stands for a row as the hub holds it: `value` is its Mac columns and `clock` the
+/// greatest clock of its columns, if any.
+pub(crate) fn synthetic_insert(
+    table: &str,
+    row_id: String,
+    owner: Uuid,
+    value: Value,
+    clock: Option<String>,
+) -> StoredChange {
+    StoredChange {
+        hub_seq: 0,
+        device_id: owner,
+        device_seq: 0,
+        wall: 0,
+        table: table.to_string(),
+        row_id,
+        op: ChangeOp::Insert,
+        column: None,
+        value: Some(value),
+        hlc: clock.unwrap_or_else(|| zero_clock(owner)),
+    }
+}
+
 /// The Mac's columns are the table's own; these are the hub's.
-const HUB_COLUMNS: &str = "{org_id,user_id,device_id,owner_device_id,deleted_at}";
+pub(crate) const HUB_COLUMNS: &str = "{org_id,user_id,device_id,owner_device_id,deleted_at}";
 
 /// True for a row `t` of `displayItems` whose thread's transcript is withheld.
 const WITHHELD_ITEM: &str = "EXISTS (SELECT 1 FROM thread_window w \
@@ -102,18 +125,7 @@ pub async fn take_for_protocol(
                     }
                 }
             }
-            changes.push(StoredChange {
-                hub_seq: 0,
-                device_id: owner,
-                device_seq: 0,
-                wall: 0,
-                table: spec.name.to_string(),
-                row_id,
-                op: ChangeOp::Insert,
-                column: None,
-                value: Some(value),
-                hlc: clock.unwrap_or_else(|| zero_clock(owner)),
-            });
+            changes.push(synthetic_insert(spec.name, row_id, owner, value, clock));
         }
 
         let table_clocks: Vec<(String, String, String)> = sqlx::query_as(&format!(

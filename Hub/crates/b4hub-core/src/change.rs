@@ -397,6 +397,15 @@ pub struct Page {
     pub window: Vec<WindowEntry>,
 }
 
+/// One page of a thread's transcript: its `displayItems` rows as synthetic inserts, the same as a
+/// [`Snapshot`]'s, by `sequence` and then `id`. When `more` is true, the next page is the one after
+/// the last change's `sequence` and row id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TranscriptPage {
+    pub changes: Vec<StoredChange>,
+    pub more: bool,
+}
+
 /// One entry of a snapshot's `clocks`: the clock of the change that last set a clocked column of
 /// a row, so a client that restores from the snapshot can keep merging by clock.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
