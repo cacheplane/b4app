@@ -142,7 +142,10 @@ final class ErrorNoticeTests: XCTestCase {
   @MainActor private func drag(
     _ app: XCUIApplication, in room: CGRect, by distance: CGFloat, until isThere: () -> Bool
   ) -> Bool {
-    for _ in 0..<10 where !isThere() { drag(app, in: room, by: distance, times: 1) }
+    for _ in 0..<10 {
+      if isThere() { return true }
+      drag(app, in: room, by: distance, times: 1)
+    }
     return isThere()
   }
 

@@ -347,7 +347,9 @@ final class BackgroundPageTests: XCTestCase {
 
   /// The app launched into thread-1 with its Background page on top, as a failed task's notification does
   /// when its tap starts the app.
-  @MainActor private func launchIntoThePage(reduceMotion: Bool = false) -> XCUIApplication {
+  @MainActor private func launchIntoThePage(
+    reduceMotion: Bool = false, countLayouts: Bool = false
+  ) -> XCUIApplication {
     continueAfterFailure = false
     if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
     let app = XCUIApplication()
@@ -355,6 +357,7 @@ final class BackgroundPageTests: XCTestCase {
       "LAYOUT_SCREEN": "background-notification", "LAYOUT_NOTICE": "healthy",
       "LAYOUT_OPEN_AT_LAUNCH": first.0, "LAYOUT_OPEN_PAGE_AT_LAUNCH": "1",
     ]
+    if countLayouts { app.launchEnvironment["LAYOUT_COUNT_LAYOUTS"] = "1" }
     if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
     app.launchQuietly()
     XCTAssertTrue(pageTitle(app).appears(within: 60), "The launch opens the Background page")
@@ -411,7 +414,7 @@ final class BackgroundPageTests: XCTestCase {
   /// after layout. A count of what it asked for, so a slow Mac does not change it: 3, and 59 to 153 while
   /// the page was a destination SwiftUI could not find equal to its last value.
   @MainActor func testPushingThePageSettles() throws {
-    let app = launchIntoThePage()
+    let app = launchIntoThePage(countLayouts: true)
     tapBack(app)
     onThread(app, "Back returns to thread-1")
     push(app)

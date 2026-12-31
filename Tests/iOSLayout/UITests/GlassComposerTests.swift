@@ -83,7 +83,21 @@ final class GlassComposerTests: XCTestCase {
 
   /// What the three choices say, the folder first.
   @MainActor private func values(_ app: XCUIApplication) -> [String] {
-    Self.choices.map { app.buttons[$0].exists ? app.buttons[$0].value as? String ?? "" : "not on screen" }
+    // Read all three from the same screen. A new poll after a menu closes takes
+    // a fresh snapshot. Never accept an ambiguous choice as the expected value.
+    guard let screen = try? app.snapshot() else { return [] }
+    var found: [String: [String]] = [:]
+    func collect(_ item: XCUIElementSnapshot) {
+      if item.elementType == .button, Self.choices.contains(item.identifier) {
+        found[item.identifier, default: []].append(item.value as? String ?? "")
+      }
+      item.children.forEach(collect)
+    }
+    collect(screen)
+    return Self.choices.map { id in
+      guard let values = found[id] else { return "not on screen" }
+      return values.count == 1 ? values[0] : "duplicate choice: " + id
+    }
   }
 
   /// Every choice's value, not only the one just changed: a menu that also changed another fails here.

@@ -225,7 +225,8 @@ final class CardAnswerLayoutTests: XCTestCase {
       let labels = approvalMarks(app).map(\.label)
       return labels.count == 2 && Set(labels) == ["Review, " + Self.approve, "Deny, " + Self.approve]
     }
-    for _ in 0..<4 where card(app, Self.approve).frame.maxY > app.buttons["new-thread-dock"].frame.minY - 40 {
+    for _ in 0..<4 {
+      if card(app, Self.approve).frame.maxY <= app.buttons["new-thread-dock"].frame.minY - 40 { break }
       let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
       start.press(
         forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -160)), withVelocity: .slow,
@@ -372,11 +373,20 @@ final class CardAnswerLayoutTests: XCTestCase {
 
   // MARK: A change under the thumb
 
+  /// Accessibility walks run on the same main thread that must draw the enabled buttons.
+  /// Leave it free during the hold. Only the button log below judges the order and duration.
+  @MainActor private func postAndWaitForDeny(_ name: String) {
+    let enabled = XCTDarwinNotificationExpectation(
+      notificationName: "com.cacheplane.b4app.layout.deny-enabled")
+    post(name)
+    wait(for: [enabled], timeout: 10)
+  }
+
   @MainActor func testAChangeHoldsTheAnswers() {
     let app = launch()
     waitForLiveAnswers(app)
     let before = changes(app).count
-    post("raise-approval")
+    postAndWaitForDeny("raise-approval")
     XCTAssertTrue(card(app, Self.working).appears(within: 10), "The second approval is not a card")
     waitForLiveAnswers(app)
     // Its card, and then what its brief says, are two changes: the second, soon after the first,
@@ -391,7 +401,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     waitForLiveAnswers(app)
     let top = card(app, Self.approve).frame.minY
     let before = changes(app).count
-    post("sync-fails")
+    postAndWaitForDeny("sync-fails")
     XCTAssertTrue(app.descendants(matching: .any)["sync.banner"].firstMatch.appears(within: 10))
     XCTAssertGreaterThan(card(app, Self.approve).frame.minY, top + 20, "The banner moved no card")
     let after = changes(app, after: before, until: "Deny")
@@ -404,7 +414,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     wait("Deny did not come alive") { isEnabled(button(app, "Deny")) }
     let height = card(app, Self.approve).frame.height
     let before = changes(app).count
-    post("rename")
+    postAndWaitForDeny("rename")
     wait("The title did not take another line") {
       card(app, Self.approve).frame.height > height + 15
     }
@@ -516,16 +526,17 @@ final class CardAnswerLayoutTests: XCTestCase {
   }
 
   @MainActor private func assertANewCardGrows(after change: String) throws {
-    // As above, but a thread asks only once, so each attempt is a new launch.
-    for _ in 0..<5 {
-      let app = launch()
+    // Each insertion needs a fresh launch. Stretch only an inconclusive sample as
+    // in the existing-card test, and measure against the duration actually drawn.
+    for duration in growthDurations {
+      let app = launch(growthDuration: duration)
       waitForLiveAnswers(app)
       let mark = uptime
       post(change)
       let growth = motion(app, since: mark).fromChange(by: 98)
       XCTAssertEqual(growth.frames.last?.cards.count, 4)
-      let look = growth.look(growth: 98)
-      if case .jumped(let how) = look { XCTFail(how) }
+      let look = growth.look(growth: 98, duration: duration)
+      if case .jumped(let how) = look { return XCTFail(how) }
       for gap in growth.gaps { XCTAssertEqual(gap, 10, accuracy: 1, "The space under a card") }
       if look == .eased { return }
     }

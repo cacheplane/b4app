@@ -19,6 +19,7 @@ final class RowPreviewLayoutTests: XCTestCase {
     if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": "states", "LAYOUT_NOTICE": "healthy"]
+    app.launchEnvironment["LAYOUT_CARD_MOTION"] = "0"
     if let answer { app.launchEnvironment["LAYOUT_ANSWER"] = answer }
     if let briefDelay { app.launchEnvironment["LAYOUT_BRIEF_DELAY"] = "\(briefDelay)" }
     if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
@@ -351,7 +352,8 @@ final class RowPreviewLayoutTests: XCTestCase {
     app = launch(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
     hideCard(app)
     let dock = app.buttons["new-thread-dock"].frame.minY
-    for _ in 0..<8 where !row(app).exists || row(app).frame.maxY > dock - 20 {
+    for _ in 0..<8 {
+      if row(app).exists, row(app).frame.maxY <= dock - 20 { break }
       let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
       start.press(
         forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -200)), withVelocity: .slow,
