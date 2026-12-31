@@ -10,24 +10,24 @@ use b4hub_db::entitlements::effective_in;
 use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 
-/// The owner's allowance for `key`, read in the caller's transaction.
-async fn allowance(
+/// The owner's limit for `key`, read in the caller's transaction. `None` never
+/// refuses: unlimited, or more than a total or the client's integer can hold.
+async fn limit(
     tx: &mut Transaction<'_, Postgres>,
     account: &Account,
     key: &'static str,
-) -> Result<Allowance, ApiError> {
+) -> Result<Option<i64>, ApiError> {
     let d = account.device;
-    effective_in(tx, d.org_id, d.user_id, key)
-        .await
-        .map_err(|_| ApiError::internal())
+    match effective_in(tx, d.org_id, d.user_id, key).await {
+        Ok(Allowance::Unlimited) => Ok(None),
+        Ok(Allowance::Limit(limit)) => Ok(i64::try_from(limit).ok()),
+        Err(_) => Err(ApiError::internal()),
+    }
 }
 
-/// Whether `total` is past the limit. Ending exactly on it is allowed.
-fn exceeds(total: i64, allowance: Allowance) -> bool {
-    match allowance {
-        Allowance::Unlimited => false,
-        Allowance::Limit(limit) => i64::try_from(limit).is_ok_and(|limit| total > limit),
-    }
+/// Ending exactly on the limit is allowed.
+fn exceeds(total: i64, limit: Option<i64>) -> bool {
+    limit.is_some_and(|limit| total > limit)
 }
 
 impl Scope {
@@ -69,8 +69,8 @@ impl Scope {
         .fetch_one(&mut *lock.tx)
         .await
         .map_err(database)?;
-        let projects = allowance(&mut lock.tx, &self.account, PROJECTS_COUNT).await?;
-        let retained = allowance(&mut lock.tx, &self.account, PROJECTS_RETAINED_BYTES).await?;
+        let projects = limit(&mut lock.tx, &self.account, PROJECTS_COUNT).await?;
+        let retained = limit(&mut lock.tx, &self.account, PROJECTS_RETAINED_BYTES).await?;
         if (new_project && exceeds(count.saturating_add(1), projects))
             || (added > 0 && exceeds(bytes.saturating_add(added), retained))
         {
@@ -100,8 +100,8 @@ pub(crate) async fn read(
     .await
     .map_err(database)?
     .unwrap_or_default();
-    let projects = allowance(&mut tx, &account, PROJECTS_COUNT).await?;
-    let retained = allowance(&mut tx, &account, PROJECTS_RETAINED_BYTES).await?;
+    let projects = limit(&mut tx, &account, PROJECTS_COUNT).await?;
+    let retained = limit(&mut tx, &account, PROJECTS_RETAINED_BYTES).await?;
     let (queued, running, pending): (i64, i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE state='queued'),
                 count(*) FILTER (WHERE state IN ('building','submitting','removing','unconfirmed')),
@@ -115,8 +115,8 @@ pub(crate) async fn read(
     .map_err(database)?;
     tx.commit().await.map_err(database)?;
     Ok(Json(json!({
-        "projectCount":count,"projectLimit":projects.to_json(),
-        "storedBytes":bytes,"storageLimitBytes":retained.to_json(),
+        "projectCount":count,"projectLimit":projects,
+        "storedBytes":bytes,"storageLimitBytes":retained,
         "queuedJobs":queued,"inFlightJobs":running,"cleanupPending":pending
     })))
 }

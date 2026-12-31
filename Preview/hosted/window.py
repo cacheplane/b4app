@@ -44,7 +44,7 @@ def migration(name, digest):
 
 def migrations():
     projects = migration(
-        "schema.sql", "90f0807d8fdb9cf5cb590082d93874d61c8f758583a976a8bf07cc00ad72a139"
+        "schema.sql", "8368b7e0b5cf36c5888298ad5aebd5b30c5903a94f0d2aa59d0f9fe558ad0819"
     )
     offer = migration(
         "beta-offer.sql",

@@ -1892,6 +1892,9 @@ async fn assigned_entitlements_raise_lower_and_remove_project_limits(pool: PgPoo
     let mut f = Test::new(pool).await;
     let user = Some(f.device.user_id);
     let source = payload(0, false, "one");
+    assign(&f, user, PROJECTS_COUNT, Limit(0)).await;
+    refused(&f, "commit", &source).await;
+    assert_eq!(f.check("usage", &Value::Null, 200).await["projectLimit"], 0);
     assign(&f, user, PROJECTS_COUNT, Limit(1)).await;
     f.check("commit", &source, 200).await;
     f.id = Uuid::new_v4();
@@ -1940,8 +1943,22 @@ async fn a_limit_beyond_the_signed_range_never_refuses(pool: PgPool) {
     }
     f.check("commit", &payload(0, false, "one"), 200).await;
     let usage = f.check("usage", &Value::Null, 200).await;
-    assert_eq!(usage["projectLimit"], u64::MAX);
-    assert_eq!(usage["storageLimitBytes"], u64::MAX);
+    assert_eq!(usage["projectLimit"], Value::Null);
+    assert_eq!(usage["storageLimitBytes"], Value::Null);
+    // The largest value an assignment accepts still fits, so it is reported.
+    let user = Some(f.device.user_id);
+    for key in [PROJECTS_COUNT, PROJECTS_RETAINED_BYTES] {
+        assign(&f, user, key, Allowance::Limit(i64::MAX as u64)).await;
+    }
+    f.check(
+        "commit",
+        &changed(payload(1, false, "second"), "second"),
+        200,
+    )
+    .await;
+    let usage = f.check("usage", &Value::Null, 200).await;
+    assert_eq!(usage["projectLimit"], i64::MAX);
+    assert_eq!(usage["storageLimitBytes"], i64::MAX);
 }
 
 #[sqlx::test(migrations = false)]
@@ -2246,18 +2263,25 @@ async fn recount_waits_for_an_operator_write_instead_of_overwriting_it(pool: PgP
 }
 
 #[sqlx::test(migrations = false)]
-async fn stored_totals_cannot_go_negative(pool: PgPool) {
-    let f = Test::new(pool).await;
+async fn a_total_that_drifted_low_never_blocks_a_delete(pool: PgPool) {
+    let mut f = Test::new(pool).await;
+    let owner = f.device.user_id;
+    let removed = f.id;
     f.check("commit", &payload(0, false, "one"), 200).await;
-    for column in ["project_count", "retained_bytes"] {
-        let refused = sqlx::query(&format!("UPDATE b4projects.usage SET {column}=-1"))
-            .execute(&f.admin.pool)
-            .await
-            .unwrap_err();
-        let code = refused.as_database_error().unwrap().code().unwrap();
-        assert_eq!(code, "23514", "{column}");
-    }
-    assert_stored(&f, 1, SHARED + 3).await;
+    f.id = Uuid::new_v4();
+    f.check("commit", &payload(0, false, "second"), 200).await;
+    sqlx::query("UPDATE b4projects.usage SET project_count=0,retained_bytes=0")
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM b4projects.projects WHERE project_id=$1")
+        .bind(removed)
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored(&f, owner).await, (0, 0));
+    assert_eq!(recount(&f, f.device.org_id, None).await, 1);
+    assert_stored(&f, 1, SHARED + 6).await;
 }
 
 #[sqlx::test(migrations = false)]
