@@ -16,3 +16,5 @@ Seven tests that read a session's preview failed, or could pass for the wrong re
 **Left:** discovery and Claude's preview have a fixed 10 s, which a stall of several seconds could still use up. The app's output check waits 150 ms. Neither was seen to fail.
 
 **Runs:** the discovery batch with the Codex background task and client suites passed 3 of 3 times on the combined branch, 153 tests each, four wide. The three `SidebarActionsTests` that `2026-12-30-steady-import-journey.md` saw failing passed there too, with nothing done about them.
+
+**The build cache:** the pull request's first run on GitHub (52882339389) ended the last large batch with signal 11, two seconds in. `RequestOptions` had gained a field, and the build restored from main recompiled neither `WorkspaceMirrorTests` nor `CodexTestSupport`, which use it, as at `v7` and `v11` of the SwiftPM key. The same happened here: with `WorkspaceMirrorTests` compiled before the change it died on signal 11 twice in two runs, and recompiled its 317 tests passed twice in two. The key is now `v12`, so the build starts from clean. A local build after pulling this change may need those test files recompiled too.
