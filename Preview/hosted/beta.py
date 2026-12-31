@@ -522,14 +522,14 @@ def operate(svc, folder, state, info, action):
     if action == "worker":
         return provider(folder, state, host, config, worker)
     require(action == "backup")
-    from beta_backup import backup
+    from beta_backup import backup, save_receipt
 
     with tunnel(web, host) as port:
         env = pg(host, port, folder, "b4hub_owner", config["owner"], "b4preview")
         receipt = backup(
             svc("s3"), state["name"], env, bin_dir=Path(os.environ["B4_BETA_PG_BIN"])
         )
-        (folder / "backup.json").write_text(json.dumps(receipt))
+        save_receipt(folder, receipt)
         print("Independent backup completed")
 
 

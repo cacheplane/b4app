@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
+import { promisify } from 'node:util'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { cp, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises'
@@ -11,14 +12,15 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 import { S3Client } from '@aws-sdk/client-s3'
-import { bounded } from '../common.mjs'
+import { bounded, sha } from '../common.mjs'
+import { tree } from '../seal.mjs'
 import { withLedger } from '../db.mjs'
 import { connectObjects, storageServer } from '../storage.mjs'
 import { ACCOUNT } from '../hosted/instance.mjs'
 import { fixtureProvider } from '../hosted/provider-fixture.mjs'
 import { interruptedRead } from '../hosted/provider-flow.mjs'
 import { deployments } from '../hosted/provider-inventory.mjs'
-import { gate, step, supervise } from '../hosted/supervisor.mjs'
+import { gate, step, supervise, verifyReplacement } from '../hosted/supervisor.mjs'
 
 const sample = fileURLToPath(new URL('../../Tests/Fixtures/deployments/hello-v2/', import.meta.url))
 const report = JSON.parse(await readFile(join(sample, 'report.json')))
@@ -73,6 +75,14 @@ test('Dedicated live gate rejects ambient credentials, unverified DB TLS, fixtur
     B4_PREVIEW_DATABASE_URL: 'postgres://b4preview_worker:test@db.test.us-east-2.rds.amazonaws.com:5432/b4preview?sslmode=verify-full',
   }
   assert.equal(gate(live, grant).send, fetch)
+  const offer = { ...grant, offer: 'b4run-us-release-notes-v1' }
+  const shared = { ...live, B4_PREVIEW_DATABASE_URL:
+    'postgres://b4preview_worker:test@b4hub-test.example.us-east-2.rds.amazonaws.com:5432/b4hub?sslmode=verify-full' }
+  assert.equal(gate(shared, offer).send, fetch)
+  assert.throws(() => gate(shared, grant))
+  assert.throws(() => gate(live, offer))
+  assert.throws(() => gate({ ...shared, B4_PREVIEW_DATABASE_URL:
+    shared.B4_PREVIEW_DATABASE_URL.replace('b4hub-test', 'b4hub-prod') }, offer))
   for (const change of [
     { B4_PREVIEW_SUPERVISOR: undefined }, { B4_HOSTED_WORKSPACE: randomUUID() }, { B4_PREVIEW_LOCAL_S3 },
     { B4_PREVIEW_DATABASE_URL: live.B4_PREVIEW_DATABASE_URL.replace('verify-full', 'disable') },
@@ -241,9 +251,26 @@ async function loopback(t, server) {
   return 'http://127.0.0.1:' + server.address().port
 }
 
+const checkReady = (storage, hub) => promisify(execFile)('/bin/bash', [
+  '-c', 'source "$1"; ready "$2" "$3"', 'probe',
+  fileURLToPath(new URL('../hosted/shared-web.sh', import.meta.url)), storage, hub,
+], { env: { PATH: process.env.PATH }, timeout: 10000 })
+
+test('Shared web startup requires the actual storage rejection and authenticated project routes', async (t) => {
+  const storage = await loopback(t, storageServer({}, key, 'restore-only-'.repeat(4)))
+  let status = 401
+  const hub = await loopback(t, createServer((req, res) => {
+    res.writeHead(req.url === '/v1/projects/backups' ? status : 404).end()
+  }))
+  await checkReady(storage, hub)
+  status = 200
+  await assert.rejects(checkReady(storage, hub))
+  await assert.rejects(checkReady(hub, storage))
+})
+
 // Run through the real SDK, version checks, write-only HTTP gateway, Hub
 // transaction, restricted worker role and server-side request authentication.
-async function companion(t) {
+async function companion(t, offer = false) {
   const database = process.env.DATABASE_URL
   assert.match(database, /^postgres:\/\/postgres@127\.0\.0\.1:5[45]\d{3}\/postgres$/)
   const objects = new Map()
@@ -269,6 +296,7 @@ async function companion(t) {
     stdio: 'ignore',
     env: {
       DATABASE_URL: database, TEST_DIRECTORY: dir, B4HUB_PROJECT_PORT: '0',
+      ...(offer ? { B4_TEST_OFFER: 'local-only' } : {}),
       B4HUB_PROJECT_STORAGE_URL: origin, B4HUB_PROJECT_STORAGE_TOKEN: secret,
     },
   })
@@ -281,11 +309,135 @@ async function companion(t) {
   for (let i = 0; i < 200; i++) {
     assert.equal(child.exitCode, null, 'Build the disposable fixture and start the test database')
     const data = await readFile(join(dir, 'fixture.json')).catch(() => null)
-    if (data) return { ...JSON.parse(data), endpoint }
+    if (data) {
+      const fixture = JSON.parse(data)
+      await checkReady(origin, fixture.hubUrl)
+      return { ...fixture, endpoint }
+    }
     await sleep(100)
   }
   assert.fail('Fixture did not start')
 }
+
+test('One approved starter flows from an invited Mac through the restricted worker and drains on pause', {
+  skip: process.env.B4_SUPERVISOR_TEST !== 'local-only' || !!process.env.CI, timeout: 120000,
+}, async (t) => {
+  const fixture = await companion(t, true)
+  const f = await setup(t, fixture)
+  const pack = fileURLToPath(new URL('../example/package/', import.meta.url))
+  const path = join(pack, 'report.json')
+  const { files, treeSha256, stageSha256 } = JSON.parse(await readFile(path))
+  const source = files.filter((file) => !file.path.startsWith('.b4/') && file.path !== 'langgraph.json')
+  const terms = 'b4run-us-release-notes-v1'
+  const offer = {
+    project: f.grant.id, offer: terms, baseline: stageSha256, tree: treeSha256,
+    editable: ['src/app/release-notes/index.ts'],
+    spend: { maxCents: 30, submissionCents: 5, hourlyCents: 10, maxMinutes: 30 },
+  }
+  f.env.B4_PREVIEW_LOCAL_S3 = fixture.endpoint
+  f.env.B4_PREVIEW_REPORT = path
+  const run = (command, send = f.send) => step(f.env, {
+    send, command, build: async ({ source, output }) => {
+      // Only the seven generated CLI files are fixtures. The input comes back from S3.
+      await cp(pack, output, { recursive: true })
+      await cp(source, join(output, 'stage'), { recursive: true })
+      await cp(new URL('./fixtures/release-team/', import.meta.url), join(output, 'stage'), { recursive: true })
+      const current = JSON.parse(await readFile(path))
+      const item = current.files.find(x => x.path === offer.editable[0])
+      const bytes = await readFile(join(source, item.path))
+      item.sha256 = sha(bytes)
+      item.size = bytes.length
+      current.stageSha256 = tree(current.files)
+      current.treeSha256 = tree(current.files.filter(x => !x.path.startsWith('.b4/') && x.path !== 'langgraph.json'))
+      await writeFile(join(output, 'report.json'), JSON.stringify(current))
+    },
+  })
+  const dbURL = new URL(process.env.DATABASE_URL)
+  dbURL.pathname = new URL(fixture.workerUrl).pathname
+  assert.match(dbURL.pathname, /^\/b4p_[a-f0-9]{32}$/)
+  const admin = new pg.Client({ connectionString: dbURL.href })
+  await admin.connect()
+  try {
+    await admin.query('INSERT INTO b4beta.offer (grant_id,org_id,owner_id,terms,tree_sha256,expires_at) ' +
+      'VALUES ($1,$2,$3,$4,$5,$6)', [f.grant.id, fixture.org, fixture.owner, terms, treeSha256, f.grant.expiresAt])
+  } finally { await admin.end() }
+  await f.save({ ...offer, maxSubmissions: 3 })
+  await assert.rejects(run())
+  await f.save(offer)
+  await verifyReplacement(f.env, { send: f.send })
+  await assert.rejects(verifyReplacement(f.env, { send: fixtureProvider(randomUUID(), key) }))
+  await unlink(f.env.B4_PREVIEW_LANGSMITH_KEY_FILE)
+  assert.equal((await run()).state, 'awaiting-consent')
+  assert.equal((await run('drain')).state, 'close-required')
+  const request = async (operation, body) => {
+    const res = await fetch(fixture.hubUrl + '/v1/projects/' + project + '/' + operation, {
+      headers: { Authorization: 'Bearer ' + fixture.token, 'B4-Protocol': '3', 'Content-Type': 'application/json' },
+      method: body ? 'POST' : 'GET', body: JSON.stringify(body), redirect: 'error',
+    })
+    assert.equal(res.status, 200)
+    return res.json()
+  }
+  const blobs = {}
+  for (const file of source)
+    blobs[file.sha256] = (await readFile(join(pack, '../project', file.path))).toString('base64')
+  const commit = (baseGeneration) => request('commit', {
+    requestId: randomUUID(), baseGeneration, preview: baseGeneration > 0,
+    files: source, treeSha256: tree(source), blobs: baseGeneration ? {} : blobs,
+  })
+  assert.equal((await commit(0)).previewState, 'disabled')
+  assert.equal((await run()).state, 'awaiting-consent')
+  assert.equal((await request('preview-consent', { terms, treeSha256 })).projectId, project)
+  assert.equal((await run()).state, 'paused')
+  assert.deepEqual(f.writes, [])
+  await f.restore()
+  assert.equal((await commit(1)).previewState, 'queued')
+  const wire = interruptedRead(f.send)
+  const interrupted = await run('step', wire.send)
+  assert.equal(interrupted.state, 'unconfirmed')
+  const replacement = 'replacement-only-'.repeat(3)
+  await writeFile(f.env.B4_PREVIEW_LANGSMITH_KEY_FILE, replacement, { mode: 0o600 })
+  // Both test keys represent the same workspace. Translate only at the synthetic transport.
+  const initial = f.send
+  f.send = async (url, options) => {
+    if (options.headers['X-Api-Key']) {
+      assert.equal(options.headers['X-Api-Key'], replacement)
+      options.headers['X-Api-Key'] = key
+    }
+    return initial(url, options)
+  }
+  await verifyReplacement(f.env, { send: f.send })
+  const ready = await run()
+  assert.equal(ready.state, 'ready')
+  assert.equal(ready.remainingCents, 15)
+  assert.equal((await run('receipts')).project, project)
+  const edit = async (baseGeneration) => {
+    const item = source.find(x => x.path === offer.editable[0])
+    const bytes = Buffer.from('// edited ' + baseGeneration + '\n' + await readFile(join(pack, '../project', item.path)))
+    item.sha256 = sha(bytes)
+    item.size = bytes.length
+    return request('commit', {
+      requestId: randomUUID(), baseGeneration, preview: true, files: source,
+      treeSha256: tree(source), blobs: { [item.sha256]: bytes.toString('base64') },
+    })
+  }
+  assert.equal((await edit(2)).previewState, 'queued')
+  assert.equal((await run()).state, 'ready')
+  assert.equal((await run('status')).remainingCents, 0)
+  assert.equal((await edit(3)).previewState, 'queued')
+  await run()
+  assert.equal((await request('status')).previewState, 'failed')
+  assert.equal((await request('pause', { requestId: randomUUID() })).generation, 5)
+  assert.equal((await run()).outstandingServers, 0)
+  assert.equal((await commit(5)).previewState, 'failed')
+  assert.equal((await run('drain')).state, 'close-required')
+  const operator = new pg.Client({ connectionString: dbURL.href })
+  await operator.connect()
+  try {
+    await operator.query('UPDATE b4beta.offer SET closed=true WHERE grant_id=$1', [f.grant.id])
+  } finally { await operator.end() }
+  assert.equal((await run('drain')).state, 'drained')
+  assert.equal(f.writes.filter(x => x === 'PATCH').length, 2)
+})
 
 test('Disposable Hub commits, serializes workers, reconciles, caps spend and drains tracing after pause', {
   skip: process.env.B4_SUPERVISOR_TEST !== 'local-only' || !!process.env.CI, timeout: 60000,

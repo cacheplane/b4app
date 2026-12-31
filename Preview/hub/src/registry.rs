@@ -99,6 +99,7 @@ impl Head {
 pub(crate) struct Scope {
     pub account: Account,
     pub project: Uuid,
+    pub require_offer: bool,
 }
 
 fn conflict() -> ApiError {
@@ -191,6 +192,37 @@ impl Account {
 }
 
 impl Scope {
+    pub(crate) async fn consent(&self, db: &Db, tree: &str, terms: &str) -> Result<(), ApiError> {
+        let mut lock = self.open(db, Some(0)).await?;
+        let Some(head) = lock.head.as_ref() else {
+            return Err(conflict());
+        };
+        if head.generation != 1
+            || head.preview
+            || head.paused
+            || head.preview_state != "disabled"
+            || head.tree_sha256 != tree
+            || terms != "b4run-us-release-notes-v1"
+        {
+            return Err(conflict());
+        }
+        let d = self.account.device;
+        // One conditional write arbitrates concurrent eligible projects. Only the
+        // exact same still-current writer can replay a lost consent response.
+        let accepted = sqlx::query(
+            "UPDATE b4beta.offer SET project_id=$3,writer_token=$4,accepted_at=COALESCE(accepted_at,now())
+             WHERE org_id=$1 AND owner_id=$2 AND tree_sha256=$5 AND terms=$6
+               AND NOT closed AND expires_at>clock_timestamp()
+               AND (project_id IS NULL OR (project_id=$3 AND writer_token=$4))",
+        )
+        .bind(d.org_id).bind(d.user_id).bind(self.project).bind(lock.token).bind(tree).bind(terms)
+        .execute(&mut *lock.tx).await.map_err(database)?;
+        if accepted.rows_affected() != 1 {
+            return Err(conflict());
+        }
+        lock.tx.commit().await.map_err(database)
+    }
+
     async fn lock(&self, db: &Db, writing: bool) -> Result<Locked, ApiError> {
         let d = self.account.device;
         let (mut tx, Registration { revision, token }) = self.account.session(db, writing).await?;
@@ -415,8 +447,26 @@ impl Scope {
             .checked_add(1)
             .ok_or_else(conflict)?;
         let preview = opt_in == Some(true);
-        let state = if preview { "queued" } else { "disabled" };
         let d = self.account.device;
+        // A closed window must never block a backup or leave it permanently queued.
+        let state = if !preview {
+            "disabled"
+        } else if self.require_offer
+            && !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM b4beta.binding WHERE org_id=$1 AND owner_id=$2
+                            AND project_id=$3 AND active)",
+            )
+            .bind(d.org_id)
+            .bind(d.user_id)
+            .bind(self.project)
+            .fetch_one(&mut *lock.tx)
+            .await
+            .map_err(database)?
+        {
+            "failed"
+        } else {
+            "queued"
+        };
         sqlx::query(
             "INSERT INTO b4projects.projects
              (org_id,owner_id,project_id,writer_id,writer_revision,writer_token,
@@ -466,7 +516,7 @@ impl Scope {
         .execute(&mut *lock.tx)
         .await
         .map_err(database)?;
-        if preview {
+        if state == "queued" {
             sqlx::query(
                 "INSERT INTO b4projects.jobs (org_id,owner_id,project_id,generation)
                  VALUES ($1,$2,$3,$4)",

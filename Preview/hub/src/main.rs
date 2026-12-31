@@ -32,12 +32,23 @@ async fn main() -> Result<(), &'static str> {
         );
     }
     let restore_token = std::env::var("B4HUB_PROJECT_RESTORE_TOKEN").ok();
-    let router = if std::env::var("B4HUB_PHONE_STATUS").as_deref() == Ok("1") {
-        b4_project_hub::router_with_phone_status
+    let app = if std::env::var_os("B4HUB_INVITED_ORG").is_some()
+        || std::env::var_os("B4HUB_INVITED_OWNER").is_some()
+    {
+        let id = |name| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| uuid::Uuid::parse_str(&v).ok())
+                .filter(|id| !id.is_nil())
+                .ok_or("both beta account pins required")
+        };
+        let pair = (id("B4HUB_INVITED_ORG")?, id("B4HUB_INVITED_OWNER")?);
+        b4_project_hub::invited_router(db, &url, token, restore_token, pair)?
+    } else if std::env::var("B4HUB_PHONE_STATUS").as_deref() == Ok("1") {
+        b4_project_hub::router_with_phone_status(db, &url, token, restore_token)?
     } else {
-        b4_project_hub::router
+        b4_project_hub::router(db, &url, token, restore_token)?
     };
-    let app = router(db, &url, token, restore_token)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|_| "cannot bind project listener")?;

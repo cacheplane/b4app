@@ -327,6 +327,9 @@
           .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
               statusBanner?()
+              if model.signInConfiguration.selfServePreviews {
+                HostedProjectEntry(model: model).id(model.accountStatus?.account?.id)
+              }
               if columns.left == nil, model.openThreadLeavesErrorOut {
                 SidebarErrorBanner(model: model)
                   .padding(.horizontal, LLA.Metrics.margin)

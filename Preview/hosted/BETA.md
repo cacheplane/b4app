@@ -1,5 +1,13 @@
 # Operate the self-service private beta
 
+**Current path** · [Prepare the integration with the existing test Hub](INTEGRATION.md).
+Use the single beta at `hub.test.b4.run`. Its preparation is read-only and
+the templates default to disabled. The launchers refuse to create a separate
+environment while the beta exists. Get owner approval before adding paid
+resources or storing credentials.
+
+## Historical isolated rehearsal
+
 Use this runbook for one attended, disposable `self-service-v1` stack in the
 Ohio test account. Invited clients use HTTPS without an AWS account or SSH
 tunnel. The operator owns enrollment, deployment approval, recovery and teardown.

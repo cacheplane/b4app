@@ -1,21 +1,47 @@
 #!/bin/bash
-# Build only the private Mac app and CLI. No team, provisioning, notary submission or installation.
+# Private Mac app, CLI and test starter. No team, provisioning, notary submission or installation.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
 base=$PWD
 # shellcheck disable=SC1091
 . Preview/hosted/mac.sh
+
+# Export only the reviewed source tree used by package.sh. Never copy a tester’s working
+# directory, credentials, build output or git metadata into the invitation.
+build_starter() (
+  local directory=$1 tree archive
+  [[ "$directory" == /* && -d "$directory" && ! -L "$directory" ]] ||
+    hosted_error "Choose an existing local output directory by absolute path."
+  [[ ! -e "$directory/B4-Release-Team.zip" && ! -L "$directory/B4-Release-Team.zip" ]] ||
+    hosted_error "Move the previous starter archive aside first."
+  tree=$(git rev-parse --verify HEAD:Preview/example/project)
+  [[ "$tree" == 55703bb085eede064aefb75937bac6bf056f5c59 ]] ||
+    hosted_error "Review the changed Release Team source against the beta service before packaging."
+  archive=$(mktemp "$directory/.starter.XXXXXXXX")
+  trap 'rm -f "$archive"' EXIT
+  TZ=UTC git archive --format=zip --prefix='Release Team/' --mtime='2026-12-29T00:00:00Z' "$tree" > "$archive"
+  unzip -tq "$archive" >/dev/null
+  ln "$archive" "$directory/B4-Release-Team.zip"
+  shasum -a 256 "$directory/B4-Release-Team.zip"
+)
+
+if [[ $# == 2 && "$1" == --starter-only ]]; then
+  build_starter "$2"
+  exit 0
+fi
 configuration=Debug
 origin=
 out="$hosted_app"
 if [[ $# -ne 0 ]]; then
   if [[ $# != 2 || "$1" != --origin ]] || ! valid_hosted_origin "$2"; then
-    hosted_error "Use build-mac.sh [--origin <approved HTTPS origin>]."
+    hosted_error "Use build-mac.sh [--origin <approved HTTPS origin> | --starter-only <output directory>]."
   fi
   origin=$2
   configuration=Release-Local
   out="$base/dist/private-beta/Agent Workspace (Hosted).app"
+  starter="$base/dist/private-beta/B4-Release-Team.zip"
+  [[ ! -e "$starter" && ! -L "$starter" ]] || hosted_error "Move the previous starter archive aside first."
 fi
 if [[ -e "$out" || -L "$out" ]]; then
   echo "Quit the hosted app and move the previous hosted bundle aside first." >&2
@@ -99,6 +125,7 @@ cd "$base"
 hosted_app=$out
 if [[ -n "$origin" ]]; then
   verify_direct_app "$origin"
+  build_starter "$base/dist/private-beta"
 else
   verify_hosted_app
 fi

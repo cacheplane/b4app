@@ -1,0 +1,38 @@
+{
+	admin off
+	auto_https off
+	log {
+		output discard
+	}
+}
+
+http://:8080 {
+	header Cache-Control "no-store"
+	@marker {
+		path /hosted-beta
+		method GET
+	}
+	handle @marker {
+		respond "b4-isolated-preview-v1"
+	}
+	@projects {
+		path /v1/projects/*
+		method GET POST
+	}
+	handle @projects {
+		request_body {
+			max_size 15728640
+		}
+		reverse_proxy 127.0.0.1:8081
+	}
+	@phone {
+		path /v1/phone/status
+		method GET
+	}
+	handle @phone {
+		reverse_proxy 127.0.0.1:8081
+	}
+	handle {
+		respond 404
+	}
+}

@@ -138,8 +138,15 @@ import WorkspaceProtocol
       #expect(Flavor.hostedHub(enclosing: binary)?.absoluteString == origin)
     }
     #expect(HubURL.hostedOrigin("https://preview.test.b4.run") != nil)
+    let beta = Flavor.beta.hubURL.absoluteString
+    let shared = try makeApp(flavor: "hosted", pin: beta)
+    defer { try? FileManager.default.removeItem(at: shared.root) }
+    #expect(Flavor.hostedHub(enclosing: shared.executable) == Flavor.beta.hubURL)
+    let sharedMain = shared.root.appending(path: "X.app/Contents/MacOS/Agent Workspace")
+    #expect(Flavor.hostedHub(enclosing: sharedMain) == Flavor.beta.hubURL)
     for invalid in [
-      "", Flavor.beta.hubURL.absoluteString, Flavor.prod.hubURL.absoluteString, "http://127.0.0.1:18083",
+      "", beta + "/", beta + ".invalid", beta + ":443", Flavor.prod.hubURL.absoluteString,
+      "http://127.0.0.1:18083",
       origin + "/", origin + ":443", origin + "#", origin + "?x", origin + ".invalid", origin + "@other.net",
       origin.uppercased(), origin.replacingOccurrences(of: "east-2", with: "west-2"),
     ] {

@@ -1,0 +1,17 @@
+{
+  "changelog": {
+    "description": "Read the synthetic changelog for a version.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

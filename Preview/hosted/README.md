@@ -4,6 +4,14 @@ For invitation-only HTTPS, a separate worker and PostgreSQL, see the
 [self-service rehearsal](BETA.md). Keep each private run directory paired
 with its own stack and matching operator command.
 
+**One beta only.** If the test Hub already exists, use its
+[read-only checks](BACKUP.md#check-the-existing-hub). Both launchers
+refuse to create a stack while the test cluster, database or a current
+preview stack is present. Never replace a running service for this drill.
+An inventory failure also blocks creation. The launchers share the
+`b4-preview-beta` CloudFormation name to prevent simultaneous launches
+and use a random prefix for every run's resources.
+
 This is a temporary, single-operator rehearsal in the B4 test account in
 Ohio. It uses synthetic project data only. It is unsuitable for customers,
 untrusted projects, production use or unattended operation.
@@ -157,8 +165,10 @@ python3 -B Preview/hosted/pilot.py "$run" recover
   verify the exact workspace twice, confirm no active worker or pending
   publication and preserve evidence before clearing a stale marker.
   Do not treat a command timeout as proof of provider deletion.
-- If the stack create reply was lost, inspect the exact random name in
-  `intent` in the test account and the CloudFormation events. Never repeat
+- If the stack create reply was lost, match the random prefix in
+  `intent` to the `Name` tag of `b4-preview-beta` in the test account.
+  Check CloudFormation events and the unique stack ARN. Older stacks
+  used that prefix as the stack name too. Never repeat
   `up` in the same directory. Creation failures request stack deletion.
 - Close the tunnel, then run
   `python3 -B Preview/hosted/pilot.py "$run" destroy`. This checks stack

@@ -67,6 +67,124 @@ class GuardTests(unittest.TestCase):
             self.assertTrue(all(block.values()))
 
 
+class SingleBetaTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.cf, self.ecs, self.rds = Mock(), Mock(), Mock()
+        self.services = dict(cloudformation=self.cf, ecs=self.ecs, rds=self.rds)
+        for client in self.services.values():
+            client.meta.region_name = stack.REGION
+        self.cf.list_stacks.return_value = {"StackSummaries": []}
+        self.ecs.list_clusters.return_value = {"clusterArns": []}
+        self.rds.describe_db_instances.return_value = {"DBInstances": []}
+        self.keygen = self.enterContext(patch.object(pilot.subprocess, "run"))
+        self.keygen.side_effect = lambda *a, **k: (self.folder / "id.pub").write_text(
+            PUBLIC
+        )
+        self.enterContext(
+            patch.object(pilot.secrets, "token_hex", return_value=NAME[11:])
+        )
+        self.enterContext(patch("builtins.print"))
+        self.cf.create_stack.return_value = {
+            "StackId": ARN.replace(NAME, "b4-preview-beta")
+        }
+
+    def prepare(self, mode=None):
+        pilot.prepare(self.services.__getitem__, self.folder, mode=mode)
+
+    def test_both_launchers_use_one_atomic_stack_name_and_random_resources(self):
+        for mode in (None, "self-service-v1"):
+            with self.subTest(mode=mode):
+                self.folder = Path(self.enterContext(TemporaryDirectory())).resolve()
+                self.prepare(mode)
+                args = self.cf.create_stack.call_args.kwargs
+                self.assertEqual(args["StackName"], "b4-preview-beta")
+                state = json.loads((self.folder / "state").read_text())
+                self.assertEqual(state["name"], NAME)
+                self.assertIn(NAME + "-data", args["TemplateBody"])
+                self.cf.describe_stacks.return_value = {
+                    "Stacks": [
+                        dict(
+                            StackName=args["StackName"],
+                            StackId=state["stack"],
+                            Tags=args["Tags"],
+                        )
+                    ]
+                }
+                pilot.inspect_stack(self.services.__getitem__, state)
+                with self.assertRaises(ValueError):
+                    pilot.inspect_stack(
+                        self.services.__getitem__,
+                        dict(state, name="b4-preview-000000000000"),
+                    )
+
+    def test_preexisting_beta_or_ambiguous_inventory_blocks_before_keygen(self):
+        for method, page in [
+            (
+                self.ecs.list_clusters,
+                {
+                    "clusterArns": [
+                        f"arn:aws:ecs:us-east-2:{ACCOUNT}:cluster/b4hub-test"
+                    ]
+                },
+            ),
+            (
+                self.rds.describe_db_instances,
+                {"DBInstances": [{"DBInstanceIdentifier": "b4hub-test"}]},
+            ),
+            (
+                self.cf.list_stacks,
+                {
+                    "StackSummaries": [
+                        dict(StackName=NAME, StackStatus="DELETE_IN_PROGRESS")
+                    ]
+                },
+            ),
+            (
+                self.cf.list_stacks,
+                {
+                    "StackSummaries": [
+                        dict(StackName="b4-preview-beta", StackStatus="ROLLBACK_FAILED")
+                    ]
+                },
+            ),
+            (self.cf.list_stacks, {"StackSummaries": [], "NextToken": "repeated"}),
+        ]:
+            with self.subTest(page=page):
+                before = method.return_value
+                method.return_value = page
+                with self.assertRaises(ValueError):
+                    self.prepare()
+                method.return_value = before
+        self.ecs.meta.region_name = "us-west-2"
+        with self.assertRaises(ValueError):
+            self.prepare()
+        self.keygen.assert_not_called()
+        self.cf.create_stack.assert_not_called()
+
+    def test_deleted_stack_does_not_hide_active_stack_on_next_page(self):
+        self.cf.list_stacks.side_effect = [
+            {
+                "StackSummaries": [dict(StackName=NAME, StackStatus="DELETE_COMPLETE")],
+                "NextToken": "more",
+            },
+            {
+                "StackSummaries": [
+                    dict(
+                        StackName="b4-preview-123456abcdef",
+                        StackStatus="CREATE_IN_PROGRESS",
+                    )
+                ]
+            },
+        ]
+        with self.assertRaises(ValueError):
+            self.prepare("self-service-v1")
+        self.assertEqual(
+            self.cf.list_stacks.call_args_list, [call(), call(NextToken="more")]
+        )
+        self.keygen.assert_not_called()
+
+
 class PilotTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(TemporaryDirectory())).resolve()

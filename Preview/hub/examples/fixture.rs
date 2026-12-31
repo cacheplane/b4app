@@ -117,12 +117,23 @@ async fn serve(root: &Path, port: u16, name: &str, role: &str) -> Result<()> {
     )
     .await?;
     let reader = devices::redeem(&app, &reader_code, "Reader Mac", "macos").await?;
-    let router = b4_project_hub::router(
-        app,
-        &var("B4HUB_PROJECT_STORAGE_URL")?,
-        var("B4HUB_PROJECT_STORAGE_TOKEN")?,
-        var("B4HUB_PROJECT_RESTORE_TOKEN").ok(),
-    )?;
+    let origin = var("B4HUB_PROJECT_STORAGE_URL")?;
+    let token = var("B4HUB_PROJECT_STORAGE_TOKEN")?;
+    let restore = var("B4HUB_PROJECT_RESTORE_TOKEN").ok();
+    let router = if var("B4_TEST_OFFER").as_deref() == Ok("local-only") {
+        sqlx::raw_sql(include_str!("../beta-offer.sql"))
+            .execute(&admin.pool)
+            .await?;
+        sqlx::raw_sql(&format!(
+            "GRANT USAGE ON SCHEMA b4beta TO {role};
+             GRANT SELECT ON b4beta.binding TO {role};"
+        ))
+        .execute(&admin.pool)
+        .await?;
+        b4_project_hub::invited_router(app, &origin, token, restore, (user.org_id, user.user_id))?
+    } else {
+        b4_project_hub::router(app, &origin, token, restore)?
+    };
     let listen = var("B4HUB_PROJECT_PORT")
         .unwrap_or_else(|_| "0".into())
         .parse::<u16>()?;

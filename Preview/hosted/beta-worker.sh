@@ -36,17 +36,31 @@ inputs() {
 # Keep secrets out of docker inspect, command lines and image layers. Mount
 # the directory so the running process sees atomic grant and key replacement.
 run_worker() {
-  local command=$1
+  local command=$1 credential=$dir/key
+  if [[ "$command" == verify-key ]]; then credential=$candidate; fi
   shift
   docker run --init --pull=never --network host --read-only --cap-drop=ALL \
     --security-opt=no-new-privileges --ulimit core=0:0 --user=0:0 \
     --mount "type=bind,src=$dir,dst=$dir,readonly" \
     -e "NODE_EXTRA_CA_CERTS=$dir/ca.pem" -e AWS_EC2_METADATA_V1_DISABLED=true \
-    -e "B4_PREVIEW_LANGSMITH_KEY_FILE=$dir/key" -e "B4_PREVIEW_GRANT=$dir/grant.json" \
+    -e "B4_PREVIEW_LANGSMITH_KEY_FILE=$credential" -e "B4_PREVIEW_GRANT=$dir/grant.json" \
     -e B4_PREVIEW_REPORT=/app/Preview/example/package/report.json \
     -e "B4_PREVIEW_BUILD_IMAGE=$builder" "$@" --entrypoint node "$runtime" \
     "--env-file=$dir/env" /app/Preview/hosted/supervisor.mjs "$command"
 }
+
+# Invoke the installed script with a private pipe. Keep the last working
+# credential until a read-only check identifies the exact approved workspace.
+rotate_key() (
+  [[ ! -t 0 ]] || refuse
+  candidate=$(mktemp "$dir/.key.XXXXXXXX")
+  trap 'rm -f -- "$candidate"' EXIT
+  head -c 4098 >"$candidate"
+  private_file "$(basename "$candidate")"
+  run_worker verify-key --rm --log-driver none >/dev/null
+  mv -fT "$candidate" "$dir/key"
+  echo 'Worker credential replaced.'
+)
 
 # Only touch a container we own. Stopping never drops remote deployment evidence.
 stop_worker() {
@@ -64,7 +78,7 @@ stop_worker() {
 main() {
   [[ $EUID == 0 && $# == 1 ]] || refuse
   case "$1" in
-    start|status|drain|receipts) inputs "$1" ;;
+    start|status|drain|receipts|rotate) inputs "$1" ;;
     stop) stop_worker; return ;;
     *) refuse ;;
   esac
@@ -80,6 +94,7 @@ main() {
         --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock >/dev/null
       echo 'Supervisor launched. Check status and worker logs.'
       ;;
+    rotate) rotate_key ;;
     status) run_worker status --rm ;;
     drain)
       stop_worker

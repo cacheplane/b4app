@@ -7,12 +7,23 @@ options:
 packages:
   b4app:
     path: ../../..
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    SWIFT_UPCOMING_FEATURE_NONISOLATED_NONSENDING_BY_DEFAULT: YES
+    SWIFT_UPCOMING_FEATURE_INFER_ISOLATED_CONFORMANCES: YES
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
 targets:
   B4Status:
     type: application
     platform: iOS
     sources:
       - path: B4Status.swift
+      - path: B4StatusApp.swift
       - path: ../../../Apps/iOS/B4App/QRScannerView.swift
       - path: ../../../Apps/Shared/Assets.xcassets
     info:
@@ -38,19 +49,41 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.cacheplane.b4app.hosted.status
         B4_HOSTED_ORIGIN: ""
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        SWIFT_VERSION: "6.0"
-        SWIFT_STRICT_CONCURRENCY: complete
-        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
-        SWIFT_UPCOMING_FEATURE_NONISOLATED_NONSENDING_BY_DEFAULT: YES
-        SWIFT_UPCOMING_FEATURE_INFER_ISOLATED_CONFORMANCES: YES
-        TARGETED_DEVICE_FAMILY: "1,2"
-        SUPPORTS_MACCATALYST: NO
-        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
-    dependencies:
+    dependencies: &statusDependencies
+      - package: b4app
+        product: WorkspaceProtocol
       - package: b4app
         product: WorkspaceSync
       - package: b4app
         product: WorkspaceUI
+  # No fixture code, test launch switches or test credentials in the distributed target.
+  B4StatusHarness:
+    type: application
+    platform: iOS
+    sources:
+      - path: B4Status.swift
+      - path: Harness
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cacheplane.b4app.hosted.status.harness
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        SUPPORTED_PLATFORMS: iphonesimulator
+    dependencies: *statusDependencies
+  B4StatusUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cacheplane.b4app.hosted.status.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        TEST_TARGET_NAME: B4StatusHarness
+        SUPPORTED_PLATFORMS: iphonesimulator
+    dependencies:
+      - target: B4StatusHarness
 schemes:
   B4Status:
     build:
@@ -58,3 +91,12 @@ schemes:
         B4Status: all
     run:
       config: Debug
+  B4StatusHarness:
+    build:
+      targets:
+        B4Status: [test]
+        B4StatusHarness: all
+        B4StatusUITests: [test]
+    test:
+      targets:
+        - B4StatusUITests

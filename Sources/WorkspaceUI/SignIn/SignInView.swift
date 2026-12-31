@@ -44,8 +44,10 @@ struct SignInContent: Equatable {
     if configuration.enrollmentOnly {
       title.text = "Connect this Mac"
       if configuration.hostedOrigin != nil {
-        intro.text = "Enter the one-time code from your private beta invitation."
-        newHere.text = "Use test data only. Project backups require separate approval."
+        intro.text =
+          "Enter the eight characters from your beta invitation. The code works once for 10 minutes."
+        newHere.text =
+          "Use test data only. After connecting, open Project sync to back up the sample. Private previews need separate approval."
         invite = ScreenElement(
           id: "signIn.invite", text: progress.inFlight == .invite ? "Connecting…" : "Review and connect…")
         buttonsEnabled = progress.inFlight == nil && model.link == .ready
@@ -355,7 +357,7 @@ public struct SignInView: View {
           Button("Cancel", role: .cancel) { clear() }
         } message: {
           Text(
-            "This sends your invite and a random Mac label to \(origin.absoluteString). Existing and future conversations in this beta profile will sync to that Hub. Project files stay local until you approve a backup."
+            "Check that \(origin.absoluteString) matches your invitation. This sends your code and a random Mac label there. Existing and future conversations in this beta profile will sync to that Hub. Project files stay local until you approve a backup."
           )
         }
     }

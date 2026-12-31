@@ -2,6 +2,12 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## Existing beta integration (2026-12-30)
+
+- `implemented` · [One beta](../Preview/hosted/INTEGRATION.md), disabled resource templates, guarded database setup and a single invited account.
+- `fixture-tested` · Initial consent, authorized edits, interruption, replacement, budget refusal, pause and cleanup on a disposable Hub. See [verification](verification/2026-12-30-existing-beta.md).
+- `blocked` · Paid capacity and credential storage await owner approval. A signed install, physical device checks and a live shared-beta deployment remain open.
+
 ## Self-service project beta (2026-12-29)
 
 The [invitation flow](../Preview/hosted/BETA.md) joins the Mac build,

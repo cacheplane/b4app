@@ -5,9 +5,12 @@ public enum ProjectSyncStart: WorkspaceCommand {
   public struct Params: Codable, Sendable, Equatable {
     public let project: String
     public let preview: Bool
-    public init(project: String, preview: Bool = false) {
+    /// Explicit opt-in for an already saved, reviewed hosted beta project.
+    public let consentProjectID: UUID?
+    public init(project: String, preview: Bool = false, consentProjectID: UUID? = nil) {
       self.project = project
       self.preview = preview
+      self.consentProjectID = consentProjectID
     }
   }
   public typealias Result = ProjectSyncReceipt
