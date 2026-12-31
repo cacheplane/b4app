@@ -5,6 +5,13 @@ import WorkspaceProtocol
 @testable import CodexAdapter
 
 struct CodexSessionPreviewTests {
+  /// The fake starts two Python processes, which on a busy Mac can take longer than the ordinary limit.
+  private func previewEnvironment(_ name: String, _ value: String) -> [String: String] {
+    var env = ProcessInfo.processInfo.environment
+    env["B4APP_CODEX_PREVIEW_TIMEOUT"] = "60"
+    env[name] = value
+    return env
+  }
   @Test func theLimitIsThreeSecondsUnlessTheEnvironmentSetsOne() {
     #expect(CodexAdapter.previewTimeout(in: [:]) == .seconds(3))
     #expect(CodexAdapter.previewTimeout(in: ["B4APP_CODEX_PREVIEW_TIMEOUT": "20"]) == .seconds(20))
@@ -13,8 +20,7 @@ struct CodexSessionPreviewTests {
   @Test func noResume() async throws {
     let log = NSTemporaryDirectory() + UUID().uuidString
     defer { try? FileManager.default.removeItem(atPath: log) }
-    var env = ProcessInfo.processInfo.environment
-    env["FAKE_CODEX_PARAMS"] = log
+    let env = previewEnvironment("FAKE_CODEX_PARAMS", log)
     let reader = CodexAdapter(
       connectionId: "c", executablePath: fakeCodexPath(), environment: env, clientVersion: "test")
     let ref = NativeSessionRef(
@@ -27,14 +33,16 @@ struct CodexSessionPreviewTests {
     #expect(!requests.contains("thread/resume") && !requests.contains("turn/start"))
   }
   @Test func rejectBadTrailer() async throws {
-    var env = ProcessInfo.processInfo.environment
-    env["FAKE_CODEX_BAD_TRAILER"] = "1"
+    let env = previewEnvironment("FAKE_CODEX_BAD_TRAILER", "1")
     let reader = CodexAdapter(
       connectionId: "c", executablePath: fakeCodexPath(), environment: env, clientVersion: "test")
     let ref = NativeSessionRef(
       nativeSessionId: "external_1", nativeScope: "owner@example.com",
       importDirectory: URL(fileURLWithPath: "/tmp").standardizedFileURL.resolvingSymlinksInPath().path)
-    await #expect(throws: WorkspaceError.self) { try await reader.previewSession(ref) }
+    // What the output's validation throws. A server that is late to start gives another error.
+    await #expect(throws: WorkspaceError(.endpointUnavailable, "Preview was incomplete.")) {
+      try await reader.previewSession(ref)
+    }
     await reader.dispose()
   }
   @Test func lastOnly() {
