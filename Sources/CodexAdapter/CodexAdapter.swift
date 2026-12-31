@@ -323,18 +323,20 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
       handshakeTimeout: remaining)
     if privateRead { options.privateOutputLimit = 2 * 1024 * 1024 }
     let server = CodexAppServer(options: options)
+    // Shorter than `shutdownGrace`, which is for open tasks; the same variable replaces it in fixture tests.
+    let grace = Self.seconds(environment["B4APP_CODEX_SHUTDOWN_GRACE"]) ?? .seconds(2)
     return try await withTaskCancellationHandler {
       do {
         do { try await server.ensureStarted() } catch {
           throw WorkspaceError(.incompatibleVersion, "Could not start the session index reader.")
         }
         let page = try await read(server, deadline)
-        await server.close()
+        await server.close(grace: grace)
         if privateRead { try await server.validatePrivateOutput() }
         try Task.checkCancellation()
         return page
       } catch {
-        await server.close()
+        await server.close(grace: grace)
         if privateRead {
           try? await server.validatePrivateOutput()
           // Preserve authoritative refusals even if cleanup exceeds the read budget.
@@ -348,7 +350,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
         throw error
       }
     } onCancel: {
-      Task { await server.close() }
+      Task { await server.close(grace: grace) }
     }
   }
 

@@ -82,7 +82,7 @@ def read_message():
     line = sys.stdin.readline()
     if not line:
         if os.environ.get("FAKE_CODEX_SLOW_BUSY"):
-            time.sleep(4)
+            time.sleep(10)
         if os.environ.get("FAKE_CODEX_BAD_TRAILER"):
             print("invalid-trailer", flush=True)
         if os.environ.get("FAKE_CODEX_IGNORE_EOF") == "1":
@@ -523,7 +523,8 @@ while True:
         status = {"type": "active", "activeFlags": []} if hanging and hanging[0] == thread_id else {"type": "idle"}
         record = thread_record(thread_id, loaded.get(thread_id, os.environ.get("FAKE_CODEX_CWD", "/tmp")))
         if os.environ.get("FAKE_CODEX_SLOW_BUSY"):
-            time.sleep(1.25)
+            # The answer's time (seconds since 1970), so a slow start cannot move it.
+            time.sleep(max(0, float(os.environ["FAKE_CODEX_SLOW_BUSY"]) - time.time()))
             status = {"type": "active", "activeFlags": []}
         record["status"] = status
         send({"id": req_id, "result": {"thread": record}})

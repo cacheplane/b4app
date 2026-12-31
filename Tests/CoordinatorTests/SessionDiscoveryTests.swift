@@ -107,7 +107,17 @@ import WorkspaceProtocol
   }
 
   @Test func knownWriterSurvivesPreviewShutdownTimeout() async throws {
-    let h = try await Harness.start(extraEnvironment: ["FAKE_CODEX_SLOW_BUSY": "1"])
+    // The limit starts just after the adapter is made. The fake says "active" 6 s later, however long it took to
+    // start, and closing it then takes 10 s unless the limit cuts it short. So the starts have 6 s, the refusal is
+    // known 4 s before the limit, and the limit comes 6 s before the close would end by itself.
+    let limit = 10.0
+    let h = try await Harness.start(
+      extraEnvironment: ["B4APP_CODEX_PREVIEW_TIMEOUT": "\(limit)", "B4APP_CODEX_SHUTDOWN_GRACE": "10"],
+      adapterFactory: { connection, environment, version, secrets in
+        var environment = environment
+        environment["FAKE_CODEX_SLOW_BUSY"] = "\(Date().timeIntervalSince1970 + limit - 4)"
+        return try SessionService.defaultAdapterFactory(connection, environment, version, secrets)
+      })
     do {
       let c = try await h.addCodex()
       try FileManager.default.createDirectory(atPath: h.workDir, withIntermediateDirectories: true)
@@ -116,10 +126,13 @@ import WorkspaceProtocol
         workingDirectory: SessionService.canonicalDirectory(h.workDir),
         expectedAccountId: h.coordinator.scope.account.id, expectedProfileRevision: c.profileRevision,
         expectedNativeScope: try #require(c.nativeScope))
+      let asked = ContinuousClock.now
       let error = await #expect(throws: WorkspaceError.self) {
-        try await h.client.request(ThreadPreview.self, params, options: .init(timeout: .seconds(10)))
+        try await h.client.request(ThreadPreview.self, params, options: .init(timeout: .seconds(30)))
       }
       #expect(error?.details?["reason"] == "native_session_busy")
+      // An earlier end means the close was over before the limit, which then cut nothing short.
+      #expect(ContinuousClock.now - asked >= .seconds(limit))
     } catch {
       await h.stop()
       throw error
