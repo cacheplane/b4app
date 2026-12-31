@@ -354,6 +354,37 @@ final class TabStripTests: XCTestCase {
     app.terminate()
   }
 
+  /// The other way to use the menu: hold the tab, slide to an item without lifting, and let go there. The
+  /// finger rests on the item from before SwiftUI's own menu drew itself again, about 1.75 s after the tab
+  /// was touched, until after it: a finger down then was dropped, and the menu stayed. Only a menu opened
+  /// for the first time since the launch dropped a slide here, so the item is measured in a launch before.
+  @MainActor func testSlidingToATabsMenuItemTakesIt() {
+    var item = CGRect.null
+    for slides in [false, true] {
+      let app = launch()
+      open(app, first)
+      back(app)
+      open(app, third)
+      let tab = element(app, "tab-\(first.0)")
+      let close = app.buttons["Close tab"]
+      if slides {
+        let end = app.coordinate(withNormalizedOffset: .zero)
+          .withOffset(CGVector(dx: item.midX, dy: item.midY))
+        tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+          .press(forDuration: 1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 1.5)
+        XCTAssertTrue(close.disappears(within: 5), "The menu took the choice")
+        XCTAssertTrue(tab.disappears(within: 10), "The closed tab leaves")
+        XCTAssertEqual(
+          element(app, "tab-current").label, third.1, "Close tab was taken, not one of the items beside it")
+      } else {
+        tab.press(forDuration: 1)
+        XCTAssertTrue(close.appears(within: 5), "The long press offers Close tab")
+        item = settledFrame(close)
+      }
+      app.terminate()
+    }
+  }
+
   /// Closing a tab left of the one on screen leaves that thread's page on screen, and a swipe right
   /// still reaches the tab now on its left.
   @MainActor func testClosingATabToTheLeftKeepsThePage() {
