@@ -155,17 +155,29 @@ impl Account {
                 return Err(ApiError::maintenance(None));
             }
         }
-        // Lock the user before their device and session. Account deletion
-        // locks the user first and cascades through the device.
-        let user: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM public.users WHERE org_id=$1 AND id=$2 AND deleted_at IS NULL FOR SHARE")
-                .bind(d.org_id)
-                .bind(d.user_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(database)?;
-        if user.is_none() {
-            return Err(ApiError::unauthorized());
+        // Account deletion locks the user first. Keep that ordering when
+        // checking both suspension flags, including on a phone read or
+        // after object I/O. Hold the checks through this short transaction.
+        let user_suspended: bool = sqlx::query_scalar(
+            "SELECT suspended_at IS NOT NULL FROM public.users
+             WHERE org_id=$1 AND id=$2 AND deleted_at IS NULL FOR SHARE",
+        )
+        .bind(d.org_id)
+        .bind(d.user_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database)?
+        .ok_or_else(ApiError::unauthorized)?;
+        let org_suspended: bool = sqlx::query_scalar(
+            "SELECT suspended_at IS NOT NULL FROM public.orgs WHERE id=$1 FOR SHARE",
+        )
+        .bind(d.org_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database)?
+        .ok_or_else(ApiError::unauthorized)?;
+        if user_suspended || org_suspended {
+            return Err(ApiError::account_suspended());
         }
         let revision: Uuid = sqlx::query_scalar(
             "SELECT revision FROM public.devices WHERE org_id=$1 AND user_id=$2 AND id=$3

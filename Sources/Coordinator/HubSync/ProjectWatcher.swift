@@ -457,7 +457,10 @@ actor ProjectWatcher {
         if record.phase != .stopping {
           if let failure = error as? HubError {
             let transient = failure.status == 0 || failure.status >= 500 || failure.status == 429
-            if failure.status == 409, failure.code == "project_quota" {
+            if failure.status == 403, failure.code == "account_suspended" {
+              record.phase = .blocked
+              record.message = "This Hub account is suspended. Sync retries when access returns."
+            } else if failure.status == 409, failure.code == "project_quota" {
               if record.generation == 0, record.pending?.dispatched == false, record.unresolved == nil {
                 record.firstPlanOverQuota = true
               }

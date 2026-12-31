@@ -96,6 +96,10 @@ class WindowTests(unittest.TestCase):
             opening.index("u.deleted_at IS NULL"), opening.index("CREATE ROLE")
         )
         self.assertIn("NOT o.personal AND o.owner_user_id IS NULL", opening)
+        for guarded in (files["install.sql"], opening):
+            self.assertIn("u.suspended_at IS NULL", guarded)
+            self.assertIn("o.suspended_at IS NULL", guarded)
+        self.assertNotIn("suspended_at", closing)
         self.assertNotIn("IF NOT EXISTS (SELECT 1 FROM pg_roles", opening)
         self.assertIn("CREATE ROLE b4preview_worker NOLOGIN;", opening)
         self.assertIn("GRANT SELECT ON b4beta.binding TO b4preview_worker;", opening)

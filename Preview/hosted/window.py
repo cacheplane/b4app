@@ -44,11 +44,11 @@ def migration(name, digest):
 
 def migrations():
     projects = migration(
-        "schema.sql", "05e301c3504323362c1d4827152398317c2c5a11486a124734aa2e76d2cfb952"
+        "schema.sql", "cd69541bd061cb130aac9554f5976420cfa9a0c237b8426c7792e376994ac7f4"
     )
     offer = migration(
         "beta-offer.sql",
-        "4a23e17bb928e478b20451e386644934474a673aa014c6c1a4b6731469fe7e2b",
+        "395ff4bc1ef555cee70b76980654290a59bc6da73a6ed74385e15f985b37818b",
     )
     # schema.sql has its own top-level transaction. Both migrations must
     # share the transaction opened before the target guard.
@@ -210,6 +210,7 @@ DO $owner$
 BEGIN
     PERFORM 1 FROM public.users u JOIN public.orgs o ON o.id = u.org_id
     WHERE u.org_id = '{org}' AND u.id = '{owner}' AND u.deleted_at IS NULL
+      AND u.suspended_at IS NULL AND o.suspended_at IS NULL
       AND NOT o.personal AND o.owner_user_id IS NULL
     FOR SHARE OF u, o;
     IF NOT FOUND THEN RAISE EXCEPTION 'Expected an active beta owner in this organization'; END IF;

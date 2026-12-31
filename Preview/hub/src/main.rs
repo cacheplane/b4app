@@ -19,6 +19,9 @@ async fn main() -> Result<(), &'static str> {
     let ready: bool = sqlx::query_scalar(
         "SELECT current_user='b4hub_app' AND NOT rolsuper AND NOT rolbypassrls
          AND to_regclass('b4projects.job_status') IS NOT NULL
+         AND (SELECT count(*) FROM information_schema.columns
+              WHERE table_schema='public' AND table_name IN ('users','orgs')
+                AND column_name='suspended_at')=2
          AND EXISTS (SELECT 1 FROM information_schema.columns
                      WHERE table_schema='b4projects' AND table_name='projects'
                        AND column_name='writer_generation')
@@ -29,7 +32,7 @@ async fn main() -> Result<(), &'static str> {
     .map_err(|_| "cannot verify Hub role")?;
     if !ready {
         return Err(
-            "apply the current project schema or pilot upgrades and use the unprivileged Hub role",
+            "apply Hub migration 0029 and the current project schema or upgrades, then use the unprivileged Hub role",
         );
     }
     let restore_token = std::env::var("B4HUB_PROJECT_RESTORE_TOKEN").ok();

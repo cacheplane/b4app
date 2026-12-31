@@ -81,6 +81,9 @@ SELECT o.org_id,o.owner_id,o.grant_id,o.project_id,o.tree_sha256,
        o.expires_at,o.terms,
        (NOT o.closed AND o.expires_at > clock_timestamp() AND EXISTS (
           SELECT 1 FROM b4projects.projects p
+          JOIN public.users u ON u.org_id=p.org_id AND u.id=p.owner_id
+            AND u.deleted_at IS NULL AND u.suspended_at IS NULL
+          JOIN public.orgs tenant ON tenant.id=p.org_id AND tenant.suspended_at IS NULL
           WHERE p.org_id=o.org_id AND p.owner_id=o.owner_id AND p.project_id=o.project_id
             AND p.writer_token=o.writer_token AND NOT p.paused AND NOT p.writer_released
             AND p.writer_generation=0 AND EXISTS (

@@ -1,4 +1,4 @@
--- Once on an existing writer-enabled pilot. Stop the API and worker first.
+-- Once on a writer-enabled pilot after Hub migration 0029 or later. Stop the API and worker first.
 BEGIN;
 -- Only the source pointer follows a deletion. Preserve provider attempts
 -- independently of the account while their targets may still need removal.
@@ -17,6 +17,8 @@ CREATE OR REPLACE VIEW b4projects.authorized_jobs WITH (security_barrier = true)
 SELECT j.* FROM b4projects.jobs j
 JOIN b4projects.projects p USING (org_id, owner_id, project_id, generation)
 JOIN public.users u ON u.org_id=p.org_id AND u.id=p.owner_id AND u.deleted_at IS NULL
+    AND u.suspended_at IS NULL
+JOIN public.orgs o ON o.id=p.org_id AND o.suspended_at IS NULL
 JOIN public.devices d ON d.id = p.writer_id AND d.org_id = p.org_id AND d.user_id = p.owner_id
 JOIN public.device_tokens t ON t.id = p.writer_token AND t.org_id = d.org_id AND t.device_id = d.id
 WHERE j.org_id = NULLIF(current_setting('b4hub.org_id', true), '')::uuid

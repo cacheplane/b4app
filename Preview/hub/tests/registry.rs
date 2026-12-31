@@ -1740,3 +1740,135 @@ async fn invited_startup_refuses_missing_stale_or_incomplete_policy(pool: PgPool
     .unwrap();
     assert!(startup().await.is_err());
 }
+
+#[sqlx::test(migrations = false)]
+async fn user_and_org_suspension_fence_transfers_phone_and_worker_without_signing_out(
+    pool: PgPool,
+) {
+    use b4hub_db::accounts;
+    let f = Test::setup(pool, Some(RESTORE.into()), true, true).await;
+    let org = f.device.org_id;
+    let user = f.device.user_id;
+    let initial = payload(0, false, "saved");
+    f.check("commit", &initial, 200).await;
+    let tree = initial["treeSha256"].as_str().unwrap();
+    let grant = approve(&f, tree, 2, Uuid::new_v4()).await;
+    f.check(
+        "preview-consent",
+        &json!({"terms":V2,"treeSha256":tree,"grantId":grant,"maxSubmissions":2}),
+        200,
+    )
+    .await;
+    f.check("commit", &changed(payload(1, true, "saved"), ""), 200)
+        .await;
+    let code = f.check("phone-status", &json!({}), 200).await;
+    let phone = || {
+        let request = Request::builder()
+            .uri("/v1/phone/status")
+            .header(
+                "Authorization",
+                format!("Bearer {}", code["code"].as_str().unwrap()),
+            )
+            .body(Body::empty())
+            .unwrap();
+        f.router.clone().oneshot(request)
+    };
+    assert_eq!(f.authorized().await, [2]);
+    assert_eq!(phone().await.unwrap().status(), 200);
+    for account in [true, false] {
+        let replacement = changed(payload(2, true, "pending"), "pending");
+        let (route, body) = if account {
+            ("commit", &replacement)
+        } else {
+            ("revisions/1", &Value::Null)
+        };
+        f.store.block.store(true, Ordering::SeqCst);
+        let transfer = f.send(route, body, &f.device.token, 2);
+        let suspend = async {
+            f.store.entered.notified().await;
+            if account {
+                assert!(accounts::suspend_user(&f.admin, org, user, "user test")
+                    .await
+                    .unwrap());
+            } else {
+                assert!(accounts::suspend_org(&f.admin, org, "org test")
+                    .await
+                    .unwrap());
+            }
+            f.store.release.notify_one();
+        };
+        let ((status, response), ()) = tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(transfer, suspend)
+        })
+        .await
+        .unwrap();
+        assert_eq!(status, 403);
+        assert_eq!(response["error"]["details"]["code"], "account_suspended");
+        let denied = f.check("usage", &Value::Null, 403).await;
+        assert_eq!(denied["error"]["details"]["code"], "account_suspended");
+        assert_eq!(phone().await.unwrap().status(), 403);
+        assert!(f.authorized().await.is_empty());
+        let mut tx = f.admin.tenant_tx(org).await.unwrap();
+        let active: bool =
+            sqlx::query_scalar("SELECT active FROM b4beta.binding WHERE grant_id=$1")
+                .bind(grant)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert!(!active);
+        tx.commit().await.unwrap();
+        if account {
+            assert!(accounts::resume_user(&f.admin, org, user).await.unwrap());
+        } else {
+            assert!(accounts::resume_org(&f.admin, org).await.unwrap());
+        }
+        assert_eq!(f.authorized().await, [2]);
+        assert_eq!(phone().await.unwrap().status(), 200);
+        assert_eq!(f.check("status", &Value::Null, 200).await["generation"], 2);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn hub_account_deletion_removes_sources_and_keeps_private_cleanup_metadata(pool: PgPool) {
+    use b4hub_db::accounts::{self, Deletion, Principal};
+    let f = Test::new(pool).await;
+    let owner = Principal {
+        org_id: f.device.org_id,
+        user_id: f.device.user_id,
+    };
+    sqlx::query("UPDATE public.orgs SET personal=true, owner_user_id=$2 WHERE id=$1")
+        .bind(owner.org_id)
+        .bind(owner.user_id)
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    f.check("commit", &payload(0, true, "saved"), 200).await;
+    let pending = json!({"name":"attempt","grant":Uuid::new_v4()});
+    sqlx::query("UPDATE b4projects.jobs SET state='unconfirmed',receipt=$1")
+        .bind(&pending)
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    let tokens = accounts::apple_tokens_to_revoke(&f.app, owner)
+        .await
+        .unwrap();
+    assert!(matches!(
+        accounts::delete_user(&f.app, owner, &tokens).await.unwrap(),
+        Deletion::Deleted
+    ));
+    f.check("status", &Value::Null, 401).await;
+    assert!(f.authorized().await.is_empty());
+    let attempts: Vec<Value> =
+        sqlx::query_scalar("SELECT receipt FROM b4projects.jobs WHERE source_generation IS NULL")
+            .fetch_all(&f.admin.pool)
+            .await
+            .unwrap();
+    assert_eq!(attempts, [pending]);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM b4projects.revisions")
+            .fetch_one(&f.admin.pool)
+            .await
+            .unwrap(),
+        0
+    );
+}

@@ -8,7 +8,7 @@ transactional queue through a separate database role.
 
 ## Run against a dedicated development Hub
 
-Use a local PostgreSQL 15 or newer database with Hub migration 0026 or later. Apply
+Use a local PostgreSQL 15 or newer database with Hub migration 0029 or later. Apply
 [schema.sql](schema.sql) **once** as that database's owner after Hub migration.
 It creates `b4projects` with forced tenant row security and separate grants.
 The SQL is independent of the hosted Hub migration ledger. A repeated
@@ -23,9 +23,10 @@ so the owner password stays out of process arguments.
 psql -X -v ON_ERROR_STOP=1 -f Preview/hub/schema.sql
 ```
 
-**Upgrading a previous local pilot.** Stop the companion and workers and
-back up the database first. A fresh install includes both upgrades. On an
-existing pilot, run the following steps as owner in order.
+**Upgrading a previous local pilot.** Stop the companion and workers,
+back up the database and bring Hub through migration 0029 first. A fresh
+install includes both upgrades. On an existing pilot, run the following
+steps as owner in order.
 
 1. If `projects.writer_generation` is missing, apply the one-time
    [writer upgrade](upgrade-writer.sql).
@@ -195,6 +196,17 @@ It removes the file and drops its database and role. After all tests,
 run `./Hub/scripts/test-db.sh --stop`.
 
 ## Limits and cleanup
+
+Suspending the user or organization blocks project reads and commits,
+phone status and new deployments. After resumption a valid session
+works again. Closing an offer and draining known provider targets remain
+possible during suspension. Deleting the account invalidates the session.
+
+Hub migration 0027 meters the synchronized Hub tables in `user_usage`.
+The `storage.retainedBytes` entitlement governs Mac pushes to those tables.
+Migration 0028 limits transcript history served from Hub. Neither meter
+counts project object storage or applies to the project revision API.
+Project usage and provider reservations have independent limits.
 
 An owner may have 32 heads and 128 MiB of unique retained source objects.
 [Account usage](API.md#read-account-usage) explains the counts and error

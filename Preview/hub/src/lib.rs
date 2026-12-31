@@ -251,9 +251,13 @@ impl FromRequestParts<Service> for Account {
         {
             return Err(ApiError::unauthorized());
         }
-        let device = devices::authenticate(&state.db, token)
-            .await?
-            .ok_or_else(ApiError::unauthorized)?;
+        // A suspended session is still valid. Returning a 401 here would
+        // tell the Mac to discard the credential it needs after resumption.
+        let device = match devices::session(&state.db, token).await? {
+            Some(devices::Session::Active(device)) => device,
+            Some(devices::Session::Suspended(_)) => return Err(ApiError::account_suspended()),
+            None => return Err(ApiError::unauthorized()),
+        };
         if device.platform != Platform::Macos {
             return Err(ApiError::forbidden("Mac registration required"));
         }

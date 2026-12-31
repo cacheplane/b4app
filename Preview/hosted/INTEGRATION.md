@@ -122,7 +122,9 @@ The existing Hub health and backup checks remain separate.
    Confirm independent recovery for project objects and RDS. RDS snapshots
    alone do not restore the objects. Never export the shared Hub database
    through the old single-tenant backup helper.
-3. Use the reviewed `install.sql` once on an empty project schema. Use
+3. Check that the beta Hub has migration 0029 or later for user and
+   organization suspension. This project rollout cannot migrate the Hub.
+   Use the reviewed `install.sql` once on an empty project schema. Use
    `psql -X` with a direct verified TLS connection to the exact beta host as
    `b4hub_owner`. Never put connection secrets in arguments. Each script
    rechecks its target. Use a fresh window directory for `open.sql` and its

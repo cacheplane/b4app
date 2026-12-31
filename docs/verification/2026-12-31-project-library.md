@@ -29,10 +29,17 @@ formatting and the documentation index passed.
   replay, expiry during a build, independent removal and trace cleanup
   after deletion. Recovery preserved evidence for work that might have
   reached the provider.
-- The Rust companion passed 38 tests, formatting and Clippy with warnings
+- The Rust companion passed 40 tests, formatting and Clippy with warnings
   denied. A new schema and a v1 upgrade were exercised on disposable
-  PostgreSQL. The hosted connection identity checks were simulated.
+  PostgreSQL through Hub migration 0029. A regression reproduced a commit
+  racing account suspension. The final checks covered user and organization
+  suspension during upload, phone status and worker eligibility, recovery
+  after access returns and continued operator closure while suspended.
+  The hosted connection identity checks were simulated.
   The test cluster was stopped.
+- Ten backup tests passed with PostgreSQL 17.12 client tools and fake
+  object storage, including a round trip between independent local
+  clusters. Hosted backup, restoration and storage costs remain untested.
 
 ### Still open
 

@@ -41,7 +41,7 @@ phone boundary. Live tests start only after a specific budget is agreed.
 | General projects | Inspect a standalone npm project without executing it. Discover routes, tool files and locked dependencies. Verify the operator's pack report before previewing a saved tree. | Try independent projects under the supported profile. Record incompatibilities before adding package managers or other route forms. |
 | Mac | Discover folders in B4 Projects, review a folder in place, reveal in Finder and check menu-bar status. Recover a new copy or resume backup after turning previews off. | Observe a clean installation and unaided edit, offline restart and recovery. Keep the second physical Mac deferred. |
 | Deployments | Review permitted files, expiry and spend per project. Supervise separate workers, recover interrupted replies, replace or roll back within the original allowance. | After approval, confirm the serving revision, charges, retirement and trace cleanup for each project. Keep promotion separate. |
-| Hub | Limit retained source and project count, expose owner usage and cleanup, fence stale writers and preserve receipts through revocation. | Verify recovery, retention and deletion with independent backups before wider access. |
+| Hub | Limit retained source and project count, expose owner usage and cleanup, block suspended accounts, fence stale writers and preserve receipts through revocation. | Verify recovery, retention and deletion with independent backups before wider access. |
 
 The next live decision covers the existing beta only. Review the
 [cost estimate and activation gates](../../Preview/hosted/INTEGRATION.md)

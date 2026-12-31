@@ -11,6 +11,11 @@ that registration, or ending the session, prevents new work under that
 binding. The owner's other active Macs can read and restore saved revisions.
 Moving the writer requires a separate [handoff](#move-the-writer).
 
+Suspending an account or its organization returns HTTP 403
+`account_suspended` for project and phone status requests. Keep the session
+for resumption. An invalidated session returns HTTP 401. Transfers recheck
+both suspension flags before acknowledging a save or returning source.
+
 ## Save a revision
 
 1. **POST** `/v1/projects/{projectId}/plan` with this JSON shape. Angle-bracket

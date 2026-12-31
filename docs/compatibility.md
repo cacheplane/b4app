@@ -13,7 +13,8 @@ See [setup and limitations](../README.md#codex-authentication-and-billing).
 
 Upgrade the app, CLI and coordinator together for local discovery, review,
 preview settings and usage. General previews require the project companion's
-[new routes](../Preview/hub/API.md), updated schema, worker and a separate
+[new routes](../Preview/hub/API.md), Hub migration 0029 or later for user and
+organization suspension, the updated project schema, worker and a separate
 `b4run-us-project-v2` grant. The starter's v1 approval remains available.
 Older companions lack usage and project offers. Local inspection requires
 no new phone protocol. Automatic previews support private standalone npm

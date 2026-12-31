@@ -1,4 +1,4 @@
--- Optional pilot. Apply once as database owner after the normal Hub migration 0026.
+-- Optional pilot. Apply once as database owner after the normal Hub migration 0029 or later.
 -- Never applied by the Hub image, never inserted into public._sqlx_migrations.
 BEGIN;
 CREATE SCHEMA b4projects;
@@ -97,6 +97,8 @@ CREATE VIEW b4projects.authorized_jobs WITH (security_barrier = true) AS
 SELECT j.* FROM b4projects.jobs j
 JOIN b4projects.projects p USING (org_id, owner_id, project_id, generation)
 JOIN public.users u ON u.org_id=p.org_id AND u.id=p.owner_id AND u.deleted_at IS NULL
+    AND u.suspended_at IS NULL
+JOIN public.orgs o ON o.id=p.org_id AND o.suspended_at IS NULL
 JOIN public.devices d ON d.id = p.writer_id AND d.org_id = p.org_id AND d.user_id = p.owner_id
 JOIN public.device_tokens t ON t.id = p.writer_token AND t.org_id = d.org_id AND t.device_id = d.id
 WHERE j.org_id = NULLIF(current_setting('b4hub.org_id', true), '')::uuid
