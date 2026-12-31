@@ -1136,14 +1136,192 @@ private func failure(
 
   // MARK: - thread.history
 
-  /// Until the Mac serves it, `thread.history` gets the answer of a build that does not know the method.
-  @Test func threadHistoryIsRefusedAsAnUnknownMethod() async throws {
+  /// Stores one item per payload on a new thread, in order, and returns the thread with them.
+  private func history(
+    _ h: RelayHarness, _ payloads: [JSONValue]
+  ) async throws -> (thread: String, items: [DisplayItem]) {
+    let thread = try await h.newThread(try await h.addCodex(), in: try h.folder("work")).id
+    for (index, payload) in payloads.enumerated() {
+      _ = try h.db.insertDisplayItem(
+        DisplayItem(
+          id: "\(thread)-\(index)", threadId: thread, role: .assistant, type: "agentMessage",
+          payload: payload, sequence: index, provenance: .live))
+    }
+    return (thread, try h.db.displayItems(threadId: thread))
+  }
+
+  private func chunk(
+    _ h: RelayHarness, _ thread: String, before: Int? = nil, offset: Int = 0
+  ) async throws -> (result: ThreadHistoryChunk.Result, bytes: Data) {
+    let reply = try await run(
+      h.executor, .threadHistory,
+      ThreadHistoryChunk.Params(threadId: thread, before: before, offset: offset))
+    let answer = try result(reply, as: ThreadHistoryChunk.Result.self)
+    #expect(answer.offset == offset)
+    return (answer, try #require(Data(base64Encoded: answer.chunk)))
+  }
+
+  /// Every chunk of one page, joined and decoded.
+  private func page(_ h: RelayHarness, _ thread: String, before: Int? = nil) async throws -> ThreadHistoryPage
+  {
+    var bytes = Data()
+    var total = Int.max
+    while bytes.count < total {
+      let next = try await chunk(h, thread, before: before, offset: bytes.count)
+      if total != .max { #expect(next.result.total == total) }
+      total = next.result.total
+      try #require(!next.bytes.isEmpty && next.bytes.count <= ThreadHistoryChunk.chunkBytes)
+      bytes += next.bytes
+    }
+    #expect(bytes.count == total)
+    return try JSONCoding.decoder.decode(ThreadHistoryPage.self, from: bytes)
+  }
+
+  @Test func historyReturnsTheNewestPageFirst() async throws {
     let h = try await RelayHarness.start()
     defer { Task { await h.close() } }
-    let params: JSONValue = ["threadId": "t", "before": .null, "offset": 0]
-    let refused = try #require(failure(try await run(h.executor, .threadHistory, params)))
-    #expect(refused.code == ErrorCode.unsupportedCapability.rawValue)
-    #expect(refused.details == ["reason": "unknown_method", "method": "thread.history"])
+    let (thread, items) = try await history(h, (0..<10).map { ["text": .string("item \($0)")] })
+    let first = try await chunk(h, thread)
+    #expect(first.result.total == first.bytes.count)
+    let page = try JSONCoding.decoder.decode(ThreadHistoryPage.self, from: first.bytes)
+    #expect(page.items == items && items.count == 10)
+    #expect(page.next == nil)
+  }
+
+  @Test func historyPagesByBytes() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let text = String(repeating: "x", count: 60_000)
+    let (thread, items) = try await history(h, (0..<8).map { ["text": .string("\($0)" + text)] })
+    let newest = try await page(h, thread)
+    #expect(newest.items == Array(items.suffix(3)))
+    #expect(newest.next == items[5].sequence)
+    let middle = try await page(h, thread, before: newest.next)
+    #expect(middle.items == Array(items[2..<5]))
+    #expect(middle.next == items[2].sequence)
+    let oldest = try await page(h, thread, before: middle.next)
+    #expect(oldest.items == Array(items[0..<2]))
+    #expect(oldest.next == nil)
+    // Below the first item there is nothing: an empty last page, not an error.
+    #expect(try await page(h, thread, before: 0) == ThreadHistoryPage(items: [], next: nil))
+  }
+
+  /// Many small items: the page is cut by bytes wherever the database reads happen to end.
+  @Test func historyReachesTheStartOfALongThreadWithNoItemTwice() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let text = String(repeating: "y", count: 2_000)
+    let (thread, items) = try await history(h, (0..<200).map { ["text": .string("\($0)" + text)] })
+    var read: [DisplayItem] = []
+    var before: Int?
+    var pages = 0
+    repeat {
+      let next = try await page(h, thread, before: before)
+      read = next.items + read
+      before = next.next
+      pages += 1
+    } while before != nil && pages < 10
+    #expect(pages == 3)
+    #expect(read == items)
+  }
+
+  @Test func anItemLargerThanAChunkArrivesWhole() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let (thread, items) = try await history(
+      h, [["text": "older"], ["output": .string(String(repeating: "z", count: 600 * 1024))]])
+    let newest = try await page(h, thread)
+    #expect(newest.items == [items[1]])
+    #expect(newest.next == items[1].sequence)
+    #expect(try await page(h, thread, before: newest.next).items == [items[0]])
+  }
+
+  @Test func anItemOverTheSyncLimitIsTruncatedAsSyncTruncatesIt() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let payload: JSONValue = ["output": .string(String(repeating: "z", count: 2 * 1024 * 1024))]
+    let (thread, _) = try await history(h, [payload])
+    let sent = try #require(try await page(h, thread).items.first)
+    #expect(sent.payload == SyncFilter.truncated(payload))
+    #expect(sent.payload["truncated"] == true)
+  }
+
+  @Test func aPageThatChangesMidReadReportsANewTotal() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let text = String(repeating: "x", count: 150_000)
+    let (thread, items) = try await history(h, [["text": .string(text)]])
+    let first = try await chunk(h, thread)
+    #expect(first.result.total > ThreadHistoryChunk.chunkBytes)
+    _ = try h.db.updateDisplayItem(id: items[0].id) { $0.payload = ["text": .string(text + " and more")] }
+    let second = try await chunk(h, thread, offset: first.bytes.count)
+    #expect(second.result.total == first.result.total + " and more".utf8.count)
+  }
+
+  @Test func unchangedRowsGiveIdenticalBytes() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let (thread, _) = try await history(
+      h, (0..<5).map { ["text": .string("\($0)"), "b": 1, "a": ["z": true, "y": .null], "status": "done"] })
+    let once = try await chunk(h, thread)
+    for _ in 0..<5 { #expect(try await chunk(h, thread).result == once.result) }
+  }
+
+  /// The link's encoder writes `/` as `\/`, so the base64 of these bytes, about a third `/`, is longer on
+  /// the wire than its own length. A full chunk of them still fits in a host's frame.
+  @Test func aFullChunkFitsInAHostFrame() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let (thread, _) = try await history(
+      h, [["text": .string(String(repeating: "\u{FFFFF}", count: 100_000))]])
+    let reply = try await run(
+      h.executor, .threadHistory, ThreadHistoryChunk.Params(threadId: thread, before: nil, offset: 0))
+    let answer = try result(reply, as: ThreadHistoryChunk.Result.self)
+    #expect(Data(base64Encoded: answer.chunk)?.count == ThreadHistoryChunk.chunkBytes)
+    #expect(answer.chunk.filter { $0 == "/" }.count > answer.chunk.count / 4)
+    #expect(try JSONEncoder().encode(reply).count < RelayLimits.hostFrameMax)
+  }
+
+  @Test func anOffsetPastTheEndIsInvalid() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let (thread, _) = try await history(h, [["text": "one"]])
+    let total = try await chunk(h, thread).result.total
+    for offset in [total, total + 1, Int.max, -1] {
+      let refused = try #require(
+        failure(
+          try await run(
+            h.executor, .threadHistory,
+            ThreadHistoryChunk.Params(threadId: thread, before: nil, offset: offset))))
+      #expect(refused.code == ErrorCode.protocolInvalid.rawValue)
+    }
+    #expect(try await chunk(h, thread, offset: total - 1).bytes == Data("}".utf8))
+  }
+
+  @Test func anUnknownThreadIsNotFound() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    func code(_ thread: String) async throws -> String? {
+      failure(
+        try await run(
+          h.executor, .threadHistory, ThreadHistoryChunk.Params(threadId: thread, before: nil, offset: 0)))?
+        .code
+    }
+    #expect(try await code("t-none") == ErrorCode.notFound.rawValue)
+    // One the owner deleted is gone to the phone too.
+    let (thread, _) = try await history(h, [["text": "one"]])
+    _ = try h.db.markThreadDeleted(id: thread, at: Timestamp.now())
+    #expect(try await code(thread) == ErrorCode.notFound.rawValue)
+  }
+
+  @Test func theLocalSocketRefusesIt() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let error = await #expect(throws: WorkspaceError.self) {
+      _ = try await h.client.request(
+        ThreadHistoryChunk.self, ThreadHistoryChunk.Params(threadId: "t", before: nil, offset: 0))
+    }
+    #expect(error?.code == .unsupportedCapability)
   }
 
   // MARK: - turn.lookup

@@ -89,6 +89,8 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   /// `MirrorTransport` can serve `thread.start` through the relay.
   case threadStart = "thread.start"
   case turnLookup = "turn.lookup"
+  /// Relayed from the hub only, as `turn.lookup` is.
+  case threadHistory = "thread.history"
   // The account this Mac is signed in as (sign-in plan, Task 10). They need no account to be routed;
   // those that act on the signed-in one answer `signed_out` without it.
   case accountStatus = "account.status"
@@ -138,7 +140,8 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .draftRead,
       .eventsSnapshot,
       .eventsReplay, .threadRead, .threadBrief, .serverList, .serverStatus, .serverLogs, .workspaceActiveWork,
-      .databaseStatus, .hubStatus, .environmentList, .turnLookup, .hubPair, .hubPairStatus, .settingsRead,
+      .databaseStatus, .hubStatus, .environmentList, .turnLookup, .threadHistory, .hubPair, .hubPairStatus,
+      .settingsRead,
       .usageRead, .accountStatus, .accountPasskeyBegin, .accountAppleStart, .accountIdentities,
       .accountDevices,
       .accountAddPasskeyBegin, .accountAppleLinkStart, .accountStepUpBegin, .accountStepUpAppleStart,

@@ -195,12 +195,7 @@ public actor RelayExecutor {
     case .turnLookup:
       return try JSONValue(encoding: try turnLookup(try decode(TurnLookup.self, params)))
     case .threadHistory:
-      // Known on the wire but not served yet: the answer a build that does not know the method gives
-      // (`RelayLink.unknownCommandReply`), so the phone treats both the same.
-      throw WorkspaceError(
-        .unsupportedCapability,
-        "Your Mac's Agent Workspace can't do \u{201C}\(method.rawValue)\u{201D} yet. Update it on the Mac, then try again.",
-        details: ["reason": "unknown_method", "method": .string(method.rawValue)])
+      return try JSONValue(encoding: try threadHistory(try decode(ThreadHistoryChunk.self, params)))
     case .environmentCreate:
       return try JSONValue(
         encoding: try await environments.create(try decode(EnvironmentCreate.self, params)))
@@ -240,6 +235,50 @@ public actor RelayExecutor {
       return TurnLookup.Result(state: .found, turn: turn)
     }
     return TurnLookup.Result(state: .none)
+  }
+
+  // MARK: - thread.history
+
+  /// One slice of a history page. The page is read and encoded afresh on every call, with sorted keys, so
+  /// unchanged rows give the same bytes. A `total` that differs from the last slice's means a row changed.
+  private func threadHistory(_ params: ThreadHistoryChunk.Params) throws -> ThreadHistoryChunk.Result {
+    guard let thread = try db.thread(id: params.threadId), thread.userDeletedAt == nil else {
+      throw WorkspaceError(.notFound, "This thread is not on your Mac.")
+    }
+    let bytes = try JSONCoding.encoder.encode(
+      try historyPage(threadId: params.threadId, before: params.before))
+    guard params.offset >= 0, params.offset < bytes.count else {
+      throw WorkspaceError(
+        .protocolInvalid, "The history page ends before this offset.",
+        details: ["reason": "offset_out_of_range", "total": .number(Double(bytes.count))])
+    }
+    let slice = bytes.dropFirst(params.offset).prefix(ThreadHistoryChunk.chunkBytes)
+    return ThreadHistoryChunk.Result(
+      total: bytes.count, offset: params.offset, chunk: slice.base64EncodedString())
+  }
+
+  /// The newest items below `before` whose encoded sizes add up to `pageBytes` at most, and at least one
+  /// when there is any. An oversized payload is truncated as `SyncFilter` truncates it for the hub.
+  private func historyPage(threadId: String, before: Int?) throws -> ThreadHistoryPage {
+    var newestFirst: [DisplayItem] = []
+    var size = 0
+    var cursor = before
+    // Few at first, because each item may be large; more each time, because most are small.
+    var limit = 8
+    while true {
+      let rows = try db.displayItems(threadId: threadId, before: cursor, limit: limit)
+      for var item in rows.reversed() {
+        item.payload = SyncFilter.truncated(item.payload)
+        size += try JSONCoding.encoder.encode(item).count + 1  // and the comma after it
+        if size > ThreadHistoryChunk.pageBytes, let oldest = newestFirst.last {
+          return ThreadHistoryPage(items: newestFirst.reversed(), next: oldest.sequence)
+        }
+        newestFirst.append(item)
+      }
+      if rows.count < limit { return ThreadHistoryPage(items: newestFirst.reversed()) }
+      cursor = rows.first?.sequence
+      limit = min(limit * 2, 256)
+    }
   }
 
   // MARK: - Helpers
