@@ -312,7 +312,7 @@ async fn relay_lookups_respect_rls(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn push_tables_isolate_by_org(pool: PgPool) {
+async fn push_and_entitlement_tables_isolate_by_org(pool: PgPool) {
     let (admin, app) = common::migrated(&pool).await;
     let phone = common::enrolled_as(&admin, &app, "blove", "ios").await;
     let stranger = common::enrolled_in(&admin, &app, "elsewhere", "eve").await;
@@ -328,10 +328,23 @@ async fn push_tables_isolate_by_org(pool: PgPool) {
     .execute(&admin.pool)
     .await
     .unwrap();
+    common::assign_user_ceiling(&admin, &phone, 1).await;
+    sqlx::query("INSERT INTO user_usage (org_id, user_id, stored_bytes) VALUES ($1, $2, 1)")
+        .bind(phone.org_id)
+        .bind(phone.user_id)
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    let tables = [
+        "push_tokens",
+        "notifications_sent",
+        "entitlement_assignments",
+        "user_usage",
+    ];
 
     for (who, expected) in [(&phone, 1_i64), (&stranger, 0)] {
         let mut tx = app.tenant_tx(who.org_id).await.unwrap();
-        for table in ["push_tokens", "notifications_sent"] {
+        for table in tables {
             let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
                 .fetch_one(&mut *tx)
                 .await
@@ -341,7 +354,7 @@ async fn push_tables_isolate_by_org(pool: PgPool) {
         tx.rollback().await.unwrap();
     }
     // Without a tenant context, nothing, and no insert for another org.
-    for table in ["push_tokens", "notifications_sent"] {
+    for table in tables {
         let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
             .fetch_one(&app.pool)
             .await

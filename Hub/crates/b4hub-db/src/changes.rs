@@ -28,6 +28,7 @@ use b4hub_core::change::{
     MAX_PAYLOAD_BYTES, MAX_PULL_LIMIT,
 };
 pub use b4hub_core::change::{Page, StoredChange};
+use b4hub_core::entitlements::{Allowance, STORAGE_RETAINED_BYTES};
 use b4hub_core::hlc::Hlc;
 use b4hub_core::protocol::{ClientProtocol, CONNECTION_COLUMNS};
 use b4hub_core::push::Kind;
@@ -39,7 +40,7 @@ use sqlx::{Acquire, FromRow, Postgres, Transaction};
 
 use crate::devices::{AuthedDevice, Platform};
 use crate::push::{self, Notification, Refresh, Withdrawal};
-use crate::{Db, Error, Result};
+use crate::{entitlements, usage, Db, Error, Result};
 
 /// What happened to one change that was new to the hub.
 enum Applied {
@@ -394,11 +395,43 @@ fn public_value(
     value
 }
 
+/// The user's stored bytes and retention ceiling when they are at or over it, else `None`. Only a
+/// Mac's push is held to the ceiling; the callers check the platform.
+async fn reached_ceiling(
+    tx: &mut Transaction<'_, Postgres>,
+    auth: &AuthedDevice,
+) -> Result<Option<(i64, u64)>> {
+    let allowance =
+        entitlements::effective_in(tx, auth.org_id, auth.user_id, STORAGE_RETAINED_BYTES).await?;
+    let Allowance::Limit(ceiling) = allowance else {
+        return Ok(None);
+    };
+    let stored = usage::stored_bytes_in(tx, auth.org_id, auth.user_id).await?;
+    Ok((!allowance.admits(stored)).then_some((stored, ceiling)))
+}
+
+/// What a push from this device would be refused with now, as `(stored bytes, ceiling)`; `None`
+/// for a device that is not a Mac. Advisory: it reads without the org's push lock, and the check
+/// a push makes under that lock decides.
+pub async fn at_ceiling(db: &Db, auth: &AuthedDevice) -> Result<Option<(i64, u64)>> {
+    if auth.platform != Platform::Macos {
+        return Ok(None);
+    }
+    let mut tx = db.read_tx(auth.org_id).await?;
+    let reached = reached_ceiling(&mut tx, auth).await?;
+    tx.commit().await?;
+    Ok(reached)
+}
+
 /// Records and applies `batch` for `auth`'s device in one transaction and returns
 /// `acceptedThrough`: the highest `device_seq` in the batch (for an empty batch, the highest the
 /// device has had accepted so far, or 0), with the changes the hub refused. Changes the hub
 /// already has, by `(device, device_seq)`, count as accepted and are not applied again, so a
 /// retried batch is harmless.
+///
+/// A Mac whose account is at its retention ceiling is refused whole with
+/// [`Error::StorageCeiling`]. A push that starts below the ceiling lands in full, even if it ends
+/// above.
 pub async fn push(db: &Db, auth: &AuthedDevice, batch: &[Change]) -> Result<PushOutcome> {
     push_for_protocol(db, auth, batch, ClientProtocol::LEGACY).await
 }
@@ -419,6 +452,17 @@ pub async fn push_for_protocol(
     // moved its cursor past 11. Holding the lock until commit makes commit order the sequence
     // order. Reads never take it.
     lock_org(&mut tx, auth.org_id).await?;
+
+    // Under the lock, so the bytes of every earlier push are counted, and before the first write,
+    // so a refused push leaves nothing behind, not even a consumed `hub_seq`.
+    if auth.platform == Platform::Macos {
+        if let Some((stored_bytes, ceiling)) = reached_ceiling(&mut tx, auth).await? {
+            return Err(Error::StorageCeiling {
+                stored_bytes,
+                ceiling,
+            });
+        }
+    }
 
     let now = now_ms();
     let mut rejected = Vec::new();

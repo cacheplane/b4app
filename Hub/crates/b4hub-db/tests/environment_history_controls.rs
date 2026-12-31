@@ -435,8 +435,8 @@ async fn complete_ledger(conn: &mut PgConnection) -> Result {
     .await?;
     let head = versions.len() as i64;
     require(
-        head == 26 && versions == (1..=head).collect::<Vec<i64>>(),
-        "one complete legitimate ledger through twenty-six",
+        head == 27 && versions == (1..=head).collect::<Vec<i64>>(),
+        "one complete legitimate ledger through twenty-seven",
     )?;
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM public._sqlx_migrations")
         .fetch_one(&mut *conn)

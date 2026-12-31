@@ -16,6 +16,8 @@ import WorkspaceSync
 /// push; a 401 also stops the write- and timer-driven pushes until the next `join`. A change the hub
 /// refuses (`rejected`) is covered by `acceptedThrough`, so it is marked synced like the rest and counted
 /// in `lastError` ("2 changes refused by the hub: column_not_writable"); it never stalls the queue.
+/// A push refused with `storage_ceiling` keeps its rows unsynced and holds the background pushes for as
+/// long as the hub asks (an hour when it does not say); the pull and the relay link go on.
 ///
 /// The pull starts with `start()` (when joined) or with a `join` after it, and stops with `leave()`,
 /// `stop()`, or its own 401 (which also suspends background pushes until the next `join`).
@@ -139,6 +141,9 @@ public actor HubSync {
   private var token: HubToken? { configuredClient?.token }
   /// Set by a 401; cleared by `join`. Background pushes skip while it is set.
   private var suspended = false
+  /// Set by a `storage_ceiling` refusal; cleared by a push the hub accepts, `join`, and `leave`.
+  /// Background pushes skip until it passes.
+  private var pushHeldUntil: Date?
   /// Set once a 401 has been reported through `onUnauthorized`, so it is reported once.
   private var reportedUnauthorized = false
   /// Set by `close()`: the account is gone, and nothing here talks to the hub again.
@@ -158,6 +163,12 @@ public actor HubSync {
   private var fetchingName = false
   private let pairing: Pairing
   private let keepAwake: KeepAwake
+
+  /// `lastError` while the hub refuses pushes with `storage_ceiling`.
+  static let storageCeilingNotice =
+    "The hub is not accepting more history from this account. Work on this Mac is unaffected, and history not yet at the hub stays on this Mac."
+  /// How long a `storage_ceiling` refusal without `retryAfterMs` holds the background pushes.
+  private static let defaultPushHoldMs = 3_600_000
 
   /// The local setting that holds the "keep the Mac awake" preference.
   static let keepAwakeKey = "keepAwake"
@@ -514,6 +525,7 @@ public actor HubSync {
     try installConfiguredClient(origin)
     displayName = enrolled.user.displayName
     suspended = false
+    pushHeldUntil = nil
     reportedUnauthorized = false
     refreshKeepAwake()
     logger.info(
@@ -641,6 +653,7 @@ public actor HubSync {
     let api = originalClient?.api
     displayName = nil
     suspended = false
+    pushHeldUntil = nil
     refreshKeepAwake()
     await pairing.reset()
     await waitForPush()
@@ -691,9 +704,12 @@ public actor HubSync {
 
   // MARK: - Pushing
 
+  /// Whether a `storage_ceiling` refusal still holds the background pushes.
+  private var pushesHeld: Bool { pushHeldUntil.map { $0 > Date() } ?? false }
+
   /// Coalesce local writes, including those with no workspace event, into the next push.
   func nudge() {
-    guard pendingNudge == nil, api != nil, !suspended else { return }
+    guard pendingNudge == nil, api != nil, !suspended, !pushesHeld else { return }
     pendingNudge = Task { [weak self] in
       try? await Task.sleep(for: .milliseconds(250))
       guard let self, !Task.isCancelled else { return }
@@ -708,7 +724,9 @@ public actor HubSync {
 
   /// A push nobody waits for: the wake handler, the timer, and the write nudge.
   func backgroundPush(reason: String) async {
-    guard api != nil, !suspended else { return }
+    // The push running now may be refused, which holds this one too.
+    await waitForPush()
+    guard api != nil, !suspended, !pushesHeld else { return }
     do {
       _ = try await pushNow()
     } catch {
@@ -762,6 +780,7 @@ public actor HubSync {
       if pushed {
         let message = Self.refusalMessage(refused)
         if let message { logger.warning("\(message, privacy: .public)") }
+        pushHeldUntil = nil
         try record(error: message, pushed: true, origin: origin)
       }
       return accepted
@@ -771,7 +790,15 @@ public actor HubSync {
         await link?.stop()
         reportUnauthorized()
       }
-      try? record(error: Self.describe(error), pushed: false, origin: origin)
+      var message = Self.describe(error)
+      if configuredClient === origin, let refusal = error as? HubError,
+        refusal.code == HubError.storageCeiling
+      {
+        let hold = Double(refusal.retryAfterMs ?? Self.defaultPushHoldMs) / 1000
+        pushHeldUntil = Date().addingTimeInterval(hold)
+        message = Self.storageCeilingNotice
+      }
+      try? record(error: message, pushed: false, origin: origin)
       throw error
     }
   }
@@ -847,6 +874,7 @@ public actor HubSync {
   private static let pullErrorPrefix = "Pull: "
 
   /// A pull failure is shown as `lastError` until a pull succeeds again (or a push records its own).
+  /// While pushes are held none will, so the ceiling's notice is put back here.
   private func recordPull(error: String?, generation: UUID) {
     guard generation == pullGeneration, pull != nil, let origin = configuredClient,
       let link = try? database.hubLink()
@@ -854,7 +882,8 @@ public actor HubSync {
     if error == nil { fetchDisplayNameIfMissing() }
     if error != nil || link.lastError?.hasPrefix(Self.pullErrorPrefix) == true {
       try? database.recordHubSyncStatus(
-        expectedTokenRef: origin.rawReference, error: error.map { Self.pullErrorPrefix + $0 })
+        expectedTokenRef: origin.rawReference,
+        error: error.map { Self.pullErrorPrefix + $0 } ?? (pushesHeld ? Self.storageCeilingNotice : nil))
     }
   }
 

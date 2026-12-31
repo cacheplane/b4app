@@ -41,6 +41,10 @@ public actor FakeHubAPI: HubAPI {
   }
   /// Fails the next `push` only, once.
   private var failPush: HubError?
+  /// Fails every `push` until cleared, as a hub refusing the account's history does.
+  private var pushError: HubError?
+  /// How many times `push` was called, refused or not.
+  public private(set) var pushCalls = 0
 
   // What the sign-in calls were sent, oldest first. Nothing else about a request is kept.
   public private(set) var passkeyFinishes: [PasskeyFinishRequest] = []
@@ -125,6 +129,8 @@ public actor FakeHubAPI: HubAPI {
   public func setFailNextPull(_ error: HubError?) { failPull = error }
   /// Fail the next `push` only, whatever other calls run first.
   public func setFailNextPush(_ error: HubError?) { failPush = error }
+  /// Fail every `push` until cleared with `nil`.
+  public func setPushError(_ error: HubError?) { pushError = error }
 
   /// Sets the platform of the fake's device, which decides what `push` refuses: `macos` may write
   /// anything, `ios` and `cli` only the phone's columns. `enroll` sets it from its request.
@@ -229,10 +235,12 @@ public actor FakeHubAPI: HubAPI {
   }
 
   public func push(_ changes: [SyncChange]) async throws -> PushResponse {
+    pushCalls += 1
     if let failure = failPush {
       failPush = nil
       throw failure
     }
+    if let pushError { throw pushError }
     try authorize()
     if let body = try? JSONCoding.encoder.encode(Body(changes: changes)), body.count > Self.maxBodyBytes {
       throw Self.error("payload_too_large", "The request body is too large.", status: 413)

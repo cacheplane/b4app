@@ -1,6 +1,6 @@
 # Schema
 
-Written on 2026-12-15 from the migrations up to: coordinator `0019` (registry `0002`), hub `0024`, mirror schema 13; brought up to hub `0025` on 2026-12-16. Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
+Written on 2026-12-15 from the migrations up to: coordinator `0019` (registry `0002`), hub `0024`, mirror schema 13; brought up to hub `0025` on 2026-12-16; hub `0027` added on 2026-12-30 (`0026`, pairing receipts and device revisions, is not described here). Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
 
 There are three stores:
 
@@ -227,10 +227,11 @@ Neither table feeds the change log. Exports and pre-migration backups exclude bo
 
 ### How migrations are applied
 
-- `b4hub migrate` runs sqlx's embedded migrator (`sqlx::migrate!()`, ledger `_sqlx_migrations`) as the owner, then creates or updates the `b4hub_app` role (SCRAM verifier only) and grants it `SELECT, INSERT, UPDATE, DELETE` on all tables and default privileges for later ones, revoking writes on `_sqlx_migrations` and `hub_settings`. `0018` runs through a guard (`migrate/environment_history.rs`).
-- sqlx stores each applied migration's checksum and refuses a database whose applied migration has changed. D-178: never edit a migration once it is on `main`; `Hub/crates/b4hub-db/tests/migrations_frozen.rs` pins the SHA-256 of every file and fails on a change, a removal, or an unpinned new file. All 25 are pinned.
+- `b4hub migrate` runs sqlx's embedded migrator (`sqlx::migrate!()`, ledger `_sqlx_migrations`) as the owner, then creates or updates the `b4hub_app` role (SCRAM verifier only) and grants it `SELECT, INSERT, UPDATE, DELETE` on all tables and default privileges for later ones, revoking writes on `_sqlx_migrations` and `hub_settings`, and inserts and updates on `entitlement_assignments`. `0018` runs through a guard (`migrate/environment_history.rs`).
+- sqlx stores each applied migration's checksum and refuses a database whose applied migration has changed. D-178: never edit a migration once it is on `main`; `Hub/crates/b4hub-db/tests/migrations_frozen.rs` pins the SHA-256 of every file and fails on a change, a removal, or an unpinned new file. All 27 are pinned.
 - Numbers have gaps in history only (branches claimed numbers in parallel; several migrations' comments say so); sqlx applies whatever the ledger lacks, in order.
 - `0018` to `0024` reached production with `hub-v0.6.0` on 2026-12-14 UTC (`docs/verification/2026-12-13-hub-v0-6-0-on-production.md`); `hub-v0.5.2` ended at `0017`. `0025` reached production with `hub-v0.7.0` on 2026-12-16 UTC (`docs/verification/2026-12-16-hub-v0-7-0-on-production.md`).
+- A migration that changes synced rows, including one that only adds a column to a synced table, must end by recomputing `user_usage` for the rows it touched (see "Entitlements and usage" below).
 
 ### Tenancy and row-level security
 
@@ -286,6 +287,25 @@ The mirrored tables hold the Mac's synced rows, with the Mac's quoted camelCase 
 
 `0018` also rewrote the table and column names stored in `changes` (recomputing `value_bytes`) and `column_clocks`.
 
+#### Entitlements and usage
+
+Migration `0027` (D-424).
+
+| Table | Migrations | Columns and keys | What a row is |
+| --- | --- | --- | --- |
+| `entitlement_assignments` | `0027` | `id` uuid PK; `org_id` FK `orgs` ON DELETE CASCADE; `user_id` uuid null FK `users` ON DELETE CASCADE; `key` text not null; `value` bigint null, CHECK `>= 0`; `expires_at` timestamptz null; `note` text null; `created_at` default now. UNIQUE NULLS NOT DISTINCT (`org_id`, `user_id`, `key`). RLS. `b4hub_app` may read and delete rows (deleting an account does), not insert or update them | one entitlement's value for a user, or for the whole org when `user_id` is null. A null `value` is unlimited; an expired row stays stored and does not apply |
+| `user_usage` | `0027` | `org_id` FK `orgs` ON DELETE CASCADE; `user_id` FK `users` ON DELETE CASCADE; `stored_bytes` bigint not null default 0; `recounted_at` timestamptz null. PK (`org_id`, `user_id`). RLS | the bytes stored for a user across the eleven mirrored tables, soft-deleted rows included |
+
+The hub's defaults are not in a table of their own: they are the `default_entitlements` row of `hub_settings` (below). The keys are a static list in `b4hub-core/src/entitlements.rs` (`history.servedDays`, `history.servedBytes`, `storage.retainedBytes`), not constrained by SQL; a stored key the running build does not know is ignored with a warning, and `b4hub entitlements remove` or `defaults clear` can still clear it. A user's value is the first of: their own unexpired assignment, their org's, the hub's default, the key's fallback (unlimited for all three).
+
+`b4hub_row_bytes(jsonb)` is the one definition of "bytes stored": the length in bytes of the row's JSON text, called as `b4hub_row_bytes(to_jsonb(row))`. It counts every column of the row, the hub's own (`org_id`, `device_id`, `deleted_at`) included, and compression does not change it.
+
+`meter_row`, an `AFTER INSERT OR UPDATE ... FOR EACH ROW` trigger on each of the eleven mirrored tables (`b4hub_meter_row()`), adds the row's size, or on an update the difference between its new and old size, to `user_usage` in the writing transaction. An update that leaves the size unchanged writes nothing there; an insert always does. There is no delete trigger, because only deleting an account removes a synced row and its usage goes with it.
+
+**The rule for later migrations.** The trigger does nothing when `b4hub.org_id` is not set, which is how a migration runs. So a migration that changes synced rows must end by recomputing `user_usage` for them itself, lifting `FORCE` and putting it back, as `0027`'s own backfill does. This includes a migration that only adds a column: the new column is in every row's JSON text even when it is null, so every row grows. The recount (`b4hub-db/src/usage.rs`, `recount`), which every instance runs for every org when it starts, so on every deploy, and then daily, is the backstop: it corrects and logs what a migration left wrong, and until it runs the ceiling is checked against the wrong number.
+
+`0027` begins with `SET LOCAL lock_timeout = '10s'`: it locks every mirrored table, and waiting behind a long statement would hold up all sync on that table. A lock not granted in that time fails the migration, which rolls back whole.
+
 #### Notifications
 
 | Table | Migrations | Columns and keys | What a row is |
@@ -297,7 +317,7 @@ The mirrored tables hold the Mac's synced rows, with the Mac's quoted camelCase 
 
 | Table | Migrations | Columns and keys | What a row is |
 | --- | --- | --- | --- |
-| `hub_settings` | `0006`, `0024` | `key` text PK; `value` jsonb; `updated_at`. `b4hub_app` may only read it | a hub-wide setting: `maintenance` while writes are paused; `client_protocol` (`{"minClientProtocol":1}`, inserted by `0024`), the client admission floor |
+| `hub_settings` | `0006`, `0024` | `key` text PK; `value` jsonb; `updated_at`. `b4hub_app` may only read it | a hub-wide setting: `maintenance` while writes are paused; `client_protocol` (`{"minClientProtocol":1}`, inserted by `0024`), the client admission floor; `default_entitlements` (absent until an operator sets one), an object from entitlement key to a non-negative whole number or null for unlimited |
 | `hub_instances` | `0008` | `instance_id` uuid PK; `started_at`, `heartbeat_at`; `public_url` null | one running `serve` |
 | `user_links` | `0008` | `user_id` uuid PK (no FK); `instance_id` uuid; `claimed_at`; index on `instance_id` | which instance serves a user's relay links (D-085) |
 

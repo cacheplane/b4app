@@ -930,7 +930,7 @@ async fn remove_last_identity_refused(pool: PgPool) {
 
 /// Every table with an `org_id` column. A new one fails `delete_user_removes_every_tenant_row`
 /// until it is listed here and `delete_user` clears it.
-const ORG_TABLES: [&str; 24] = [
+const ORG_TABLES: [&str; 26] = [
     "auth_handoffs",
     "backgroundTasks",
     "changes",
@@ -942,6 +942,7 @@ const ORG_TABLES: [&str; 24] = [
     "displayItems",
     "drafts",
     "enrollment_codes",
+    "entitlement_assignments",
     "notifications_sent",
     "org_sync_horizons",
     "pairing_mints",
@@ -953,6 +954,7 @@ const ORG_TABLES: [&str; 24] = [
     "threads",
     "turns",
     "user_identities",
+    "user_usage",
     "users",
     "viewSettings",
 ];
@@ -988,7 +990,8 @@ fn insert(seq: i64, table: &str, row: &str, value: serde_json::Value) -> Change 
 
 /// Fills every org table for `who`'s org: the fixture (feed, mirror, clocks, the view settings
 /// row), an environment and its folder, a draft, a connection's usage, an enrollment code, a pairing
-/// code (and its mint), a handoff, and a horizon.
+/// code (and its mint), a handoff, a horizon, and an entitlement assignment. The push itself writes
+/// the usage row.
 async fn fill_org(admin: &Db, app: &Db, pool: &PgPool, created: &accounts::Created) {
     let who = authed(app, &created.token).await;
     let mut batch = common::filtered_fixture();
@@ -1054,6 +1057,7 @@ async fn fill_org(admin: &Db, app: &Db, pool: &PgPool, created: &accounts::Creat
     .execute(pool)
     .await
     .unwrap();
+    common::assign_user_ceiling(admin, &who, i64::MAX).await;
 }
 
 /// Gives `user_id` a relay link claim (`user_links`), as an instance serving its links writes.
@@ -1178,6 +1182,28 @@ async fn delete_user_removes_every_tenant_row(pool: PgPool) {
     accounts::create_personal(&app, apple("001.gone"), device("Mac", Platform::Macos))
         .await
         .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn previous_release_org_delete_still_succeeds(pool: PgPool) {
+    // The 23 tables the previous release knew, then users and orgs, with rows in both new tables.
+    let (admin, app) = common::migrated(&pool).await;
+    let device = common::enrolled(&admin, &app, "ada").await;
+    common::push_fixture(&app, &device).await;
+    common::assign_user_ceiling(&admin, &device, 1).await;
+    for table in ["user_usage", "entitlement_assignments"] {
+        assert_eq!(common::count_rows_any_tenant(&admin, table).await, 1);
+    }
+    common::delete_org_as_previous_release(&app, device.org_id)
+        .await
+        .unwrap();
+    for table in ["user_usage", "entitlement_assignments", "orgs"] {
+        assert_eq!(
+            common::count_rows_any_tenant(&admin, table).await,
+            0,
+            "{table}"
+        );
+    }
 }
 
 #[sqlx::test(migrations = false)]

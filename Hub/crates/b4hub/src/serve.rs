@@ -25,6 +25,7 @@ use crate::notify::Notifier;
 use crate::push::PushSender;
 use crate::relay::{link, Relay};
 use crate::request_log;
+use crate::routes::changes::CeilingLog;
 use crate::routes::{
     apple, auth, changes, devices, enroll, health, me, pairing, push_token, snapshot, step_up,
 };
@@ -43,7 +44,7 @@ const HOLD_RELEASE_MAX: Duration = Duration::from_secs(1);
 /// capped at an eighth of the wait.
 const RELEASE_RESERVE_MAX: Duration = Duration::from_secs(1);
 
-/// How often `serve` prunes every org's change log.
+/// How often `serve` prunes every org's change log and recounts its users' stored bytes.
 pub const PRUNE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Everything a handler needs. Cheap to clone.
@@ -79,6 +80,8 @@ pub struct AppState {
     /// Delivers the alerts and withdrawals a push decides on; `None` sends nothing (the ledger
     /// still records them, so delivery stays at most once).
     pub push: Option<Arc<dyn PushSender>>,
+    /// When each user's push was last logged as refused at the storage ceiling (once an hour).
+    pub ceiling_log: Arc<CeilingLog>,
 }
 
 impl AppState {
@@ -112,6 +115,7 @@ impl AppState {
             maintenance: MaintenanceState::default(),
             instances: InstancesState::default(),
             push: None,
+            ceiling_log: Arc::default(),
         })
     }
 
@@ -360,6 +364,9 @@ pub async fn os_signal() {
 /// shutdown ends the wait between passes and abandons a prune in flight (its transaction rolls
 /// back), so the task never holds up the drain.
 ///
+/// After its prune, failed or not, each org's stored bytes are recounted from the rows
+/// (`b4hub_db::usage::recount`) on the same terms, and every number that had drifted is logged.
+///
 /// Each pass also deletes expired sign-in ceremonies and handoffs, and prunes dead instances and the claims no live instance holds
 /// (`b4hub_db::instances::prune`, with the instances' liveness window `alive_within`).
 pub async fn prune_loop(
@@ -391,6 +398,27 @@ pub async fn prune_loop(
                     };
                     if let Err(error) = pruned {
                         tracing::error!(org = %slug, %error, "pruning the change log failed");
+                    }
+                    let recounted = tokio::select! {
+                        recounted = b4hub_db::usage::recount(&db, org_id) => recounted,
+                        _ = stopping.wait_for(|down| *down) => return,
+                    };
+                    match recounted {
+                        Ok(drifts) => {
+                            for drift in drifts {
+                                tracing::warn!(
+                                    org = %slug,
+                                    user = %drift.user_id,
+                                    recorded = drift.recorded,
+                                    actual = drift.actual,
+                                    "corrected a user's stored bytes"
+                                );
+                            }
+                        }
+                        // Such as an account deleted while it was counted; the next pass retries.
+                        Err(error) => {
+                            tracing::error!(org = %slug, %error, "recounting stored bytes failed");
+                        }
                     }
                 }
             }

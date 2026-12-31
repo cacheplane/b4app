@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod change;
+pub mod entitlements;
 pub mod hlc;
 pub mod ids;
 pub mod protocol;

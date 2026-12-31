@@ -1,5 +1,5 @@
 //! Command line, environment settings, and the commands (`serve`, `migrate`, `seed`, `enroll`,
-//! `prune`, `maintenance`).
+//! `prune`, `maintenance`, `entitlements`, `usage`).
 //!
 //! A missing or malformed setting is a [`ConfigError`] that names the setting and never echoes
 //! its value (the database URLs carry passwords); `main` prints it on one line and exits 2.
@@ -26,6 +26,10 @@ use crate::instances::InstancesState;
 use crate::maintenance;
 use crate::push::{ApnsConfig, ApnsSender, PushError, PushSender, SpoolSender};
 use crate::serve::{self, AppState};
+
+mod entitlements;
+
+pub use entitlements::{run_entitlements, run_usage, EntitlementsAction, UsageAction};
 
 const DEFAULT_PORT: u16 = 8080;
 const DEFAULT_SHUTDOWN_WAIT_MS: u64 = 30_000;
@@ -75,6 +79,16 @@ pub enum Command {
     Maintenance {
         #[command(subcommand)]
         action: MaintenanceAction,
+    },
+    /// Read and change what accounts are allowed (connects with DATABASE_ADMIN_URL).
+    Entitlements {
+        #[command(subcommand)]
+        action: EntitlementsAction,
+    },
+    /// Read and recount the bytes stored for each user (connects with DATABASE_ADMIN_URL).
+    Usage {
+        #[command(subcommand)]
+        action: UsageAction,
     },
 }
 
@@ -204,13 +218,24 @@ pub enum CliError {
     /// Exit status 1: the push sender cannot start.
     #[error("{0}")]
     Push(#[from] PushError),
+    /// Exit status 1: `usage recount` did not finish every org. `report` is what it prints,
+    /// with a line for each org that failed.
+    #[error("{failed} of {total} orgs could not be recounted")]
+    RecountIncomplete {
+        failed: usize,
+        total: usize,
+        report: String,
+    },
 }
 
 impl CliError {
     pub fn exit_code(&self) -> u8 {
         match self {
             CliError::Config(_) => 2,
-            CliError::Db(_) | CliError::Io(_) | CliError::Push(_) => 1,
+            CliError::Db(_)
+            | CliError::Io(_)
+            | CliError::Push(_)
+            | CliError::RecountIncomplete { .. } => 1,
         }
     }
 }
@@ -527,6 +552,8 @@ pub async fn run(cli: Cli, settings: &Settings) -> Result<(), CliError> {
         Command::Prune(args) => prune_command(args, settings).await,
         Command::Maintenance { action } => maintenance_command(action, settings).await,
         Command::Protocol { action } => protocol_command(action, settings).await,
+        Command::Entitlements { action } => entitlements_command(action, settings).await,
+        Command::Usage { action } => usage_command(action, settings).await,
     }
 }
 
@@ -567,6 +594,24 @@ async fn maintenance_command(
         },
     }
     Ok(())
+}
+
+async fn entitlements_command(
+    action: EntitlementsAction,
+    settings: &Settings,
+) -> Result<(), CliError> {
+    let db = Db::connect(&settings.admin_url()?).await?;
+    println!("{}", run_entitlements(action, &db).await?);
+    Ok(())
+}
+
+async fn usage_command(action: UsageAction, settings: &Settings) -> Result<(), CliError> {
+    let db = Db::connect(&settings.admin_url()?).await?;
+    let outcome = run_usage(action, &db).await;
+    if let Ok(report) | Err(CliError::RecountIncomplete { report, .. }) = &outcome {
+        println!("{report}");
+    }
+    outcome.map(|_| ())
 }
 
 fn describe_maintenance(maintenance: &Maintenance) -> String {
@@ -1264,5 +1309,57 @@ mod tests {
         assert!(parse_email("brian@example.com").is_ok());
         assert!(parse_email("brian").is_err());
         assert!(parse_non_empty("  ").is_err());
+    }
+
+    #[test]
+    fn entitlement_arguments_are_validated() {
+        let parses = |line: &str| {
+            Cli::try_parse_from(["b4hub"].into_iter().chain(line.split_whitespace())).is_ok()
+        };
+        let assign = "entitlements assign --org o --key storage.retainedBytes";
+        let set = "entitlements defaults set --key storage.retainedBytes";
+        // Both write paths take the same values.
+        for command in [assign, set] {
+            for good in ["unlimited", "0", "1", "9223372036854775807"] {
+                assert!(parses(&format!("{command} --value {good}")), "{good}");
+            }
+            for bad in ["-1", "+1", "1.5", "9223372036854775808", "Unlimited", "5GB"] {
+                assert!(!parses(&format!("{command} --value={bad}")), "{bad}");
+            }
+            assert!(!parses(&format!("{command} --value -1")));
+            assert!(!parses(command));
+        }
+        for line in [
+            "entitlements assign --org o --key nope.x --value 1",
+            "entitlements defaults set --key nope.x --value 1",
+            "entitlements defaults clear --key=",
+            "entitlements remove --org o --key=",
+            "entitlements assign --key storage.retainedBytes --value 1",
+            "entitlements remove --key storage.retainedBytes",
+            "entitlements show --org o",
+            "usage show --org o",
+        ] {
+            assert!(!parses(line), "{line}");
+        }
+        // What a later build no longer knows can still be cleared.
+        for line in [
+            "entitlements defaults clear --key nope.x",
+            "entitlements remove --org o --key nope.x",
+        ] {
+            assert!(parses(line), "{line}");
+        }
+        for (days, ok) in [("0", false), ("1", true), ("36500", true), ("36501", false)] {
+            assert_eq!(
+                parses(&format!("{assign} --value 1 --expires-in-days {days}")),
+                ok,
+                "{days}"
+            );
+        }
+        assert!(parses(&format!("{assign} --value 1 --note trial")));
+        assert!(!parses(&format!("{assign} --value 1 --note=")));
+        assert!(parses("usage top"));
+        assert!(parses("usage top --limit 1"));
+        assert!(!parses("usage top --limit 0"));
+        assert!(parses("usage recount"));
     }
 }

@@ -50,7 +50,7 @@ Every error uses B4's envelope:
 `execution_error` (the hub could not do what was asked). `details.code` is the stable,
 machine-readable part; `message` is fixed human-readable text and may change. Messages never
 contain SQL, panic text, or another tenant's data. A missing resource and an inaccessible one
-answer the same generic `404 not_found`. `rate_limited` alone adds a field,
+answer the same generic `404 not_found`. `rate_limited` and `storage_ceiling` add a field,
 `details.retryAfterMs` (milliseconds until the client may try again), and a `Retry-After` header
 in whole seconds.
 
@@ -64,6 +64,7 @@ in whole seconds.
 | 403 | `forbidden` | request | The device is authenticated but may not do this: `POST /v1/devices/self/push-token` from a device that is not `ios`. |
 | 403 | `signup_closed` | request | A sign-up (a passkey `attestation`, or an Apple ID no account has) while the hub's sign-up policy is `closed`. |
 | 403 | `step_up_required` | request | A change that needs a step-up (`POST /v1/me/passkeys/begin`, `POST /v1/me/apple`, `DELETE /v1/me/identities/{id}`, `DELETE /v1/me`) without a live grant in `B4-Step-Up`: none, unknown, expired, already used, or earned by another device or user (indistinguishable). `details.methods` lists the kinds of sign-in method the account can step up with, `passkey` before `apple`. See *Step-up*. |
+| 403 | `storage_ceiling` | request | `POST /v1/changes` from a `macos` device whose user already stores as much as their `storage.retainedBytes` entitlement allows. The whole request is refused and nothing is recorded. `details` also carries `storedBytes`, `ceilingBytes`, and `retryAfterMs`. See `POST /v1/changes`, *The storage ceiling*. |
 | 404 | `not_found` | request | No such route, or a resource that does not exist or is not yours (including another account's identity id); `POST /v1/pairing-codes` from a device that is not `macos`, and `POST /v1/pairing-codes/check` from one that is not `ios`. |
 | 405 | `method_not_allowed` | request | The route exists but not for that method. |
 | 409 | `last_identity` | request | `DELETE /v1/me/identities/{id}` of the account's only sign-in method, which would leave it unable to sign in. Add another first. |
@@ -632,7 +633,13 @@ The authenticated device, the org and user it belongs to, and the account's sign
      "createdAt": "2026-11-01T09:00:00.000000Z", "lastUsedAt": "2026-11-01T10:00:00.000000Z"},
     {"id": "019a...", "kind": "apple", "name": "x7k2@privaterelay.appleid.com",
      "createdAt": "2026-11-01T11:00:00.000000Z", "lastUsedAt": null}
-  ]
+  ],
+  "entitlements": {
+    "history.servedDays": null,
+    "history.servedBytes": null,
+    "storage.retainedBytes": 5000000000
+  },
+  "usage": {"storedBytes": 1234567, "recountedAt": "2026-12-30T09:00:00.000000Z"}
 }
 ```
 
@@ -647,6 +654,18 @@ The authenticated device, the org and user it belongs to, and the account's sign
   (often relay) email, or `null`; `lastUsedAt` is
   `null` for one never used to sign in. An operator-enrolled user may have none. No credential
   id, stored passkey, Apple `sub`, or refresh token is ever included.
+- `entitlements` is what the user is allowed: every entitlement this hub knows, each a whole number
+  or `null` for unlimited. `history.servedDays` (days) and `history.servedBytes` (bytes) are
+  reported and not enforced yet; `storage.retainedBytes` (bytes) is the ceiling `POST /v1/changes`
+  holds a Mac to. A hub whose operator has set nothing answers `null` for all three.
+- `usage.storedBytes` is the bytes the hub stores for the user across the synced tables, deleted
+  rows included, since the hub keeps them. `usage.recountedAt` is when that number was last
+  recomputed from the rows, or `null` if it never was; every hub instance does that when it starts,
+  so on every deploy, and then daily. After a write the hub did not count, such as a migration's,
+  the number can be wrong, even negative, until the next recount: decode it as a signed integer.
+
+`entitlements` and `usage` are additive, as is the `storage_ceiling` error: a client that predates
+them ignores the fields, and none of the three needs a `B4-Protocol` change.
 
 Timestamps are RFC 3339 in UTC with microseconds. Errors: `401 unauthorized`.
 
@@ -1187,8 +1206,31 @@ row.
 
 **Refusals**, before anything is stored: `401 unauthorized`; `400 invalid_request` for a body that
 is not `{"changes": [...]}` or has more than 1000 changes; `413 payload_too_large` for a body over
-32 MiB. (A single change whose `value` is over 2 MiB is not a 413: it is a per-change `rejected`
-entry.) Pushes to one org are serialised, so commit order is `hubSeq` order.
+32 MiB; `403 storage_ceiling` for a Mac at its ceiling (below). (A single change whose `value` is
+over 2 MiB is not a 413: it is a per-change `rejected` entry.) Pushes to one org are serialised, so
+commit order is `hubSeq` order.
+
+**The storage ceiling.** A push from a `macos` device is refused whole while its user's stored bytes
+are at or above their `storage.retainedBytes` entitlement (both in `GET /v1/me`):
+
+```json
+{"error": {"kind": "request_error", "message": "this account has reached the hub's storage ceiling",
+  "details": {"code": "storage_ceiling", "storedBytes": 5000000123, "ceilingBytes": 5000000000,
+              "retryAfterMs": 3600000}}}
+```
+
+with status `403` and `Retry-After: 3600`. Nothing is recorded: no feed entry, no `hubSeq`, no
+applied row. It is not a per-change rejection, so the client must keep every change of the batch
+queued and may push again once the hint has passed. The hub never removes a synced row to bring a
+user under the ceiling (D-089), so pushes land again only once an operator allows the user more.
+
+- The check is "already at the ceiling", not "this push would cross it". A push that starts below the
+  ceiling lands in full, so a user can end above it by up to one push.
+- It is made twice: before the body is read (after the token, `B4-Protocol`, and maintenance checks,
+  whose refusals win), so a Mac that keeps retrying does not upload its batch each time; and again
+  under the org's push lock, which decides.
+- `ios` and `cli` devices are never refused for it. Pulls, snapshots, the link, and sign-in are
+  unaffected for every device.
 
 **Clocks and the write rule.** Every change may carry an `hlc`, a hybrid logical clock written
 `<12 lowercase hex digits of epoch milliseconds>-<4 hex digits of counter>-<device id>` (for
