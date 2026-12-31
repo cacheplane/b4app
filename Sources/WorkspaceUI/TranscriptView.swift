@@ -175,6 +175,8 @@ struct TranscriptView: View {
   var reveal: TranscriptReveal? = nil
   /// The pages of history still on the Mac, read as the reader reaches the top.
   var older: OlderHistory? = nil
+  /// The Mac was asked for the history, and there is none (`WorkspaceModel.historyIsEmpty`).
+  var historyIsEmpty = false
   /// The Mac's thread, whose card holds the work; nil draws a line over each reply.
   let card: CardTranscript?
   let previewLimit: Int?
@@ -189,7 +191,7 @@ struct TranscriptView: View {
   init(
     detail: ThreadDetail, streams: MessageStreamStore, pending: PendingSend? = nil,
     pendingStatus: String? = nil, sent: Int = 0, reveal: TranscriptReveal? = nil, older: OlderHistory? = nil,
-    folds: TranscriptFolds = TranscriptFolds(), previewLimit: Int? = nil,
+    historyIsEmpty: Bool = false, folds: TranscriptFolds = TranscriptFolds(), previewLimit: Int? = nil,
     settledStreams: MessageStreamStore? = nil, card: CardTranscript? = nil
   ) {
     self.card = card
@@ -197,6 +199,7 @@ struct TranscriptView: View {
     self.previewLimit = previewLimit
     self.reveal = reveal
     self.older = older
+    self.historyIsEmpty = historyIsEmpty
     self.detail = detail
     self.streams = streams
     self.pending = pending
@@ -228,7 +231,8 @@ struct TranscriptView: View {
       ScrollView {
         TranscriptContent(
           detail: detail, streams: rowStreams, pending: pending, pendingStatus: pendingStatus,
-          folds: folds, previewLimit: previewLimit, older: older, card: card,
+          folds: folds, previewLimit: previewLimit, older: older, historyIsEmpty: historyIsEmpty,
+          card: card,
           lineOpened: { group, place in show(group, at: place, proxy: proxy) }
         )
         .background {
@@ -394,6 +398,7 @@ struct TranscriptContent: View {
   let folds: TranscriptFolds
   var previewLimit: Int? = nil
   var older: OlderHistory? = nil
+  var historyIsEmpty = false
   var card: CardTranscript? = nil
   /// A line in the card's form was opened: its group, and where it is in the view with what it shows.
   var lineOpened: (String, OpenedLine) -> Void = { _, _ in }
@@ -431,10 +436,10 @@ struct TranscriptContent: View {
   /// With the card each row brings the space under it, which goes with the row as it folds.
   private static func spacing(_ card: CardTranscript?) -> CGFloat { card == nil ? LLA.Space.l : 0 }
 
-  /// Whether the transcript says there are no messages. Not for a thread whose history is elsewhere: the
-  /// notice above the transcript says where.
-  static func saysEmpty(_ detail: ThreadDetail, pending: PendingSend?) -> Bool {
-    detail.items.isEmpty && pending == nil && detail.history == .local
+  /// Whether the transcript says there are no messages. Not for a thread whose history is elsewhere,
+  /// where the notice above the transcript says where, unless it was read there and is empty.
+  static func saysEmpty(_ detail: ThreadDetail, pending: PendingSend?, historyIsEmpty: Bool = false) -> Bool {
+    detail.items.isEmpty && pending == nil && (detail.history == .local || historyIsEmpty)
   }
 
   /// Each turn's work folds into a line, an ended turn's open steps settle, and its note goes with it.
@@ -448,7 +453,7 @@ struct TranscriptContent: View {
 
   @ViewBuilder private func rows(_ unfolded: Set<String>) -> some View {
     let under = card == nil ? 0 : LLA.Space.l
-    if Self.saysEmpty(detail, pending: pending) {
+    if Self.saysEmpty(detail, pending: pending, historyIsEmpty: historyIsEmpty) {
       Text("No messages yet. Say something below.").llaMuted()
     }
     let window = window(unfolded)

@@ -44,6 +44,7 @@ extension MirrorStore {
     guard let row else { return .local }
     guard row["served"] == .integer(0) else { return .loading }
     if row["hasTranscript"] == .integer(1) { return .onMac }
+    // The hub re-sends the flag only when `served` changes, so false may be stale: a turn means messages.
     let turns = try query(#"SELECT 1 FROM "turns" WHERE "threadId" = ? LIMIT 1"#, [.text(threadId)])
     return turns.isEmpty ? .local : .onMac
   }

@@ -72,10 +72,16 @@ extension WorkspaceModel {
     if returned, case .unavailable = remoteHistory { startHistory() }
   }
 
+  /// Whether the open thread's Mac was read to the start of the thread and held no messages.
+  var historyIsEmpty: Bool {
+    detail?.history == .onMac && remoteHistory == .loaded(more: false) && loadedHistory?.items.isEmpty == true
+  }
+
   /// What the top of the open thread says about its history; nil when there is nothing to say.
   func historyNotice(for thread: ConversationThread) -> HostNoticeMessage? {
     guard let detail, detail.thread.id == thread.id, detail.history != .local else { return nil }
-    if case .loaded = remoteHistory { return nil }
+    // Pages already read stand in for the hub's transcript until it lands; an empty one cannot.
+    if case .loaded = remoteHistory, detail.history == .onMac || !detail.items.isEmpty { return nil }
     if detail.history == .loading {
       return HostNoticeMessage(kind: .reconnecting, text: RelayCopy.loadingHistory)
     }

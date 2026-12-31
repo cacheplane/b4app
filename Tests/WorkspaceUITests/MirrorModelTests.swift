@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Observation
+import SwiftUI
 import Synchronization
 import Testing
 import WorkspaceProtocol
@@ -797,6 +798,56 @@ extension MirrorModelTests {
     #expect(
       model.historyNotice(for: row)?.text
         == (served ? "Loading history…" : "Loading history from \(Self.macName)…"))
+    await model.disconnect()
+  }
+
+  #if os(macOS)
+    /// thread-1 has turns and, by its window, no transcript: only the Mac can say that it has no messages.
+    @Test func historyTheMacHoldsNothingOfSaysThereAreNoMessages() async throws {
+      let older = try await older([WindowEntry(threadId: "thread-1", served: false, hasTranscript: false)])
+      let model = older.model
+      await model.openThread(id: "thread-1")
+      #expect(model.detail?.history == .onMac && model.remoteHistory == .loading)
+      let screen = HostedScreen(
+        ThreadDetailView(model: model, thread: try thread(model)), size: CGSize(width: 700, height: 600))
+      defer { screen.close() }
+      func saysEmpty() -> Bool {
+        screen.elements.contains {
+          $0.label == "No messages yet. Say something below."
+            || $0.value == "No messages yet. Say something below."
+        }
+      }
+      try await screen.until("the notice") { screen.has("history-notice") }
+      #expect(!saysEmpty())
+
+      try await older.answer([])
+      try await waitUntil("the empty page") { model.remoteHistory == .loaded(more: false) }
+      #expect(older.ids == [])
+      #expect(model.historyNotice(for: try thread(model)) == nil)
+      try await screen.until("the empty text", timeout: .seconds(5)) { saysEmpty() }
+      #expect(!screen.has("history-notice"))
+      await model.disconnect()
+    }
+  #endif
+
+  /// An empty page with older ones behind it is not an empty thread, and a hub that then has the transcript
+  /// is waited for.
+  @Test func anEmptyPageIsNotAnEmptyThreadWhileThereIsMoreToRead() async throws {
+    let older = try await older()
+    let model = older.model
+    await model.openThread(id: "thread-1")
+    try await older.answer([], next: 5)
+    try await waitUntil("the empty page") { model.remoteHistory == .loaded(more: true) }
+    #expect(!model.historyIsEmpty && model.olderHistory != nil)
+    let next = Task { await model.loadOlderHistory() }
+    try await older.answer([])
+    await next.value
+    #expect(model.historyIsEmpty)
+
+    try older.store.applyWindow([WindowEntry(threadId: "thread-1", served: true, hasTranscript: true)])
+    await model.openThread(id: "thread-1")
+    #expect(model.detail?.history == .loading && !model.historyIsEmpty)
+    #expect(model.historyNotice(for: try thread(model))?.text == "Loading history…")
     await model.disconnect()
   }
 

@@ -262,7 +262,7 @@ struct TabPageBuffer {
           pending: active ? model.pendingMessage(for: id) : nil,
           pendingStatus: active ? model.sendStatus(for: id) : nil,
           sent: active ? model.ownSends(in: id) : 0, reveal: active ? model.transcriptReveal : nil,
-          older: active ? model.olderHistory : nil,
+          older: active ? model.olderHistory : nil, historyIsEmpty: active && model.historyIsEmpty,
           folds: TranscriptFolds(initialRows: DenseTranscript.tabPage), previewLimit: limit,
           settledStreams: still
         )
