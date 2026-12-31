@@ -2,8 +2,10 @@
 //! thread with its last activity and the bytes of its transcript. The `window_item` trigger of
 //! `0028_thread_window.sql` keeps the bytes in the transaction that writes an item; the push path
 //! keeps the activity through [`refresh_activity`]. From these [`decide`] picks the served
-//! threads, in each push and, through [`recompute`], in the daily maintenance pass.
+//! threads, in each push and, through [`recompute`], in the daily maintenance pass. Pulls and
+//! snapshots leave out the transcripts of the others and report the states to the device.
 
+use b4hub_core::change::WindowEntry;
 use b4hub_core::entitlements::{Allowance, HISTORY_SERVED_BYTES, HISTORY_SERVED_DAYS};
 use b4hub_core::window::{cutoff, served, Candidate};
 use sqlx::postgres::PgConnection;
@@ -95,6 +97,58 @@ pub async fn numbers(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Vec<ThreadN
     .await?;
     tx.commit().await?;
     Ok(numbers)
+}
+
+/// The user's threads whose state changed after `after` and by `through`, with their state now, by
+/// thread id: what a pull reports. Inside the caller's tenant transaction.
+pub(crate) async fn changed_between(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    after: i64,
+    through: i64,
+) -> Result<Vec<WindowEntry>> {
+    let rows = sqlx::query_as(
+        "SELECT thread_id, served, transcript_bytes > 0 FROM thread_window \
+         WHERE org_id = $1 AND user_id = $2 AND changed_seq > $3 AND changed_seq <= $4 \
+         ORDER BY thread_id COLLATE \"C\"",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .bind(after)
+    .bind(through)
+    .fetch_all(conn)
+    .await?;
+    Ok(entries(rows))
+}
+
+/// The user's threads whose transcript is withheld, by thread id: what a snapshot lists. Inside
+/// the caller's tenant transaction.
+pub(crate) async fn withheld_entries(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> Result<Vec<WindowEntry>> {
+    let rows = sqlx::query_as(
+        "SELECT thread_id, served, transcript_bytes > 0 FROM thread_window \
+         WHERE org_id = $1 AND user_id = $2 AND NOT served ORDER BY thread_id COLLATE \"C\"",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_all(conn)
+    .await?;
+    Ok(entries(rows))
+}
+
+/// Rows of `(thread_id, served, has_transcript)` as they are sent.
+fn entries(rows: Vec<(String, bool, bool)>) -> Vec<WindowEntry> {
+    rows.into_iter()
+        .map(|(thread_id, served, has_transcript)| WindowEntry {
+            thread_id,
+            served,
+            has_transcript,
+        })
+        .collect()
 }
 
 /// What [`decide`] reads of one thread.

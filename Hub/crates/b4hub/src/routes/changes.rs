@@ -226,8 +226,10 @@ fn number<T: std::str::FromStr>(name: &str, value: &str) -> Result<T, ApiError> 
         .map_err(|_| ApiError::invalid_request(format!("{name} must be a whole number")))
 }
 
-/// Runs `query` and, when it returns an empty page and `wait` is not zero, waits for a push to
-/// the org (or `wait`, or shutdown) and runs `query` once more.
+/// Runs `query` and, when it returns a page with nothing to report and `wait` is not zero, waits
+/// for a push to the org (or `wait`, or shutdown) and runs `query` once more. A page without
+/// changes is still news when a thread's state changed, or when more follows it: everything in it
+/// was withheld.
 ///
 /// The wake-up future is taken *before* the first query, which is what closes the lost-wakeup
 /// gap: a push that commits after that point either is seen by the query or completes the
@@ -246,7 +248,8 @@ where
 {
     let notified = notifier.notified(org);
     let page = query().await?;
-    if !page.changes.is_empty() || wait.is_zero() || shutdown.is_triggered() {
+    let news = !page.changes.is_empty() || !page.window.is_empty() || page.more;
+    if news || wait.is_zero() || shutdown.is_triggered() {
         return Ok(page);
     }
     let mut stopping = shutdown.subscribe();
@@ -285,7 +288,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
-    use b4hub_core::change::{ChangeOp, StoredChange};
+    use b4hub_core::change::{ChangeOp, StoredChange, WindowEntry};
 
     use super::*;
 
@@ -296,6 +299,7 @@ mod tests {
             changes: vec![],
             next: 0,
             more: false,
+            window: vec![],
         }
     }
 
@@ -315,6 +319,7 @@ mod tests {
             }],
             next: 1,
             more: false,
+            window: vec![],
         }
     }
 
@@ -371,6 +376,37 @@ mod tests {
         .await
         .unwrap();
         assert_eq!((page.changes.len(), calls.load(Ordering::SeqCst)), (0, 2));
+    }
+
+    /// A page can hold no change and still be news: everything in it was withheld and more
+    /// follows, or only a thread's state changed.
+    #[tokio::test]
+    async fn an_empty_page_with_more_or_a_state_change_returns_without_waiting() {
+        let (notifier, shutdown, org) =
+            (Notifier::default(), Shutdown::default(), Uuid::from_u128(7));
+        let more = Page {
+            more: true,
+            ..empty()
+        };
+        let state_change = Page {
+            window: vec![WindowEntry {
+                thread_id: "t".into(),
+                served: false,
+                has_transcript: true,
+            }],
+            ..empty()
+        };
+        for expected in [more, state_change] {
+            let calls = AtomicUsize::new(0);
+            let page = long_poll(&notifier, org, WAIT, &shutdown, || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, Infallible>(expected.clone()) }
+            })
+            .await
+            .unwrap();
+            assert_eq!(page, expected);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
     }
 
     #[tokio::test]

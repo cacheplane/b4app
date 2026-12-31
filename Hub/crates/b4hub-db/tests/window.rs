@@ -4,13 +4,13 @@
 
 mod common;
 
-use b4hub_core::change::Change;
+use b4hub_core::change::{Change, Page, StoredChange, WindowEntry};
 use b4hub_core::entitlements::{Allowance, HISTORY_SERVED_BYTES, HISTORY_SERVED_DAYS};
 use b4hub_core::window::cutoff;
 use b4hub_db::accounts::{self, Deletion, DeviceSpec, Identity, Principal, SealedAppleTokens};
 use b4hub_db::devices::{self, AuthedDevice, Platform};
 use b4hub_db::window::{self, ThreadNumbers, Transition, WindowDrift};
-use b4hub_db::{changes, entitlements, Db};
+use b4hub_db::{changes, entitlements, snapshot, Db};
 use common::{delete, enrolled, enrolled_as, enrolled_in, insert, migrated, update};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -771,4 +771,284 @@ async fn recompute_ages_a_thread_out(pool: PgPool) {
     // Every user of the org is decided.
     assert!(!state(&admin, &ada, "adas").await.0);
     assert!(!state(&admin, &bob, "bobs").await.0);
+}
+
+// ---- What pulls and snapshots leave out ----
+
+/// A turn of `thread`, as old as the thread [`aged`] makes, so it is not new activity.
+fn aged_turn(seq: i64, id: &str, thread: &str, now: i64, days: u64) -> Change {
+    let at = cutoff(now, days);
+    let row = json!({"id": id, "threadId": thread, "createdAt": at, "updatedAt": at});
+    insert(seq, "turns", id, row)
+}
+
+/// A user with a limit of 30 days and two threads, each with a turn and an item: `new`, and `old`,
+/// which is withheld. Returns the Mac that pushed them and the time they are dated from.
+async fn one_withheld(admin: &Db, app: &Db) -> (AuthedDevice, i64) {
+    let mac = enrolled(admin, app, "ada").await;
+    let now = now();
+    let mut batch = aged(1, "old", now, 40);
+    batch.push(aged_turn(4, "turn-old", "old", now, 40));
+    batch.extend(aged(5, "new", now, 1));
+    batch.push(aged_turn(8, "turn-new", "new", now, 1));
+    push(app, &mac, &batch).await;
+    assign(admin, &mac, HISTORY_SERVED_DAYS, 30).await;
+    assert_eq!(decide(app, &mac, now).await, [to("old", false)]);
+    (mac, now)
+}
+
+async fn pull(app: &Db, who: &AuthedDevice, after: i64) -> Page {
+    changes::pull(app, who, after, 1000).await.unwrap()
+}
+
+/// The row ids of the changes of `table`, in order.
+fn ids<'a>(changes: &'a [StoredChange], table: &str) -> Vec<&'a str> {
+    changes
+        .iter()
+        .filter(|change| change.table == table)
+        .map(|change| change.row_id.as_str())
+        .collect()
+}
+
+fn entry(thread: &str, served: bool, has_transcript: bool) -> WindowEntry {
+    WindowEntry {
+        thread_id: thread.into(),
+        served,
+        has_transcript,
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_withheld_threads_items_are_left_out_of_a_pull(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, _) = one_withheld(&admin, &app).await;
+    // An update and a delete do not name the thread, and are left out all the same.
+    push(
+        &app,
+        &mac,
+        &[
+            update(9, "displayItems", "item-old", "payload", Some(json!("x"))),
+            item(10, "gone-old", "old", json!("text")),
+            delete(11, "displayItems", "gone-old"),
+            item(12, "gone-new", "new", json!("text")),
+            delete(13, "displayItems", "gone-new"),
+        ],
+    )
+    .await;
+    let phone = enrolled_as(&admin, &app, "ada", "ios").await;
+    let page = pull(&app, &phone, 0).await;
+    assert_eq!(
+        ids(&page.changes, "displayItems"),
+        ["item-new", "gone-new", "gone-new"]
+    );
+    assert_eq!(ids(&page.changes, "threads"), ["old", "new"]);
+    assert_eq!(ids(&page.changes, "turns"), ["turn-old", "turn-new"]);
+    assert!(!page.more);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_mac_is_filtered_the_same_way(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, _) = one_withheld(&admin, &app).await;
+    let phone = enrolled_as(&admin, &app, "ada", "ios").await;
+    let page = pull(&app, &mac, 0).await;
+    assert_eq!(ids(&page.changes, "displayItems"), ["item-new"]);
+    assert_eq!(page, pull(&app, &phone, 0).await);
+    assert_eq!(
+        snapshot::take(&app, &mac).await.unwrap(),
+        snapshot::take(&app, &phone).await.unwrap()
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_thread_with_no_row_is_served(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, _) = one_withheld(&admin, &app).await;
+    sqlx::query("DELETE FROM thread_window")
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    let page = pull(&app, &mac, 0).await;
+    assert_eq!(ids(&page.changes, "displayItems"), ["item-old", "item-new"]);
+    assert!(page.window.is_empty());
+    let whole = snapshot::take(&app, &mac).await.unwrap();
+    assert_eq!(
+        ids(&whole.changes, "displayItems"),
+        ["item-new", "item-old"]
+    );
+    assert!(whole.window.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_pull_carries_the_state_change(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, now) = one_withheld(&admin, &app).await;
+    // A thread nothing was ever said in is withheld too, and says so.
+    let created = cutoff(now, 40);
+    let empty = json!({"id": "empty", "connectionId": "conn-old", "createdAt": created});
+    push(&app, &mac, &[insert(9, "threads", "empty", empty)]).await;
+    let phone = enrolled_as(&admin, &app, "ada", "ios").await;
+
+    let page = pull(&app, &phone, 0).await;
+    assert_eq!(
+        page.window,
+        [entry("empty", false, false), entry("old", false, true)]
+    );
+    assert_eq!(
+        serde_json::to_value(&page).unwrap()["window"][1],
+        json!({"threadId": "old", "served": false, "hasTranscript": true})
+    );
+    let after = pull(&app, &phone, page.next).await;
+    assert!(after.changes.is_empty() && after.window.is_empty() && !after.more);
+    assert_eq!(after.next, page.next);
+
+    // Another user of the org hears nothing of it.
+    let bob = enrolled(&admin, &app, "bob").await;
+    assert!(pull(&app, &bob, 0).await.window.is_empty());
+    assert!(snapshot::take(&app, &bob).await.unwrap().window.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_restored_thread_is_reported_available(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, now) = one_withheld(&admin, &app).await;
+    let phone = enrolled_as(&admin, &app, "ada", "ios").await;
+    let cursor = pull(&app, &phone, 0).await.next;
+
+    push(&app, &mac, &[aged_turn(9, "turn-2", "old", now, 0)]).await;
+    let page = pull(&app, &phone, cursor).await;
+    assert_eq!(page.window, [entry("old", true, true)]);
+    assert_eq!(ids(&page.changes, "turns"), ["turn-2"]);
+
+    // A snapshot already holds the transcript, so neither it nor a pull after it reports the
+    // thread again.
+    let whole = snapshot::take(&app, &phone).await.unwrap();
+    assert_eq!(
+        ids(&whole.changes, "displayItems"),
+        ["item-new", "item-old"]
+    );
+    assert!(whole.window.is_empty());
+    assert!(pull(&app, &phone, whole.next).await.window.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn removing_the_limit_reports_every_withheld_thread_available(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, now) = one_withheld(&admin, &app).await;
+    let cursor = pull(&app, &mac, 0).await.next;
+    entitlements::remove(&admin, mac.org_id, Some(mac.user_id), HISTORY_SERVED_DAYS)
+        .await
+        .unwrap();
+    decide(&app, &mac, now).await;
+    assert_eq!(
+        pull(&app, &mac, cursor).await.window,
+        [entry("old", true, true)]
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_page_that_filters_to_nothing_still_advances(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, _) = one_withheld(&admin, &app).await;
+    let start = pull(&app, &mac, 0).await.next;
+    push(
+        &app,
+        &mac,
+        &[
+            item(9, "more-1", "old", json!("text")),
+            item(10, "more-2", "old", json!("text")),
+            item(11, "more-3", "new", json!("text")),
+        ],
+    )
+    .await;
+    let phone = enrolled_as(&admin, &app, "ada", "ios").await;
+
+    let page = changes::pull(&app, &phone, start, 2).await.unwrap();
+    assert!(page.changes.is_empty() && page.window.is_empty());
+    assert!(page.more);
+    assert_eq!(page.next, common::max_hub_seq(&app, &mac).await - 1);
+    let rest = changes::pull(&app, &phone, page.next, 2).await.unwrap();
+    assert_eq!(ids(&rest.changes, "displayItems"), ["more-3"]);
+    assert!(!rest.more);
+
+    // A page that loses only its last change passes that one too.
+    let page = changes::pull(&app, &phone, 0, 3).await.unwrap();
+    assert_eq!(ids(&page.changes, "threads"), ["old"]);
+    assert!(page.more);
+    assert!(page.next > page.changes.last().unwrap().hub_seq);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_state_change_waits_for_the_page_that_reaches_it(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, _) = one_withheld(&admin, &app).await;
+    push(&app, &mac, &[item(9, "item-2", "new", json!("text"))]).await;
+    let stamp = state(&admin, &mac, "old").await.1.unwrap();
+
+    let first = changes::pull(&app, &mac, 0, 4).await.unwrap();
+    assert!(first.more && first.next < stamp);
+    assert!(first.window.is_empty());
+    let rest = pull(&app, &mac, first.next).await;
+    assert_eq!(rest.window, [entry("old", false, true)]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn next_covers_a_state_change_newer_than_every_change(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    let now = now();
+    assign(&admin, &d, HISTORY_SERVED_DAYS, 30).await;
+    push(&app, &d, &aged(1, "thread-1", now, 0)).await;
+    let newest = common::max_hub_seq(&app, &d).await;
+    assert!(pull(&app, &d, newest).await.window.is_empty());
+
+    window::recompute(&app, d.org_id, now + 31 * 86_400)
+        .await
+        .unwrap();
+    let stamp = state(&admin, &d, "thread-1").await.1.unwrap();
+    assert!(stamp > newest);
+    let page = pull(&app, &d, newest).await;
+    assert!(page.changes.is_empty() && !page.more);
+    assert_eq!(page.window, [entry("thread-1", false, true)]);
+    assert!(page.next >= stamp);
+    let after = pull(&app, &d, page.next).await;
+    assert!(after.changes.is_empty() && after.window.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_snapshot_leaves_out_withheld_transcripts_and_lists_them(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, now) = one_withheld(&admin, &app).await;
+    push(&app, &mac, &aged(9, "older", now, 50)).await;
+    let phone = enrolled_as(&admin, &app, "ada", "ios").await;
+    let whole = snapshot::take(&app, &phone).await.unwrap();
+    assert_eq!(ids(&whole.changes, "displayItems"), ["item-new"]);
+    assert_eq!(ids(&whole.changes, "threads"), ["new", "old", "older"]);
+    assert_eq!(ids(&whole.changes, "turns"), ["turn-new", "turn-old"]);
+    assert_eq!(
+        whole.window,
+        [entry("old", false, true), entry("older", false, true)]
+    );
+    // The snapshot is up to date with the states it lists.
+    let after = pull(&app, &phone, whole.next).await;
+    assert!(after.changes.is_empty() && after.window.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn unlimited_responses_have_no_window_field(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    push(&app, &d, &aged(1, "old", now(), 4_000)).await;
+    let page = pull(&app, &d, 0).await;
+    let whole = snapshot::take(&app, &d).await.unwrap();
+    assert_eq!(ids(&page.changes, "displayItems"), ["item-old"]);
+    assert_eq!(ids(&whole.changes, "displayItems"), ["item-old"]);
+    let newest = common::max_hub_seq(&app, &d).await;
+    assert_eq!((page.next, whole.next), (newest, newest));
+    for body in [
+        serde_json::to_value(&page).unwrap(),
+        serde_json::to_value(&whole).unwrap(),
+    ] {
+        assert!(body.get("window").is_none(), "{body}");
+    }
 }

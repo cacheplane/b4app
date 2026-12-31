@@ -12,7 +12,7 @@ use axum::Router;
 use b4hub::routes::changes::{CeilingLog, MAX_WAIT_SECS};
 use b4hub::serve::{self, AppState};
 use b4hub_core::change::Change;
-use b4hub_core::entitlements::{Allowance, STORAGE_RETAINED_BYTES};
+use b4hub_core::entitlements::{Allowance, HISTORY_SERVED_BYTES, STORAGE_RETAINED_BYTES};
 use b4hub_db::settings::Maintenance;
 use b4hub_db::{devices, entitlements, orgs, usage, window, Db};
 use http_body_util::{BodyExt, Full};
@@ -351,6 +351,63 @@ async fn an_empty_long_poll_times_out_with_an_empty_page(pool: PgPool) {
     assert!(
         elapsed >= Duration::from_millis(900) && elapsed < Duration::from_secs(3),
         "{elapsed:?}"
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_filtered_page_with_more_does_not_long_poll(pool: PgPool) {
+    let (admin, state) = migrated(&pool).await;
+    // No transcript fits, so every item is withheld.
+    entitlements::set_default(&admin, HISTORY_SERVED_BYTES, Some(Allowance::Limit(0)))
+        .await
+        .unwrap();
+    let token = token_for(&admin, &state, "blove").await;
+    let mut batch = vec![small_change(1, "conn-1")];
+    for (table, row) in [
+        ("threads", json!({"id": "t", "connectionId": "conn-1"})),
+        ("displayItems", json!({"id": "i1", "threadId": "t"})),
+        ("displayItems", json!({"id": "i2", "threadId": "t"})),
+    ] {
+        let seq = batch.len() as i64 + 1;
+        batch.push(Change {
+            table: table.into(),
+            row_id: row["id"].as_str().unwrap().into(),
+            value: Some(row),
+            ..small_change(seq, "")
+        });
+    }
+    let (status, body) = send(
+        &state,
+        "POST",
+        "/v1/changes",
+        Some(&token),
+        Some(push_body(&batch)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let started = Instant::now();
+    let poll = async |query: String| {
+        let path = format!("/v1/changes?wait=20&{query}");
+        let (status, page) = send(&state, "GET", &path, Some(&token), None).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["changes"], json!([]), "{page}");
+        page
+    };
+    // Both pages hold one withheld item: the first has more behind it, the second the state.
+    let first = poll("after=2&limit=1".into()).await;
+    assert_eq!((&first["next"], &first["more"]), (&json!(3), &json!(true)));
+    assert_eq!(first.get("window"), None);
+    let second = poll("after=3&limit=1".into()).await;
+    assert_eq!(second["more"], json!(false));
+    assert_eq!(
+        second["window"],
+        json!([{"threadId": "t", "served": false, "hasTranscript": true}])
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
     );
 }
 

@@ -9,8 +9,9 @@
 --   list threads by. The push path keeps it (`b4hub_db::window`); it is empty until then.
 -- - `transcript_bytes` is `b4hub_row_bytes` summed over the thread's `displayItems` rows that are
 --   not deleted. The `window_item` trigger keeps it in the transaction that writes the row.
--- - `served` and `changed_seq` are for the decision itself. Nothing reads them yet: every thread
---   is served.
+-- - `served` is the decision, and `changed_seq` the number, from the sequence behind
+--   `changes.hub_seq`, given to its last change; it is null for a thread that was never withheld.
+--   Pulls and snapshots leave out the `displayItems` of a thread that is not served.
 --
 -- The row is the hub's own, neither synced nor metered. It cascades from `orgs` and `users`,
 -- because a hub on the release before this one deletes an account by the tables it knows while a
@@ -35,6 +36,7 @@ CREATE TABLE thread_window (
     PRIMARY KEY (org_id, thread_id)
 );
 CREATE INDEX thread_window_by_user ON thread_window (org_id, user_id);
+CREATE INDEX thread_window_withheld ON thread_window (org_id, user_id) WHERE NOT served;
 ALTER TABLE thread_window ENABLE ROW LEVEL SECURITY;
 ALTER TABLE thread_window FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON thread_window
