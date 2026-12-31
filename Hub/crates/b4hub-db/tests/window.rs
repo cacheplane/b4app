@@ -924,6 +924,84 @@ async fn the_pull_carries_the_state_change(pool: PgPool) {
     assert!(snapshot::take(&app, &bob).await.unwrap().window.is_empty());
 }
 
+/// The thread `empty` with no items, last active 40 days before `now`, withheld by the push that
+/// carries it: as [`one_withheld`]'s Mac pushes it, as change 9.
+async fn withheld_without_items(app: &Db, mac: &AuthedDevice, now: i64) {
+    let row = json!({"id": "empty", "connectionId": "conn-old", "createdAt": cutoff(now, 40)});
+    push(app, mac, &[insert(9, "threads", "empty", row)]).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_withheld_threads_first_and_last_items_are_reported(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, now) = one_withheld(&admin, &app).await;
+    withheld_without_items(&app, &mac, now).await;
+    let first = pull(&app, &mac, 0).await;
+    assert!(first.window.contains(&entry("empty", false, false)));
+
+    // The items come in a later push than the row.
+    push(&app, &mac, &[item(10, "one", "empty", json!("text"))]).await;
+    let stamp = state(&admin, &mac, "empty").await.1.unwrap();
+    assert!(stamp > common::max_hub_seq(&app, &mac).await);
+    let second = pull(&app, &mac, first.next).await;
+    assert_eq!(second.window, [entry("empty", false, true)]);
+    assert!(second.changes.is_empty());
+
+    // More of a transcript that is known of says nothing new.
+    push(&app, &mac, &[item(11, "two", "empty", json!("text"))]).await;
+    push(&app, &mac, &[delete(12, "displayItems", "one")]).await;
+    assert_eq!(state(&admin, &mac, "empty").await, (false, Some(stamp)));
+    let third = pull(&app, &mac, second.next).await;
+    assert!(third.window.is_empty());
+
+    push(&app, &mac, &[delete(13, "displayItems", "two")]).await;
+    let fourth = pull(&app, &mac, third.next).await;
+    assert_eq!(fourth.window, [entry("empty", false, false)]);
+
+    // One that comes and goes in the same push changed nothing.
+    let stamp = state(&admin, &mac, "empty").await;
+    let batch = [
+        item(14, "three", "empty", json!("text")),
+        delete(15, "displayItems", "three"),
+    ];
+    push(&app, &mac, &batch).await;
+    assert_eq!(state(&admin, &mac, "empty").await, stamp);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_size_corrected_across_zero_is_reported(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (mac, now) = one_withheld(&admin, &app).await;
+    withheld_without_items(&app, &mac, now).await;
+    let cursor = pull(&app, &mac, 0).await.next;
+    // As a write with no tenant leaves it: the trigger counts nothing.
+    sqlx::query(
+        "INSERT INTO \"displayItems\" \
+             (org_id, user_id, device_id, owner_device_id, \"id\", \"threadId\") \
+         VALUES ($1, $2, $3, $3, 'one', 'empty')",
+    )
+    .bind(mac.org_id)
+    .bind(mac.user_id)
+    .bind(mac.device_id)
+    .execute(&admin.pool)
+    .await
+    .unwrap();
+
+    let recomputed = window::recompute(&app, mac.org_id, now).await.unwrap();
+    assert_eq!(recomputed.drift.len(), 1);
+    // It neither began nor stopped being served.
+    assert!(recomputed.transitions.is_empty());
+    let page = pull(&app, &mac, cursor).await;
+    assert_eq!(page.window, [entry("empty", false, true)]);
+
+    // A correction that does not cross zero is not news to a device.
+    let before = state(&admin, &mac, "empty").await;
+    overwrite(&admin, &mac, "empty", "transcript_bytes = 7").await;
+    let recomputed = window::recompute(&app, mac.org_id, now).await.unwrap();
+    assert_eq!(recomputed.drift.len(), 1);
+    assert_eq!(state(&admin, &mac, "empty").await, before);
+}
+
 #[sqlx::test(migrations = false)]
 async fn a_restored_thread_is_reported_available(pool: PgPool) {
     let (admin, app) = migrated(&pool).await;

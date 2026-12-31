@@ -25,8 +25,8 @@ extension MirrorStore {
   }
 
   /// Where the thread's transcript is. A thread with no state is `local`, and so is a withheld one that
-  /// never had messages: there is nothing on the Mac to read. The hub says `hasTranscript` only as a thread
-  /// is withheld, so a turn that has come since means there are messages now.
+  /// never had messages: there is nothing on the Mac to read. The hub says so again when a withheld thread
+  /// gets its first item; until then a turn is taken to mean that there are messages.
   public func historyState(threadId: String) throws -> ThreadHistoryState {
     try locked { try historyStateLocked(threadId: threadId) }
   }
@@ -44,7 +44,7 @@ extension MirrorStore {
     guard let row else { return .local }
     guard row["served"] == .integer(0) else { return .loading }
     if row["hasTranscript"] == .integer(1) { return .onMac }
-    // The hub re-sends the flag only when `served` changes, so false may be stale: a turn means messages.
+    // The turn can arrive before the hub's word that the thread has a transcript now.
     let turns = try query(#"SELECT 1 FROM "turns" WHERE "threadId" = ? LIMIT 1"#, [.text(threadId)])
     return turns.isEmpty ? .local : .onMac
   }

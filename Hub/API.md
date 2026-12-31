@@ -1306,7 +1306,7 @@ A non-numeric value for any of the three is `400 invalid_request`. Unknown param
   covers at least one change, so a page of one 2 MiB change still makes progress. The page is cut
   before withheld changes are left out, so `changes` can be short, or empty with `more` true.
 - `window` lists the threads whose transcript the hub began or stopped serving between `after` and
-  `next`. The field is absent when there are none. See *The recent window*.
+  `next`, and the withheld ones that got a first item or lost their last. The field is absent when there are none. See *The recent window*.
 
 **Long-poll.** With `wait > 0` and nothing newer than `after`, the hub holds the request until a
 push to the same org commits, `wait` seconds pass (never more than 25), or the hub begins to shut
@@ -1408,8 +1408,12 @@ when it starts.
 - `served: true`: the feed will not send the missing rows again. Fetch the transcript from
   `GET /v1/threads/{id}/transcript`.
 - `hasTranscript` says whether the hub holds a transcript for the thread, so that a withheld one is not
-  shown as a thread without messages. It is the value when the page was read; a later change to it alone
-  is not reported.
+  shown as a thread without messages. While a thread stays withheld, its first item and the deletion of
+  its last one are changes of state too, stamped like a change of `served`: the entry comes again with
+  `served: false` and the new `hasTranscript`. They are found at the end of each push, so a thread whose
+  row and first item come in separate pushes is reported twice, and in the daily pass or
+  `b4hub window recompute` when they correct a size from or to zero. Nothing else about a withheld
+  thread's items is reported.
 - A pull gives each thread's state as it is now, once, however often it changed between the cursors. So
   a device that pulls from an old cursor can get `served: true` for a thread it never saw withheld. It
   fetches the transcript all the same.

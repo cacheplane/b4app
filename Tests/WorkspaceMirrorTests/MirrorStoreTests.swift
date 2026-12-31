@@ -138,6 +138,24 @@ func change(
     #expect(try hasMessages() == false)
   }
 
+  /// The thread's row came in one push and its first item in a later one: the hub says so again.
+  @Test func aWithheldThreadThatGetsItsFirstItemIsOnTheMac() throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(fixtureAsStored().filter { ["connections", "threads"].contains($0.table) })
+    #expect(try store.turns(threadId: "thread-1").isEmpty)
+    try store.applyWindow([withheld(hasTranscript: false)])
+    #expect(try store.historyState(threadId: "thread-1") == .local)
+
+    try store.applyWindow([withheld()])
+    #expect(try store.historyState(threadId: "thread-1") == .onMac)
+    let thread = try #require(try store.thread(id: "thread-1"))
+    #expect(thread.activity?.hasMessagesWithoutTurn == true)
+    #expect(try store.owedTranscripts().isEmpty && store.outboxCount == 0)
+
+    try store.applyWindow([withheld(hasTranscript: false)])
+    #expect(try store.historyState(threadId: "thread-1") == .local)
+  }
+
   /// An entry for a thread the mirror does not hold leaves nothing, and a row goes with its thread, so a
   /// thread that arrives later under that id is not taken for a withheld one.
   @Test func aWindowEntryForAThreadNotHeldLeavesNothing() throws {

@@ -104,7 +104,7 @@ pub async fn numbers(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Vec<ThreadN
     Ok(numbers)
 }
 
-/// The user's threads whose state changed after `after` and by `through`, with their state now, by
+/// The user's threads stamped by [`decide`] after `after` and by `through`, with their state now, by
 /// thread id: what a pull reports. Inside the caller's tenant transaction.
 pub(crate) async fn changed_between(
     conn: &mut PgConnection,
@@ -381,6 +381,10 @@ pub async fn explain(
 /// returns the threads whose state changed, by id. Each change is stamped with the next number of
 /// the feed's own sequence, so the caller must hold the org's push lock.
 ///
+/// A thread that stays withheld is stamped too, though not returned, when it has gained its first
+/// item or lost its last one since its stamp: devices were told whether it has a transcript, and
+/// see nothing else of its items.
+///
 /// With neither allowance limited every thread is served, deleted ones too, as on a hub without
 /// the window. A thread with no row is not decided.
 pub async fn decide(
@@ -397,22 +401,32 @@ pub async fn decide(
         let cutoff = cutoff_of(days, now_unix_seconds);
         changed(tx, org_id, user_id, cutoff.as_deref(), bytes).await?
     };
-    if transitions.is_empty() {
-        return Ok(transitions);
+    if !transitions.is_empty() {
+        let (ids, states): (Vec<&str>, Vec<bool>) = transitions
+            .iter()
+            .map(|transition| (transition.thread_id.as_str(), transition.served))
+            .unzip();
+        sqlx::query(
+            "UPDATE thread_window w SET served = v.served, \
+                    stated_transcript = w.transcript_bytes > 0, \
+                    changed_seq = nextval(pg_get_serial_sequence('changes', 'hub_seq')) \
+             FROM unnest($2::text[], $3::boolean[]) AS v (thread_id, served) \
+             WHERE w.org_id = $1 AND w.thread_id = v.thread_id",
+        )
+        .bind(org_id)
+        .bind(ids)
+        .bind(states)
+        .execute(&mut **tx)
+        .await?;
     }
-    let (ids, states): (Vec<&str>, Vec<bool>) = transitions
-        .iter()
-        .map(|transition| (transition.thread_id.as_str(), transition.served))
-        .unzip();
     sqlx::query(
-        "UPDATE thread_window w SET served = v.served, \
+        "UPDATE thread_window SET stated_transcript = NOT stated_transcript, \
                 changed_seq = nextval(pg_get_serial_sequence('changes', 'hub_seq')) \
-         FROM unnest($2::text[], $3::boolean[]) AS v (thread_id, served) \
-         WHERE w.org_id = $1 AND w.thread_id = v.thread_id",
+         WHERE org_id = $1 AND user_id = $2 AND NOT served \
+               AND stated_transcript <> (transcript_bytes > 0)",
     )
     .bind(org_id)
-    .bind(ids)
-    .bind(states)
+    .bind(user_id)
     .execute(&mut **tx)
     .await?;
     Ok(transitions)
@@ -476,7 +490,8 @@ pub struct Recomputed {
 }
 
 /// Recomputes the row of every thread of the org from the synced rows, creating those that are
-/// missing, then decides for each user, which is how a thread leaves the window as time passes.
+/// missing, then decides for each user, which is how a thread leaves the window as time passes, and
+/// how devices hear of a withheld thread whose corrected size says it has a transcript after all.
 ///
 /// Takes the org's push lock for its one transaction, as [`crate::usage::recount`] does.
 pub async fn recompute(db: &Db, org_id: Uuid, now_unix_seconds: i64) -> Result<Recomputed> {

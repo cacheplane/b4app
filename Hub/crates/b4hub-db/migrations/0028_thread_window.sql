@@ -10,8 +10,11 @@
 -- - `transcript_bytes` is `b4hub_row_bytes` summed over the thread's `displayItems` rows that are
 --   not deleted. The `window_item` trigger keeps it in the transaction that writes the row.
 -- - `served` is the decision, and `changed_seq` the number, from the sequence behind
---   `changes.hub_seq`, given to its last change; it is null for a thread that was never withheld.
---   Pulls and snapshots leave out the `displayItems` of a thread that is not served.
+--   `changes.hub_seq`, given to the last change that devices are told of; it is null for a thread
+--   that was never withheld. Pulls and snapshots leave out the `displayItems` of a thread that is
+--   not served.
+-- - `stated_transcript` is whether `transcript_bytes` was above zero at `changed_seq`. When that
+--   stops being so for a withheld thread, the thread gets a new `changed_seq`.
 --
 -- The row is the hub's own, neither synced nor metered. It cascades from `orgs` and `users`,
 -- because a hub on the release before this one deletes an account by the tables it knows while a
@@ -26,13 +29,14 @@
 SET LOCAL lock_timeout = '10s';
 
 CREATE TABLE thread_window (
-    org_id           uuid NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
-    user_id          uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    thread_id        text NOT NULL,
-    last_activity    text NOT NULL DEFAULT '',
-    transcript_bytes bigint NOT NULL DEFAULT 0,
-    served           boolean NOT NULL DEFAULT true,
-    changed_seq      bigint,
+    org_id            uuid NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
+    user_id           uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    thread_id         text NOT NULL,
+    last_activity     text NOT NULL DEFAULT '',
+    transcript_bytes  bigint NOT NULL DEFAULT 0,
+    served            boolean NOT NULL DEFAULT true,
+    changed_seq       bigint,
+    stated_transcript boolean NOT NULL DEFAULT false,
     PRIMARY KEY (org_id, thread_id)
 );
 CREATE INDEX thread_window_by_user ON thread_window (org_id, user_id);
