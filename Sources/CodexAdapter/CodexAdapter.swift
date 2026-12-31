@@ -94,6 +94,12 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
     return .seconds(seconds)
   }
 
+  /// How long a preview may take. `B4APP_CODEX_PREVIEW_TIMEOUT` (seconds) replaces it in fixture tests, whose
+  /// fake Codex can take longer than the ordinary limit only to start on a busy Mac.
+  public static func previewTimeout(in environment: [String: String]) -> Duration {
+    seconds(environment["B4APP_CODEX_PREVIEW_TIMEOUT"]) ?? SessionPreviewBudget.timeout(for: .codex)
+  }
+
   /// Convenience for a connection whose executable was already recorded.
   public init(
     connection: Connection, environment: [String: String], clientVersion: String,
@@ -284,8 +290,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
     guard ref.importDirectory != nil, SessionPreviewBudget.validID(ref.nativeSessionId) else {
       throw SessionPreviewBudget.changed
     }
-    return try await withIsolatedServer(budget: SessionPreviewBudget.timeout(for: .codex), privateRead: true)
-    {
+    return try await withIsolatedServer(budget: Self.previewTimeout(in: environment), privateRead: true) {
       server, deadline in
       try await CodexSessionPreview(authentication: self.authentication, server: server, deadline: deadline)
         .read(ref)
@@ -318,18 +323,20 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
       handshakeTimeout: remaining)
     if privateRead { options.privateOutputLimit = 2 * 1024 * 1024 }
     let server = CodexAppServer(options: options)
+    // Shorter than `shutdownGrace`, which is for open tasks; the same variable replaces it in fixture tests.
+    let grace = Self.seconds(environment["B4APP_CODEX_SHUTDOWN_GRACE"]) ?? .seconds(2)
     return try await withTaskCancellationHandler {
       do {
         do { try await server.ensureStarted() } catch {
           throw WorkspaceError(.incompatibleVersion, "Could not start the session index reader.")
         }
         let page = try await read(server, deadline)
-        await server.close()
+        await server.close(grace: grace)
         if privateRead { try await server.validatePrivateOutput() }
         try Task.checkCancellation()
         return page
       } catch {
-        await server.close()
+        await server.close(grace: grace)
         if privateRead {
           try? await server.validatePrivateOutput()
           // Preserve authoritative refusals even if cleanup exceeds the read budget.
@@ -343,7 +350,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
         throw error
       }
     } onCancel: {
-      Task { await server.close() }
+      Task { await server.close(grace: grace) }
     }
   }
 

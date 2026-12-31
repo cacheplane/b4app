@@ -11,7 +11,10 @@ import WorkspaceProtocol
   func browsingNeverAdoptsAndOwnershipTracksTheCurrentThread(_ kind: ConnectionKind) async throws {
     let slow = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: slow) }
-    let h = try await Harness.start(extraEnvironment: ["FAKE_CLAUDE_SLOW_AUTH_FILE": slow.path])
+    // The fake Codex starts two processes for a preview, which can pass the ordinary three seconds on a busy Mac.
+    let h = try await Harness.start(extraEnvironment: [
+      "FAKE_CLAUDE_SLOW_AUTH_FILE": slow.path, "B4APP_CODEX_PREVIEW_TIMEOUT": "60",
+    ])
     do {
       let c = try await (kind == .codex ? h.addCodex() : h.addClaude())
       let db = h.coordinator.database
@@ -49,7 +52,9 @@ import WorkspaceProtocol
         expectedNativeScope: try #require(c.nativeScope))
       // Two successful scope probes can take longer than four seconds together.
       if kind == .claude { try Data().write(to: slow) }
-      let result = try await h.client.request(ThreadPreview.self, preview)
+      // The client waits longer than the preview may take, so its own limit never ends the read first.
+      let result = try await h.client.request(
+        ThreadPreview.self, preview, options: .init(timeout: .seconds(70)))
       if kind == .claude { try FileManager.default.removeItem(at: slow) }
       #expect(
         result
@@ -107,7 +112,17 @@ import WorkspaceProtocol
   }
 
   @Test func knownWriterSurvivesPreviewShutdownTimeout() async throws {
-    let h = try await Harness.start(extraEnvironment: ["FAKE_CODEX_SLOW_BUSY": "1"])
+    // The limit starts just after the adapter is made. The fake says "active" 6 s later, however long it took to
+    // start, and closing it then takes 10 s unless the limit cuts it short. So the starts have 6 s, the refusal is
+    // known 4 s before the limit, and the limit comes 6 s before the close would end by itself.
+    let limit = 10.0
+    let h = try await Harness.start(
+      extraEnvironment: ["B4APP_CODEX_PREVIEW_TIMEOUT": "\(limit)", "B4APP_CODEX_SHUTDOWN_GRACE": "10"],
+      adapterFactory: { connection, environment, version, secrets in
+        var environment = environment
+        environment["FAKE_CODEX_SLOW_BUSY"] = "\(Date().timeIntervalSince1970 + limit - 4)"
+        return try SessionService.defaultAdapterFactory(connection, environment, version, secrets)
+      })
     do {
       let c = try await h.addCodex()
       try FileManager.default.createDirectory(atPath: h.workDir, withIntermediateDirectories: true)
@@ -116,10 +131,13 @@ import WorkspaceProtocol
         workingDirectory: SessionService.canonicalDirectory(h.workDir),
         expectedAccountId: h.coordinator.scope.account.id, expectedProfileRevision: c.profileRevision,
         expectedNativeScope: try #require(c.nativeScope))
+      let asked = ContinuousClock.now
       let error = await #expect(throws: WorkspaceError.self) {
-        try await h.client.request(ThreadPreview.self, params, options: .init(timeout: .seconds(10)))
+        try await h.client.request(ThreadPreview.self, params, options: .init(timeout: .seconds(30)))
       }
       #expect(error?.details?["reason"] == "native_session_busy")
+      // An earlier end means the close was over before the limit, which then cut nothing short.
+      #expect(ContinuousClock.now - asked >= .seconds(limit))
     } catch {
       await h.stop()
       throw error
@@ -127,13 +145,17 @@ import WorkspaceProtocol
     await h.stop()
   }
 
-  /// Claude's account is asked for twice around a read, 2.2 s each time here, so its preview is still being read
-  /// when the owner has moved on. Left alone it would end with the session's words.
+  /// The fake Claude answers an account check with an email it reads from a file, here a pipe nobody writes to, so
+  /// its preview is still being read when the owner has moved on. Left alone it would end only at its time limit.
   @Test(arguments: ["preview", "list"])
   func movingOnStopsThePreviewBeingRead(_ next: String) async throws {
-    let slow = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: slow) }
-    let h = try await Harness.start(extraEnvironment: ["FAKE_CLAUDE_SLOW_AUTH_FILE": slow.path])
+    let email = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: email) }
+    try Data("owner@example.com".utf8).write(to: email)
+    // Codex's ordinary 3 s can go by on a busy Mac while its fake only starts.
+    let h = try await Harness.start(extraEnvironment: [
+      "FAKE_CLAUDE_EMAIL_FILE": email.path, "B4APP_CODEX_PREVIEW_TIMEOUT": "60",
+    ])
     let side = try await UnixSocketTransport.client(path: h.coordinator.paths.socketPath)
     do {
       let (claude, codex) = (try await h.addClaude(), try await h.addCodex())
@@ -154,12 +176,15 @@ import WorkspaceProtocol
           ThreadPreview.self,
           .init(
             connectionId: c.id, nativeSessionId: id, workingDirectory: cwd, expectedAccountId: account,
-            expectedProfileRevision: c.profileRevision, expectedNativeScope: try #require(c.nativeScope)))
+            expectedProfileRevision: c.profileRevision, expectedNativeScope: try #require(c.nativeScope)),
+          options: .init(timeout: .seconds(90)))
       }
       let sessions = h.coordinator.scope.sessions
-      try Data().write(to: slow)
-      let left = Task { try await preview(claude, with: side) }
-      let deadline = ContinuousClock.now + .seconds(10)
+      try FileManager.default.removeItem(at: email)
+      try #require(mkfifo(email.path, 0o600) == 0)
+      let began = ContinuousClock.now
+      let left = Task { (try await preview(claude, with: side), ContinuousClock.now) }
+      let deadline = began + .seconds(10)
       while await sessions.preview == nil {
         try #require(ContinuousClock.now < deadline)
         try await Task.sleep(for: .milliseconds(10))
@@ -179,8 +204,12 @@ import WorkspaceProtocol
         }
       }
       #expect(busy?.details?["reason"] == (next == "preview" ? "preview_busy" : "discovery_busy"))
-      #expect(try await left.value == .unavailable)
-      try FileManager.default.removeItem(at: slow)
+      let (result, ended) = try await left.value
+      #expect(result == .unavailable)
+      // Its own time limit ends it with the same result, but no sooner than this.
+      #expect(ended - began < SessionPreviewBudget.timeout(for: .claude))
+      try FileManager.default.removeItem(at: email)
+      try Data("owner@example.com".utf8).write(to: email)
       // Asked again, as the sheet does.
       if next == "preview" {
         #expect(

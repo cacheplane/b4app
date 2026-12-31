@@ -180,6 +180,8 @@
       await model.disconnect()
     }
 
+    /// The preview's two limits, its client's and its request's, run on a clock the test moves, so a busy Mac
+    /// cannot end them.
     @Test func claudePreviewSurvivesSlowAccountChecks() async throws {
       let scan = ScriptedTransport(guardedImport: 1, preview: 1)
       scan.script(
@@ -192,15 +194,21 @@
       let reader = ScriptedTransport(guardedImport: 1, preview: 1)
       reader.script(.threadPreview, [.hold])
       let clock = TestClock()
+      let limits = TestClock()
       let (model, b) = try await browser([scan, reader], clock: clock)
+      b.limitClock = limits
       b.chosen = [claude.id]
       b.show()
       try await waitUntil("settled Claude row", timeout: .seconds(15)) {
         b.selected != nil && clock.sleepingCount > 0
       }
       clock.advance(by: .milliseconds(250))
-      try await waitUntil("preview", timeout: .seconds(15)) { reader.heldCount(.threadPreview) == 1 }
-      try await Task.sleep(for: .milliseconds(3250))
+      try await waitUntil("preview", timeout: .seconds(15)) {
+        reader.heldCount(.threadPreview) == 1 && limits.sleepingCount == 2
+      }
+      // A limit that is over leaves the clock at once. Codex's would be, and both of Claude's still run.
+      limits.advance(by: SessionPreviewBudget.clientTimeout(for: .codex))
+      #expect(limits.sleepingCount == 2)
       let pair = PreviewText.pair("question", "reply")
       reader.release(.threadPreview, with: try reply(pair))
       try await waitUntil("preview result", timeout: .seconds(15)) { b.preview != nil }

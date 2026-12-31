@@ -169,6 +169,8 @@ jobs:
   # compiled with the old layout, and the test process exited with signal 5.
   # v11: D-410 gave ThreadActivity a plan's progress. A restored v10 build reused test objects
   # compiled against the old layout, and the test process exited with signal 11, as at v7.
+  # v12: RequestOptions gained a clock. A restored v11 build reused WorkspaceMirrorTests' objects,
+  # compiled against the old layout, and the test process exited with signal 11.
   package:
     name: Swift package tests
     runs-on: macos-26
@@ -199,8 +201,8 @@ jobs:
           path: |
             .build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-v11-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
-          restore-keys: spm-v11-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
+          key: spm-v12-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          restore-keys: spm-v12-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
       - &format-lint
         name: Format lint
         run: swift format lint --strict --recursive Sources Tests Apps Package.swift
@@ -240,7 +242,7 @@ jobs:
           path: |
             .build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-v11-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          key: spm-v12-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
       # The parser's and the code colouring's linearity checks (ParserTimingTests,
       # CodeColouringTimingTests) compare CPU times, so they run only with
       # B4APP_TIMING, in a process of their own after the others, with no other test running.
