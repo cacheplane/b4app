@@ -105,7 +105,7 @@ An unlimited `servedDays` makes every thread a candidate. An unlimited `servedBy
 
 A thread larger than the whole budget is never served and always loads from the Mac.
 
-**Stability.** A thread already served is not withdrawn merely because a newer thread grew; it is withdrawn when it stops being a candidate, or when the served set is over budget and it is the last in the order. The builder chooses the margin; the requirement is the anti-goal above.
+**Stability.** The rule is a pure function of the inputs: the same threads, sizes, pins and clock always give the same set, so nothing changes between pushes unless an input crosses a threshold. It keeps no memory of the previous set. That is deliberate (amended 2026-12-30 during the build): a rule that preferred already-served threads would keep older threads on the phone ahead of a newly pinned or newly active one, against the owner's order of pinned first, then newest first. The cost is that when a newer thread grows, a thread in the middle of the order can be withdrawn and a smaller, older one served in its place. Each such change costs the phone one delete or one refetch, once per threshold crossed.
 
 ### When the set is decided
 
