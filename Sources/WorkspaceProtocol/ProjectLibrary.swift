@@ -116,17 +116,18 @@ public enum ProjectUsage: WorkspaceCommand {
   public static let method = Method.projectUsage
 }
 
+/// An absent limit means the account has none.
 public struct ProjectUsageSummary: Codable, Sendable, Equatable {
   public let projectCount: Int
-  public let projectLimit: Int
+  public let projectLimit: Int?
   public let storedBytes: Int
-  public let storageLimitBytes: Int
+  public let storageLimitBytes: Int?
   public let queuedJobs: Int
   public let inFlightJobs: Int
   public let cleanupPending: Int
 
   public init(
-    projectCount: Int, projectLimit: Int, storedBytes: Int, storageLimitBytes: Int,
+    projectCount: Int, projectLimit: Int?, storedBytes: Int, storageLimitBytes: Int?,
     queuedJobs: Int, inFlightJobs: Int, cleanupPending: Int
   ) {
     self.projectCount = projectCount

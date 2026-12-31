@@ -323,6 +323,26 @@ final class TokenSequence: @unchecked Sendable {
     )
     #expect(try await api.projectUsage().storedBytes == 64)
     #expect(recorder.all.last?.request.url?.path == "/v1/projects/usage")
+    let counts = #""projectCount":12,"storedBytes":4096,"queuedJobs":0,"inFlightJobs":0,"cleanupPending":0"#
+    for (limits, count, bytes) in [
+      (#","projectLimit":null,"storageLimitBytes":null"#, nil, nil),
+      ("", nil, nil),
+      (#","projectLimit":32,"storageLimitBytes":null"#, 32, nil),
+      (#","projectLimit":null,"storageLimitBytes":8192"#, nil, 8192),
+      (#","projectLimit":0,"storageLimitBytes":0"#, 0, 0),
+    ] as [(String, Int?, Int?)] {
+      answer(200, "{\(counts)\(limits)}")
+      let usage = try await api.projectUsage()
+      #expect(usage.projectLimit == count && usage.storageLimitBytes == bytes)
+      #expect(usage.projectCount == 12 && usage.storedBytes == 4096)
+    }
+    for limits in [
+      #""projectLimit":-1,"storageLimitBytes":4096"#, #""projectLimit":null,"storageLimitBytes":-1"#,
+    ] {
+      answer(200, "{\(counts),\(limits)}")
+      let refused = await #expect(throws: HubError.self) { try await api.projectUsage() }
+      #expect(refused?.code == "transport")
+    }
 
     for stale in [
       receipt.replacingOccurrences(of: id.uuidString, with: UUID().uuidString),

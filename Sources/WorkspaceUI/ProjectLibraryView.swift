@@ -144,10 +144,7 @@
         if let issue = session.usageIssue {
           Text(issue).llaSmallMuted()
         } else if let usage = session.usage {
-          Text(
-            "\(usage.projectCount) of \(usage.projectLimit) projects · \(bytes(usage.storedBytes)) of \(bytes(usage.storageLimitBytes)) stored"
-          )
-          .llaSmall()
+          Text(verbatim: Self.stored(usage)).llaSmall()
           Text(
             "Last check · \(usage.queuedJobs) queued · \(usage.inFlightJobs) in progress · \(usage.cleanupPending) pending cleanup"
           )
@@ -156,7 +153,16 @@
       }
     }
 
-    private func bytes(_ value: Int) -> String {
+    /// What the account stores, against each limit it has.
+    static func stored(_ usage: ProjectUsageSummary) -> String {
+      let count = usage.projectCount.formatted()
+      let projects = usage.projectLimit.map { "\(count) of \($0.formatted())" } ?? count
+      let used = bytes(usage.storedBytes)
+      let storage = usage.storageLimitBytes.map { "\(used) of \(bytes($0))" } ?? used
+      return "\(projects) projects · \(storage) stored"
+    }
+
+    private static func bytes(_ value: Int) -> String {
       ByteCountFormatter.string(fromByteCount: Int64(value), countStyle: .file)
     }
   }
