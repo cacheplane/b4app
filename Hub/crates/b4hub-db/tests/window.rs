@@ -1,15 +1,17 @@
 //! Each thread's last activity and transcript size (`thread_window`): what the trigger and the
-//! push path record, and the backfill, against a real PostgreSQL. Run with
-//! `source <(./scripts/test-db.sh)` first; `#[sqlx::test]` creates one database per test.
+//! push path record, the backfill, and which threads are then served, against a real PostgreSQL.
+//! Run with `source <(./scripts/test-db.sh)` first; `#[sqlx::test]` creates one database per test.
 
 mod common;
 
 use b4hub_core::change::Change;
+use b4hub_core::entitlements::{Allowance, HISTORY_SERVED_BYTES, HISTORY_SERVED_DAYS};
+use b4hub_core::window::cutoff;
 use b4hub_db::accounts::{self, Deletion, DeviceSpec, Identity, Principal, SealedAppleTokens};
 use b4hub_db::devices::{self, AuthedDevice, Platform};
-use b4hub_db::window::{self, ThreadNumbers};
-use b4hub_db::{changes, Db};
-use common::{delete, enrolled, enrolled_in, insert, migrated, update};
+use b4hub_db::window::{self, ThreadNumbers, Transition, WindowDrift};
+use b4hub_db::{changes, entitlements, Db};
+use common::{delete, enrolled, enrolled_as, enrolled_in, insert, migrated, update};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
@@ -406,4 +408,367 @@ async fn deleting_the_org_removes_it(pool: PgPool) {
         1
     );
     assert_eq!(numbers(&app, &kept).await.len(), 1);
+}
+
+// ---- Which threads are served ----
+
+/// Now, in Unix seconds. A push decides by the real clock, so the tests that push against a limit
+/// of days date their rows from it.
+fn now() -> i64 {
+    let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    i64::try_from(elapsed.unwrap().as_secs()).unwrap()
+}
+
+/// The thread `id`, on a connection of its own, last active `days` before `now` and holding one
+/// item, as changes `seq` to
+/// `seq + 2`.
+fn aged(seq: i64, id: &str, now: i64, days: u64) -> Vec<Change> {
+    let created = cutoff(now, days);
+    let connection = format!("conn-{id}");
+    let row = json!({"id": id, "connectionId": connection, "createdAt": created});
+    vec![
+        insert(seq, "connections", &connection, json!({"id": connection})),
+        insert(seq + 1, "threads", id, row),
+        item(seq + 2, &format!("item-{id}"), id, json!("text")),
+    ]
+}
+
+async fn assign(admin: &Db, who: &AuthedDevice, key: &str, value: i64) {
+    let value = Allowance::from_stored(Some(value));
+    entitlements::assign(admin, who.org_id, Some(who.user_id), key, value, None, None)
+        .await
+        .unwrap();
+}
+
+async fn decide(app: &Db, who: &AuthedDevice, now: i64) -> Vec<Transition> {
+    let mut tx = app.tenant_tx(who.org_id).await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('b4hub.changes:' || $1, 0))")
+        .bind(who.org_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let transitions = window::decide(&mut tx, who.org_id, who.user_id, now)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    transitions
+}
+
+fn to(thread: &str, served: bool) -> Transition {
+    Transition {
+        thread_id: thread.into(),
+        served,
+    }
+}
+
+/// Every thread of the user as `(id, served, changed_seq)`, by id.
+async fn states(admin: &Db, who: &AuthedDevice) -> Vec<(String, bool, Option<i64>)> {
+    sqlx::query_as(
+        "SELECT thread_id, served, changed_seq FROM thread_window \
+         WHERE org_id = $1 AND user_id = $2 ORDER BY thread_id COLLATE \"C\"",
+    )
+    .bind(who.org_id)
+    .bind(who.user_id)
+    .fetch_all(&admin.pool)
+    .await
+    .unwrap()
+}
+
+/// Whether the thread `id` is served, and the sequence of its last change of state.
+async fn state(admin: &Db, who: &AuthedDevice, id: &str) -> (bool, Option<i64>) {
+    states(admin, who)
+        .await
+        .into_iter()
+        .find(|(thread, _, _)| thread == id)
+        .map(|(_, served, seq)| (served, seq))
+        .unwrap_or_else(|| panic!("{id} has no row"))
+}
+
+/// Overwrites one column of the thread's row, as the superuser.
+async fn overwrite(admin: &Db, who: &AuthedDevice, id: &str, assignment: &str) {
+    let changed = sqlx::query(&format!(
+        "UPDATE thread_window SET {assignment} WHERE org_id = $1 AND thread_id = $2"
+    ))
+    .bind(who.org_id)
+    .bind(id)
+    .execute(&admin.pool)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_item_fills_in_an_unknown_activity(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    push(&app, &d, &thread(1, "thread-1")).await;
+    for change in [
+        item(3, "item-1", "thread-1", json!("text")),
+        // Neither of these names the thread.
+        update(4, "displayItems", "item-1", "payload", Some(json!("more"))),
+        delete(5, "displayItems", "item-1"),
+    ] {
+        overwrite(&admin, &d, "thread-1", "last_activity = ''").await;
+        push(&app, &d, &[change]).await;
+        assert_eq!(of(&app, &d, "thread-1").await.last_activity, at(0));
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn nothing_set_stamps_nothing(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    let now = now();
+    push(&app, &d, &aged(1, "old", now, 4_000)).await;
+    push(&app, &d, &aged(4, "new", now, 0)).await;
+    // Not even a deleted thread: with no limit nothing differs from a hub without the window.
+    push(&app, &d, &aged(7, "deleted", now, 0)).await;
+    push(&app, &d, &[delete(10, "threads", "deleted")]).await;
+    assert_eq!(
+        states(&admin, &d).await,
+        ["deleted", "new", "old"].map(|id| (id.to_string(), true, None))
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_push_over_the_budget_withholds_the_tail(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    let now = now();
+    push(&app, &d, &aged(1, "a", now, 3)).await;
+    let size = of(&app, &d, "a").await.transcript_bytes;
+    assign(&admin, &d, HISTORY_SERVED_BYTES, size * 5 / 2).await;
+
+    let mut batch = aged(4, "b", now, 2);
+    batch.extend(aged(7, "c", now, 1));
+    push(&app, &d, &batch).await;
+    let (served, seq) = state(&admin, &d, "a").await;
+    assert!(!served);
+    assert!(seq.unwrap() > common::max_hub_seq(&app, &d).await);
+    assert_eq!(state(&admin, &d, "b").await, (true, None));
+    assert_eq!(state(&admin, &d, "c").await, (true, None));
+    // The sequence is the feed's own, so the next change comes after the stamp.
+    push(&app, &d, &[item(10, "item-2", "c", json!("text"))]).await;
+    assert!(common::max_hub_seq(&app, &d).await > seq.unwrap());
+}
+
+#[sqlx::test(migrations = false)]
+async fn activity_on_an_older_thread_restores_it_in_that_push(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    let now = now();
+    push(&app, &d, &aged(1, "thread-1", now, 40)).await;
+    assign(&admin, &d, HISTORY_SERVED_DAYS, 30).await;
+    assert_eq!(decide(&app, &d, now).await, [to("thread-1", false)]);
+    let (served, withheld_at) = state(&admin, &d, "thread-1").await;
+    assert!(!served);
+
+    let today = cutoff(now, 0);
+    let turn = json!({
+        "id": "turn-1", "threadId": "thread-1", "createdAt": today, "updatedAt": today,
+    });
+    push(&app, &d, &[insert(4, "turns", "turn-1", turn)]).await;
+    let (served, restored_at) = state(&admin, &d, "thread-1").await;
+    assert!(served);
+    assert!(restored_at > withheld_at);
+    assert!(restored_at.unwrap() > common::max_hub_seq(&app, &d).await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_pin_from_the_phone_restores_when_it_fits_and_not_when_it_does_not(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let mac = enrolled(&admin, &app, "ada").await;
+    let phone = enrolled_as(&admin, &app, "ada", "ios").await;
+    let now = now();
+    push(&app, &mac, &aged(1, "small", now, 40)).await;
+    push(&app, &mac, &aged(4, "large", now, 40)).await;
+    let more = item(7, "item-2", "large", json!("x".repeat(4_000)));
+    push(&app, &mac, &[more]).await;
+    let size = of(&app, &mac, "small").await.transcript_bytes;
+    assign(&admin, &mac, HISTORY_SERVED_DAYS, 30).await;
+    assign(&admin, &mac, HISTORY_SERVED_BYTES, size * 2).await;
+    assert_eq!(
+        decide(&app, &mac, now).await,
+        [to("large", false), to("small", false)]
+    );
+    let large = state(&admin, &mac, "large").await;
+
+    let pin = |seq, id| update(seq, "threads", id, "pinned", Some(json!(true)));
+    push(&app, &phone, &[pin(1, "small")]).await;
+    assert!(state(&admin, &mac, "small").await.0);
+    push(&app, &phone, &[pin(2, "large")]).await;
+    assert_eq!(state(&admin, &mac, "large").await, large);
+    assert!(state(&admin, &mac, "small").await.0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_user_deleted_thread_is_withheld(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    let now = now();
+    assign(&admin, &d, HISTORY_SERVED_DAYS, 30).await;
+    push(&app, &d, &aged(1, "by-user", now, 0)).await;
+    push(&app, &d, &aged(4, "by-hub", now, 0)).await;
+    push(&app, &d, &aged(7, "kept", now, 0)).await;
+    assert!(states(&admin, &d)
+        .await
+        .iter()
+        .all(|(_, served, _)| *served));
+
+    let deleted_at = Some(json!(cutoff(now, 0)));
+    push(
+        &app,
+        &d,
+        &[
+            update(10, "threads", "by-user", "userDeletedAt", deleted_at),
+            delete(11, "threads", "by-hub"),
+        ],
+    )
+    .await;
+    assert!(!state(&admin, &d, "by-user").await.0);
+    assert!(!state(&admin, &d, "by-hub").await.0);
+    assert_eq!(state(&admin, &d, "kept").await, (true, None));
+}
+
+#[sqlx::test(migrations = false)]
+async fn removing_the_assignment_restores_everything_on_the_next_decide(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    let now = now();
+    push(&app, &d, &aged(1, "old", now, 40)).await;
+    push(&app, &d, &aged(4, "new", now, 0)).await;
+    push(&app, &d, &aged(7, "deleted", now, 0)).await;
+    push(&app, &d, &[delete(10, "threads", "deleted")]).await;
+    assign(&admin, &d, HISTORY_SERVED_DAYS, 30).await;
+    assert_eq!(
+        decide(&app, &d, now).await,
+        [to("deleted", false), to("old", false)]
+    );
+    let withheld_at = state(&admin, &d, "old").await.1;
+
+    entitlements::remove(&admin, d.org_id, Some(d.user_id), HISTORY_SERVED_DAYS)
+        .await
+        .unwrap();
+    // The deleted one too, or it would stay withheld from an account that has no limit.
+    assert_eq!(
+        decide(&app, &d, now).await,
+        [to("deleted", true), to("old", true)]
+    );
+    assert!(state(&admin, &d, "old").await.1 > withheld_at);
+    assert_eq!(state(&admin, &d, "new").await, (true, None));
+    assert!(decide(&app, &d, now).await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn decide_is_quiet_when_nothing_changes(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    let now = now();
+    for (seq, id, days) in [(1, "a", 40), (4, "b", 2), (7, "c", 1)] {
+        push(&app, &d, &aged(seq, id, now, days)).await;
+    }
+    let size = of(&app, &d, "a").await.transcript_bytes;
+    assign(&admin, &d, HISTORY_SERVED_DAYS, 30).await;
+    assign(&admin, &d, HISTORY_SERVED_BYTES, size * 3 / 2).await;
+    assert_eq!(
+        decide(&app, &d, now).await,
+        [to("a", false), to("b", false)]
+    );
+    let before = states(&admin, &d).await;
+    assert!(decide(&app, &d, now).await.is_empty());
+    assert_eq!(states(&admin, &d).await, before);
+}
+
+#[sqlx::test(migrations = false)]
+async fn unknown_activity_counts_as_recent(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    let now = now();
+    push(&app, &d, &aged(1, "known", now, 40)).await;
+    push(&app, &d, &aged(4, "unknown", now, 40)).await;
+    // As the trigger leaves a thread that no push on this release has refreshed.
+    overwrite(&admin, &d, "unknown", "last_activity = ''").await;
+    assign(&admin, &d, HISTORY_SERVED_DAYS, 0).await;
+    assert_eq!(decide(&app, &d, now).await, [to("known", false)]);
+    assert_eq!(state(&admin, &d, "unknown").await, (true, None));
+}
+
+#[sqlx::test(migrations = false)]
+async fn recompute_corrects_and_reports_bytes(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    let now = now();
+    push(&app, &d, &aged(1, "a", now, 1)).await;
+    push(&app, &d, &aged(4, "b", now, 1)).await;
+    push(&app, &d, &[item(7, "gone", "a", json!("deleted"))]).await;
+    push(&app, &d, &[delete(8, "displayItems", "gone")]).await;
+    let right = numbers(&app, &d).await;
+    assert!(window::recompute(&app, d.org_id, now)
+        .await
+        .unwrap()
+        .is_empty());
+
+    overwrite(&admin, &d, "a", "transcript_bytes = -7").await;
+    overwrite(&admin, &d, "b", "last_activity = ''").await;
+    assert_eq!(
+        window::recompute(&app, d.org_id, now).await.unwrap(),
+        [WindowDrift {
+            user_id: d.user_id,
+            thread_id: "a".into(),
+            recorded_bytes: -7,
+            actual_bytes: right[0].transcript_bytes,
+        }]
+    );
+    assert_eq!(numbers(&app, &d).await, right);
+    assert!(window::recompute(&app, d.org_id, now)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn recompute_creates_a_missing_row(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    let now = now();
+    push(&app, &d, &aged(1, "thread-1", now, 1)).await;
+    let right = numbers(&app, &d).await;
+    sqlx::query("DELETE FROM thread_window")
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    // Without a row the thread is not decided, whatever the limit.
+    assign(&admin, &d, HISTORY_SERVED_BYTES, 0).await;
+    assert!(decide(&app, &d, now).await.is_empty());
+    entitlements::remove(&admin, d.org_id, Some(d.user_id), HISTORY_SERVED_BYTES)
+        .await
+        .unwrap();
+
+    let drift = window::recompute(&app, d.org_id, now).await.unwrap();
+    assert_eq!(drift.len(), 1);
+    assert_eq!(drift[0].recorded_bytes, 0);
+    assert_eq!(numbers(&app, &d).await, right);
+}
+
+#[sqlx::test(migrations = false)]
+async fn recompute_ages_a_thread_out(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = enrolled(&admin, &app, "ada").await;
+    let bob = enrolled(&admin, &app, "bob").await;
+    let now = now();
+    for (who, id) in [(&ada, "adas"), (&bob, "bobs")] {
+        assign(&admin, who, HISTORY_SERVED_DAYS, 30).await;
+        push(&app, who, &aged(1, id, now, 0)).await;
+    }
+    let later = |days: i64| now + days * 86_400;
+    window::recompute(&app, ada.org_id, later(30))
+        .await
+        .unwrap();
+    assert_eq!(state(&admin, &ada, "adas").await, (true, None));
+    window::recompute(&app, ada.org_id, later(31))
+        .await
+        .unwrap();
+    // Every user of the org is decided.
+    assert!(!state(&admin, &ada, "adas").await.0);
+    assert!(!state(&admin, &bob, "bobs").await.0);
 }

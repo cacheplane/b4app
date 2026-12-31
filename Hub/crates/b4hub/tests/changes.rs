@@ -14,7 +14,7 @@ use b4hub::serve::{self, AppState};
 use b4hub_core::change::Change;
 use b4hub_core::entitlements::{Allowance, STORAGE_RETAINED_BYTES};
 use b4hub_db::settings::Maintenance;
-use b4hub_db::{devices, entitlements, orgs, usage, Db};
+use b4hub_db::{devices, entitlements, orgs, usage, window, Db};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -1255,6 +1255,57 @@ async fn maintenance_pass_recounts_and_corrects(pool: PgPool) {
     // A number that was right is not reported.
     let right = right.user_id.to_string();
     assert_eq!(logs.lines("user", &right), Vec::<Value>::new());
+}
+
+#[sqlx::test(migrations = false)]
+async fn maintenance_pass_recomputes_every_orgs_window(pool: PgPool) {
+    let logs = Captured::install();
+    let (admin, state) = migrated(&pool).await;
+    let mut users = Vec::new();
+    for org in ["window-a", "window-b"] {
+        let seeded = orgs::seed(&admin, org, org, org, org, &format!("{org}@example.test"))
+            .await
+            .unwrap();
+        let ttl = Duration::from_secs(600);
+        let code = devices::create_enrollment_code(&admin, seeded.org_id, seeded.user_id, ttl)
+            .await
+            .unwrap();
+        let mac = devices::redeem(&state.db, &code, "Mac", "macos")
+            .await
+            .unwrap();
+        push_fixture(&state, &mac.token).await;
+        users.push((org, mac.org_id, mac.user_id));
+    }
+    let bytes = async |org: Uuid, user: Uuid| {
+        let numbers = window::numbers(&state.db, org, user).await.unwrap();
+        assert_eq!(numbers.len(), 1);
+        numbers[0].clone()
+    };
+    let right = bytes(users[0].1, users[0].2).await;
+    let drifted = sqlx::query("UPDATE thread_window SET transcript_bytes = 7")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(drifted.rows_affected(), 2);
+
+    let lines = |user: Uuid| logs.lines("user", &user.to_string());
+    one_pass(&state, async || {
+        users.iter().all(|(_, _, user)| !lines(*user).is_empty())
+    })
+    .await;
+    for (slug, org, user) in users {
+        let actual = bytes(org, user).await.transcript_bytes;
+        assert_ne!(actual, 7);
+        let lines = lines(user);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["level"], "WARN");
+        assert_eq!(lines[0]["org"], slug);
+        assert_eq!(lines[0]["thread"], right.thread_id);
+        assert_eq!(
+            (&lines[0]["recorded"], &lines[0]["actual"]),
+            (&json!(7), &json!(actual))
+        );
+    }
 }
 
 #[sqlx::test(migrations = false)]

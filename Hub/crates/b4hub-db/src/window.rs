@@ -1,12 +1,17 @@
 //! What decides whether a thread's transcript is served to devices (`thread_window`): one row per
 //! thread with its last activity and the bytes of its transcript. The `window_item` trigger of
 //! `0028_thread_window.sql` keeps the bytes in the transaction that writes an item; the push path
-//! keeps the activity through [`refresh_activity`].
+//! keeps the activity through [`refresh_activity`]. From these [`decide`] picks the served
+//! threads, in each push and, through [`recompute`], in the daily maintenance pass.
 
+use b4hub_core::entitlements::{Allowance, HISTORY_SERVED_BYTES, HISTORY_SERVED_DAYS};
+use b4hub_core::window::{cutoff, served, Candidate};
 use sqlx::postgres::PgConnection;
 use sqlx::types::Uuid;
-use sqlx::FromRow;
+use sqlx::{FromRow, Postgres, Transaction};
 
+use crate::changes::lock_org;
+use crate::entitlements::effective_in;
 use crate::{Db, Result};
 
 /// One thread's row in the window.
@@ -18,6 +23,22 @@ pub struct ThreadNumbers {
     /// Below zero only when it drifted.
     pub transcript_bytes: i64,
     pub served: bool,
+}
+
+/// A thread that began or stopped being served.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transition {
+    pub thread_id: String,
+    pub served: bool,
+}
+
+/// A thread whose recorded transcript size [`recompute`] found wrong, and corrected.
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct WindowDrift {
+    pub user_id: Uuid,
+    pub thread_id: String,
+    pub recorded_bytes: i64,
+    pub actual_bytes: i64,
 }
 
 /// Recomputes the last activity of the threads `thread_ids` from the rows, inside the caller's
@@ -74,4 +95,174 @@ pub async fn numbers(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Vec<ThreadN
     .await?;
     tx.commit().await?;
     Ok(numbers)
+}
+
+/// What [`decide`] reads of one thread.
+#[derive(FromRow)]
+struct Decidable {
+    thread_id: String,
+    pinned: bool,
+    deleted: bool,
+    last_activity: String,
+    transcript_bytes: i64,
+    served: bool,
+}
+
+/// Decides which of the user's threads are served under their allowances now, records it, and
+/// returns the threads whose state changed, by id. Each change is stamped with the next number of
+/// the feed's own sequence, so the caller must hold the org's push lock.
+///
+/// With neither allowance limited every thread is served, deleted ones too, as on a hub without
+/// the window. A thread with no row is not decided.
+pub async fn decide(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    user_id: Uuid,
+    now_unix_seconds: i64,
+) -> Result<Vec<Transition>> {
+    let days = effective_in(tx, org_id, user_id, HISTORY_SERVED_DAYS).await?;
+    let bytes = effective_in(tx, org_id, user_id, HISTORY_SERVED_BYTES).await?;
+    let transitions = if (days, bytes) == (Allowance::Unlimited, Allowance::Unlimited) {
+        withheld(tx, org_id, user_id).await?
+    } else {
+        let cutoff = match days {
+            Allowance::Unlimited => None,
+            Allowance::Limit(days) => Some(cutoff(now_unix_seconds, days)),
+        };
+        changed(tx, org_id, user_id, cutoff.as_deref(), bytes).await?
+    };
+    if transitions.is_empty() {
+        return Ok(transitions);
+    }
+    let (ids, states): (Vec<&str>, Vec<bool>) = transitions
+        .iter()
+        .map(|transition| (transition.thread_id.as_str(), transition.served))
+        .unzip();
+    sqlx::query(
+        "UPDATE thread_window w SET served = v.served, \
+                changed_seq = nextval(pg_get_serial_sequence('changes', 'hub_seq')) \
+         FROM unnest($2::text[], $3::boolean[]) AS v (thread_id, served) \
+         WHERE w.org_id = $1 AND w.thread_id = v.thread_id",
+    )
+    .bind(org_id)
+    .bind(ids)
+    .bind(states)
+    .execute(&mut **tx)
+    .await?;
+    Ok(transitions)
+}
+
+/// The transitions that serve every thread of the user again.
+async fn withheld(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> Result<Vec<Transition>> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT thread_id FROM thread_window \
+         WHERE org_id = $1 AND user_id = $2 AND NOT served ORDER BY thread_id COLLATE \"C\"",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(ids
+        .into_iter()
+        .map(|thread_id| Transition {
+            thread_id,
+            served: true,
+        })
+        .collect())
+}
+
+/// The user's threads whose recorded state differs from the rule's.
+async fn changed(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    user_id: Uuid,
+    cutoff: Option<&str>,
+    bytes: Allowance,
+) -> Result<Vec<Transition>> {
+    let threads: Vec<Decidable> = sqlx::query_as(
+        "SELECT w.thread_id, COALESCE(t.\"pinned\", false) AS pinned, \
+                (t.deleted_at IS NOT NULL OR t.\"userDeletedAt\" IS NOT NULL) AS deleted, \
+                w.last_activity, w.transcript_bytes, w.served \
+         FROM thread_window w \
+         JOIN \"threads\" t ON t.org_id = w.org_id AND t.\"id\" = w.thread_id \
+         WHERE w.org_id = $1 AND w.user_id = $2 ORDER BY w.thread_id COLLATE \"C\"",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let candidates: Vec<_> = threads
+        .iter()
+        .map(|thread| Candidate {
+            thread_id: &thread.thread_id,
+            pinned: thread.pinned,
+            deleted: thread.deleted,
+            // Empty is unknown, not old: it counts as just inside the days.
+            last_activity: match thread.last_activity.as_str() {
+                "" => cutoff.unwrap_or_default(),
+                known => known,
+            },
+            transcript_bytes: thread.transcript_bytes,
+        })
+        .collect();
+    let serve = served(&candidates, cutoff, bytes);
+    Ok(threads
+        .iter()
+        .map(|thread| (thread, serve.contains(thread.thread_id.as_str())))
+        .filter(|(thread, serve)| thread.served != *serve)
+        .map(|(thread, served)| Transition {
+            thread_id: thread.thread_id.clone(),
+            served,
+        })
+        .collect())
+}
+
+/// Recomputes the row of every thread of the org from the synced rows, creating those that are
+/// missing, then decides for each user, which is how a thread leaves the window as time passes.
+/// Returns only the threads whose recorded bytes were wrong, by user and id.
+///
+/// Takes the org's push lock for its one transaction, as [`crate::usage::recount`] does.
+pub async fn recompute(db: &Db, org_id: Uuid, now_unix_seconds: i64) -> Result<Vec<WindowDrift>> {
+    let mut tx = db.tenant_tx(org_id).await?;
+    lock_org(&mut tx, org_id).await?;
+    let threads: Vec<String> =
+        sqlx::query_scalar("SELECT \"id\" FROM \"threads\" WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_all(&mut *tx)
+            .await?;
+    refresh_activity(&mut tx, org_id, &threads).await?;
+    // The same sum the trigger keeps: `b4hub_row_bytes` of the items that are not deleted.
+    let drift = sqlx::query_as(
+        "WITH counted AS ( \
+             SELECT w.user_id, w.thread_id, w.transcript_bytes AS recorded_bytes, \
+                    COALESCE(i.bytes, 0) AS actual_bytes \
+             FROM thread_window w \
+             LEFT JOIN (SELECT \"threadId\", sum(b4hub_row_bytes(to_jsonb(d)))::bigint AS bytes \
+                        FROM \"displayItems\" d WHERE org_id = $1 AND deleted_at IS NULL \
+                        GROUP BY \"threadId\") i ON i.\"threadId\" = w.thread_id \
+             WHERE w.org_id = $1 \
+         ), corrected AS ( \
+             UPDATE thread_window w SET transcript_bytes = c.actual_bytes FROM counted c \
+             WHERE w.org_id = $1 AND w.thread_id = c.thread_id \
+                   AND c.recorded_bytes <> c.actual_bytes \
+         ) \
+         SELECT user_id, thread_id, recorded_bytes, actual_bytes FROM counted \
+         WHERE recorded_bytes <> actual_bytes ORDER BY user_id, thread_id COLLATE \"C\"",
+    )
+    .bind(org_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let users: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE org_id = $1 ORDER BY id")
+        .bind(org_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    for user_id in users {
+        decide(&mut tx, org_id, user_id, now_unix_seconds).await?;
+    }
+    tx.commit().await?;
+    Ok(drift)
 }

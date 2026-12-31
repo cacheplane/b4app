@@ -468,9 +468,10 @@ pub async fn push_for_protocol(
     let mut rejected = Vec::new();
     let (mut applied, mut skipped, mut lost, mut duplicates) = (0usize, 0usize, 0usize, 0usize);
     // Turns and runtime requests this push changed, and threads, for the notification and
-    // withdrawal decisions below.
+    // withdrawal decisions below; and, with the display items, for the recent window.
     let mut touched: Vec<(Kind, String)> = Vec::new();
     let mut threads: Vec<String> = Vec::new();
+    let mut items: Vec<String> = Vec::new();
     let mut archive_changed = false;
     for original in batch {
         // Payload-size/clock policy still sees the actual upload, before private-field projection.
@@ -535,6 +536,8 @@ pub async fn push_for_protocol(
                     }
                 } else if change.table == "threads" && !threads.contains(&change.row_id) {
                     threads.push(change.row_id.clone());
+                } else if change.table == "displayItems" {
+                    items.push(change.row_id.clone());
                 }
             }
             Ok(Applied::Lost) => {
@@ -564,8 +567,10 @@ pub async fn push_for_protocol(
             .await?
         }
     };
-    let active = active_threads(&mut tx, auth.org_id, &touched, &threads).await?;
+    let active = active_threads(&mut tx, auth.org_id, &touched, &threads, &items).await?;
     window::refresh_activity(&mut tx, auth.org_id, &active).await?;
+    let now_seconds = i64::try_from(now / 1000).unwrap_or(i64::MAX);
+    window::decide(&mut tx, auth.org_id, auth.user_id, now_seconds).await?;
     // Which applied rows notify whom, and which notifications they end, is decided here, in the
     // same transaction, so the ledger commits with the rows and a retried batch cannot notify or
     // withdraw twice.
@@ -596,14 +601,17 @@ pub async fn push_for_protocol(
     })
 }
 
-/// The threads whose last activity a push may have moved, without repeats: the `threads` rows it
-/// changed, and the thread of every turn and runtime request in `touched`. Those are read from the
-/// rows, which a delete keeps, because an update or a delete does not name its row's thread.
+/// The threads whose last activity a push may have to record, without repeats: the `threads` rows
+/// it changed, and the thread of every turn and runtime request in `touched` and of every display
+/// item in `items`. Those are read from the rows, which a delete keeps, because an update or a
+/// delete does not name its row's thread. An item is not activity, but the `window_item` trigger
+/// makes its thread's row without one when there is none yet.
 async fn active_threads(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     touched: &[(Kind, String)],
     threads: &[String],
+    items: &[String],
 ) -> Result<Vec<String>> {
     let ids = |of: Kind| -> Vec<&str> {
         touched
@@ -614,7 +622,7 @@ async fn active_threads(
     };
     let (turns, requests) = (ids(Kind::Turn), ids(Kind::Request));
     let mut active = threads.to_vec();
-    if turns.is_empty() && requests.is_empty() {
+    if turns.is_empty() && requests.is_empty() && items.is_empty() {
         return Ok(active);
     }
     let parents: Vec<String> = sqlx::query_scalar(
@@ -622,11 +630,15 @@ async fn active_threads(
          WHERE org_id = $1 AND \"id\" = ANY($2) AND \"threadId\" IS NOT NULL \
          UNION \
          SELECT \"threadId\" FROM \"runtimeRequests\" \
-         WHERE org_id = $1 AND \"id\" = ANY($3) AND \"threadId\" IS NOT NULL",
+         WHERE org_id = $1 AND \"id\" = ANY($3) AND \"threadId\" IS NOT NULL \
+         UNION \
+         SELECT \"threadId\" FROM \"displayItems\" \
+         WHERE org_id = $1 AND \"id\" = ANY($4) AND \"threadId\" IS NOT NULL",
     )
     .bind(org_id)
     .bind(turns)
     .bind(requests)
+    .bind(items)
     .fetch_all(&mut **tx)
     .await?;
     for parent in parents {
