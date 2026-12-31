@@ -32,7 +32,8 @@
 
 -- As in 0027: a lock not granted in 10 s fails the migration, which rolls back whole, rather than
 -- stalling all sync behind it. The index and the trigger lock `displayItems` against writes until
--- the end, as the foreign keys do `orgs` and `users`; the index reads the table's rows but not the transcripts stored outside them.
+-- the end, as the foreign keys do `orgs` and `users`. The index reads the table's rows, but not the
+-- values stored outside them.
 SET LOCAL lock_timeout = '10s';
 
 CREATE TABLE thread_window (

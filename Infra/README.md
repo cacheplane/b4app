@@ -466,7 +466,8 @@ For operator enrollment, run `b4hub enroll` in the admin task's `hub` container.
    `admin-shell.sh` from this revision for operator work. Verify no extra
    serving instance registers and no administrative task remains afterward.
    Confirm both serving tasks, target health, relay, readiness and
-   minimum protocol 1 before continuing.
+   minimum protocol 2 (production's since 2026-12-21,
+   [record](../docs/verification/2026-12-21-production-hub-protocol.md)) before continuing.
 4. **Verify scheduled recovery.** With Python 3 and boto3 in an authenticated
    operator environment, run `python3 Infra/scripts/hub_recovery.py prod YYYY-MM-DD`
    for the completed UTC schedule date. Use `test` for the test account.

@@ -119,8 +119,10 @@ broken or hostile client's change. The hub rejects; it never truncates.
 
 ### Protocol version
 
-`GET /readyz` reports the database-authoritative `minClientProtocol`, initially `1`, and
-`supportedClientProtocol`, currently `2`. Support advertisement does not activate protocol 2.
+`GET /readyz` reports the database-authoritative `minClientProtocol`, the floor, and
+`supportedClientProtocol`, currently `2`. A new hub starts at floor `1`; support advertisement does
+not raise it. Both hosted hubs are at floor `2`, production since 2026-12-21
+([record](../docs/verification/2026-12-21-production-hub-protocol.md)).
 A client below the effective minimum must refuse the hub. Missing, malformed or unsupported
 stored floors fail readiness rather than silently reverting to 1.
 
@@ -135,10 +137,8 @@ state have no sync representation.
 
 Owner CLI `b4hub protocol status` reads the floor. `b4hub protocol raise 2` is monotonic and
 requires all registered instances to have left normally; stale heartbeat expiry is not proof
-of shutdown. The first production cut also requires a verified finite fleet/rollback inventory,
-ingress freeze and completed HTTP/link/command drain. This intermediate branch still lacks the
-relay, client and Mirror activation integration; raising the production floor remains held until
-those gates qualify. No operator HTTP endpoint is added.
+of shutdown. Raising a hosted hub's floor also requires a verified finite fleet/rollback inventory,
+ingress freeze and completed HTTP/link/command drain. There is no operator HTTP endpoint for it.
 
 ## Routes
 
@@ -1380,8 +1380,11 @@ that does not wait at all. The client simply reconnects, normally to the replace
 An account can be limited to its recent history (D-426). A thread's *transcript* is its
 `displayItems` rows. While `history.servedDays` or `history.servedBytes` is set for the user, the hub
 serves the transcripts of the threads inside the window and withholds the others. With neither set
-nothing is withheld: a snapshot has no `window` field, and neither has a pull, unless its cursor is
-older than the change that served a thread again.
+nothing is withheld, once the hub has next decided: setting, changing or removing a limit takes effect
+in the user's next push, in the daily pass, or at `b4hub window recompute`. A snapshot then has no
+`window` field, and neither has a pull, unless its cursor is older than the change that served a thread
+again. The `window` field, the transcript endpoint and `transcript_withheld` are additions within
+protocol 2, and no version check refuses a client that does not know them.
 
 **What is withheld.** Only `displayItems`. Thread rows, turns, runtime requests, background tasks,
 drafts and everything else are always served. The hub deletes and truncates nothing. The window is one
