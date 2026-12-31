@@ -72,7 +72,7 @@ clean_hosted_build() {
 }
 trap clean_hosted_build EXIT
 mkdir "$work/b4app" "$work/packages"
-cp -R Apps Config Package.swift Package.resolved Sources Tests project.yml "$work/b4app/"
+cp -R Apps Config LICENSE Package.swift Package.resolved Sources Tests project.yml "$work/b4app/"
 cp -R .build/checkouts .build/repositories .build/workspace-state.json "$work/packages/"
 cp Preview/hosted/Flavor-hosted.xcconfig "$work/b4app/Config/Flavor-local.xcconfig"
 cd "$work/b4app"
@@ -103,11 +103,12 @@ plutil -replace CFBundleDisplayName -string 'B4 Hosted Beta' "$contents/Info.pli
 if [[ -n "$origin" ]]; then
   plutil -insert B4HostedOrigin -string "$origin" "$contents/Info.plist"
   plutil -insert B4HostedConfiguration -string "$configuration" "$contents/Info.plist"
-  plutil -replace NSHumanReadableCopyright -string 'Private beta for invited testers.' "$contents/Info.plist"
+  plutil -replace NSHumanReadableCopyright -string 'Copyright (c) Brian Love. Private beta for invited testers.' "$contents/Info.plist"
 fi
 mkdir -p "$contents/SharedSupport" "$contents/Helpers"
 ditto "$base/.build/postgres" "$contents/SharedSupport/postgres"
 cp "$products/agent-workspace" "$contents/Helpers/"
+python3 "$base/Scripts/package_notices.py" "$work/packages/checkouts" "$contents/Resources"
 # Sign from the inside out, using only the local ad hoc identity.
 while IFS= read -r -d '' path; do
   if file -b "$path" | grep -q 'Mach-O'; then

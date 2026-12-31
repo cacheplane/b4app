@@ -32,8 +32,8 @@ and SHA-512 integrity. A change to either file, including whitespace, blocks
 packing until the operator reviews the new inputs and updates the approval
 and image together.
 
-The image context contains only these descriptors, the Dockerfile and the
-container entry point. The pinned Node 24 base installs with lifecycle scripts
+The image context contains only these descriptors, the Dockerfile, the
+container entry point and the repository license. The pinned Node 24 base installs with lifecycle scripts
 disabled to seed an npm cache, then repeats the install offline. This operator
 step requires registry access. The final image contains that offline install.
 No worker invocation downloads dependencies.

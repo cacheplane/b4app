@@ -6,6 +6,7 @@
 set -eu
 img="$1"
 docker run --rm --entrypoint /bin/sh "$img" -c '
+  test -s /usr/share/doc/b4hub/copyright &&
   test -s /etc/ssl/certs/rds-global-bundle.pem &&
   test "$(id -u)" = 10001 &&
   test -x /usr/local/bin/b4hub &&
