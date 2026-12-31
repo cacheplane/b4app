@@ -42,14 +42,17 @@ public actor RelayExecutor {
   private var inFlight: [String: Running] = [:]
   /// The latest `thread.start` per thread id it names; the next one for that id waits for it.
   private var threadStarts: [String: Task<RelayMessage, Never>] = [:]
+  private(set) var historyPages: HistoryPageCache
 
   /// `gate` is the account scope's: a command runs only while the scope is open, and the scope's
-  /// close waits (bounded) for the ones running.
+  /// close waits (bounded) for the ones running. `now` times how long a served history page is held.
   public init(
     sessions: SessionService, environments: EnvironmentService,
     backgroundTasks: BackgroundTaskService? = nil, database: WorkspaceDatabase,
-    diagnostics: DiagnosticsService, gate: ScopeGate? = nil
+    diagnostics: DiagnosticsService, gate: ScopeGate? = nil,
+    now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
   ) {
+    self.historyPages = HistoryPageCache(now: now)
     self.backgroundTasks = backgroundTasks
     self.sessions = sessions
     self.environments = environments
@@ -239,22 +242,34 @@ public actor RelayExecutor {
 
   // MARK: - thread.history
 
-  /// One slice of a history page. The page is read and encoded afresh on every call, with sorted keys, so
-  /// unchanged rows give the same bytes. A `total` that differs from the last slice's means a row changed.
+  /// One slice of a history page: of the bytes already served under `digest` while they are held,
+  /// otherwise of the page as it is now, encoded with sorted keys so unchanged rows give the same digest.
   private func threadHistory(_ params: ThreadHistoryChunk.Params) throws -> ThreadHistoryChunk.Result {
     guard let thread = try db.thread(id: params.threadId), thread.userDeletedAt == nil else {
       throw WorkspaceError(.notFound, "This thread is not on your Mac.")
     }
-    let bytes = try JSONCoding.encoder.encode(
-      try historyPage(threadId: params.threadId, before: params.before))
-    guard params.offset >= 0, params.offset < bytes.count else {
+    let page: HistoryPageCache.Page
+    if let digest = params.digest,
+      let held = historyPages.page(threadId: params.threadId, digest: digest)
+    {
+      page = held
+    } else {
+      page = historyPages.store(
+        threadId: params.threadId,
+        bytes: try JSONCoding.encoder.encode(
+          try historyPage(threadId: params.threadId, before: params.before)))
+    }
+    let total = page.bytes.count
+    guard params.offset >= 0, params.offset < total else {
       throw WorkspaceError(
         .protocolInvalid, "The history page ends before this offset.",
-        details: ["reason": "offset_out_of_range", "total": .number(Double(bytes.count))])
+        details: [
+          "reason": "offset_out_of_range", "total": .number(Double(total)), "digest": .string(page.digest),
+        ])
     }
-    let slice = bytes.dropFirst(params.offset).prefix(ThreadHistoryChunk.chunkBytes)
+    let slice = page.bytes.dropFirst(params.offset).prefix(ThreadHistoryChunk.chunkBytes)
     return ThreadHistoryChunk.Result(
-      total: bytes.count, offset: params.offset, chunk: slice.base64EncodedString())
+      total: total, offset: params.offset, chunk: slice.base64EncodedString(), digest: page.digest)
   }
 
   /// The newest items below `before` whose encoded sizes add up to `pageBytes` at most, and at least one
@@ -263,8 +278,8 @@ public actor RelayExecutor {
     var newestFirst: [DisplayItem] = []
     var size = 0
     var cursor = before
-    // Few at first, because each item may be large; more each time, because most are small.
-    var limit = 8
+    // One at first, because an item may fill the page alone; more each time, because most are small.
+    var limit = 1
     while true {
       let rows = try db.displayItems(threadId: threadId, before: cursor, limit: limit)
       for var item in rows.reversed() {

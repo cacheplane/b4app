@@ -89,25 +89,33 @@ public struct ThreadHistoryPage: Codable, Sendable, Equatable {
 /// Read a page of a thread's history from its Mac, a slice at a time, because a page can be larger than
 /// a relay frame. The page holds the newest items whose `sequence` is below `before` (the newest of all
 /// when nil). `chunk` is base64 of the bytes of the page's JSON (a `ThreadHistoryPage`) from `offset`,
-/// and `total` is the length of them all. Unchanged items give the same bytes on every call; a `total`
-/// that differs from the last one means the page changed, and its chunks do not join. Read-only, and
+/// `total` is the length of them all, and `digest` names them. The first request of a page has no `digest`;
+/// each later one sends the digest it was given, and the Mac answers from the same bytes while it holds
+/// them, whatever the thread does meanwhile. An answer with another digest is from another version of the
+/// page: its chunks do not join the earlier ones, and the read starts again at offset 0. Read-only, and
 /// only relayed.
 public enum ThreadHistoryChunk: WorkspaceCommand {
   public struct Params: Codable, Sendable, Equatable {
     public var threadId: String
     public var before: Int?
     public var offset: Int
-    public init(threadId: String, before: Int?, offset: Int) {
+    /// The `digest` of the page being read; nil on its first request.
+    public var digest: String?
+    public init(threadId: String, before: Int?, offset: Int, digest: String? = nil) {
       self.threadId = threadId
       self.before = before
       self.offset = offset
+      self.digest = digest
     }
   }
   public struct Result: Codable, Sendable, Equatable {
     public var total: Int
     public var offset: Int
     public var chunk: String
-    public init(total: Int, offset: Int, chunk: String) {
+    /// Lowercase hex SHA-256 of the whole page's bytes.
+    public var digest: String
+    public init(total: Int, offset: Int, chunk: String, digest: String) {
+      self.digest = digest
       self.total = total
       self.offset = offset
       self.chunk = chunk
