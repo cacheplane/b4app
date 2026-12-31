@@ -395,7 +395,7 @@ pub async fn pairing_status(
 }
 
 /// A session as the hub stores it: the SHA-256 of the token that opened it. A link keeps this, not
-/// the token, to look its session up again ([`authenticate_session`]).
+/// the token, to look its session up again ([`session_of`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SessionKey([u8; 32]);
 
@@ -429,24 +429,7 @@ pub async fn session_of(db: &Db, session: &SessionKey) -> Result<Option<Session>
 /// The device a presented token may act as: that of its [`session`], or `None` when there is none
 /// or the account is suspended.
 pub async fn authenticate(db: &Db, token: &str) -> Result<Option<AuthedDevice>> {
-    authenticate_session(db, &SessionKey::of(token)).await
-}
-
-/// [`authenticate`] for a session already hashed: what it resolves to now, or `None` once its
-/// token is deleted (log-out, account deletion), its device revoked, or its account suspended.
-pub async fn authenticate_session(db: &Db, session: &SessionKey) -> Result<Option<AuthedDevice>> {
-    let mut tx = db.untenanted_tx().await?;
-    let device = authenticate_session_in(&mut tx, session).await?;
-    tx.commit().await?;
-    Ok(device)
-}
-
-/// [`authenticate_session`] in the caller's transaction.
-pub(crate) async fn authenticate_session_in(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    session: &SessionKey,
-) -> Result<Option<AuthedDevice>> {
-    Ok(match session_in(tx, session).await? {
+    Ok(match session(db, token).await? {
         Some(Session::Active(device)) => Some(device),
         Some(Session::Suspended(_)) | None => None,
     })
@@ -544,14 +527,28 @@ pub async fn owner_of(
 }
 
 /// Revokes the device: deletes its token rows, sets `devices.revoked_at`, and withdraws the pairing
-/// codes it minted that are still unused. Uploaded history is kept. Idempotent.
+/// codes it minted that are still unused. Uploaded history is kept. Idempotent. A device that is not
+/// the org's is left alone.
 pub async fn revoke_self(db: &Db, org_id: Uuid, device_id: Uuid) -> Result<()> {
     let mut tx = db.tenant_tx(org_id).await?;
-    sqlx::query("UPDATE devices SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL")
-        .bind(device_id)
-        .execute(&mut *tx)
-        .await?;
-    withdraw(&mut tx, device_id).await?;
+    sqlx::query(
+        "UPDATE devices SET revoked_at = now() \
+         WHERE id = $1 AND org_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(device_id)
+    .bind(org_id)
+    .execute(&mut *tx)
+    .await?;
+    // What `withdraw` deletes from is not all under row-level security, so the org is checked here.
+    let in_org: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1 AND org_id = $2)")
+            .bind(device_id)
+            .bind(org_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if in_org {
+        withdraw(&mut tx, device_id).await?;
+    }
     tx.commit().await?;
     Ok(())
 }

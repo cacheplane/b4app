@@ -438,6 +438,7 @@ async fn serve_link<S: LinkSocket>(
     }
     let ended = !probe && !signals::check_session(&relay, &link.state.db, &link.handle).await;
     let close = if ended {
+        // Only a candidate: a cause `check_session` retained (a suspension's 4004) wins at the end.
         Some(Close::session_ended())
     } else {
         link.run(&mut socket, &mut outbound, &mut closing).await

@@ -48,10 +48,6 @@ async fn session(app: &Db, token: &str) -> Option<Session> {
         _ => None,
     };
     assert_eq!(devices::authenticate(app, token).await.unwrap(), active);
-    assert_eq!(
-        devices::authenticate_session(app, &key).await.unwrap(),
-        active
-    );
     found
 }
 
@@ -125,15 +121,17 @@ async fn a_suspended_org_suspends_every_user_in_it(pool: PgPool) {
         assert_eq!((found.reason.as_str(), found.by_org), ("unpaid", true));
     }
 
-    // A user's own suspension is the one reported.
+    // A user's own suspension is the one reported, though the org's still stands.
     accounts::suspend_user(&app, ada.org_id, ada.user_id, "abuse")
         .await
         .unwrap();
     let found = suspension(&app, &ada).await.unwrap();
     assert_eq!((found.reason.as_str(), found.by_org), ("abuse", false));
+    assert!(accounts::org_suspended(&app, ada.org_id).await.unwrap());
 
     // Resuming the org leaves the user suspended on their own row suspended.
     assert!(accounts::resume_org(&app, ada.org_id).await.unwrap());
+    assert!(!accounts::org_suspended(&app, ada.org_id).await.unwrap());
     assert_eq!(
         session(&app, &ada_token).await,
         Some(Session::Suspended(ada))
@@ -244,4 +242,23 @@ async fn relay_admission_tells_suspended_from_ended(pool: PgPool) {
     let admitted = Admission::open(&app, &key, client).await.unwrap().unwrap();
     assert_eq!(admitted.identity(), &ada);
     admitted.commit().await.unwrap();
+}
+
+/// As the superuser, whom row-level security does not stop, and as the serving role.
+#[sqlx::test(migrations = false)]
+async fn revoking_a_device_under_another_org_does_nothing(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let (token, ada) = device(&admin, &app, "acme", "ada").await;
+    let (_, eve) = device(&admin, &app, "other", "eve").await;
+    for db in [&admin, &app] {
+        devices::revoke_self(db, eve.org_id, ada.device_id)
+            .await
+            .unwrap();
+        // The device is not revoked, and its token was not deleted either.
+        assert_eq!(session(&app, &token).await, Some(Session::Active(ada)));
+    }
+    devices::revoke_self(&admin, ada.org_id, ada.device_id)
+        .await
+        .unwrap();
+    assert_eq!(session(&app, &token).await, None);
 }

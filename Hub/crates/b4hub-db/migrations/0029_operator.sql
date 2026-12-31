@@ -12,8 +12,9 @@
 --
 -- `operator_actions` holds one row per change an operator command made. It has no foreign keys, so
 -- a record outlives the account it names, and it keeps the slug and username to stay readable then.
--- It never holds an email address. It is the operators' own, not a tenant's, so it has no row-level
--- security; instead the application role has no privilege on it at all.
+-- The hub never copies an account's email address into it; text the operator types (the operator's
+-- name, a reason, a note) is recorded as typed. It is the operators' own, not a tenant's, so it has
+-- no row-level security; instead the application role has no privilege on it at all.
 
 -- As in 0027: a lock not granted in 10 s fails the migration, which rolls back whole, rather than
 -- stalling every request behind it.

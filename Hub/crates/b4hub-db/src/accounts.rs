@@ -1032,6 +1032,19 @@ pub async fn resume_org(db: &Db, org_id: Uuid) -> Result<bool> {
     Ok(changed > 0)
 }
 
+/// Whether the org itself is suspended. [`suspension`] cannot tell for a user who is suspended on
+/// their own too, because it reports that one.
+pub async fn org_suspended(db: &Db, org_id: Uuid) -> Result<bool> {
+    let mut tx = db.tenant_tx(org_id).await?;
+    let suspended: Option<bool> =
+        sqlx::query_scalar("SELECT suspended_at IS NOT NULL FROM orgs WHERE id = $1")
+            .bind(org_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok(suspended.unwrap_or(false))
+}
+
 /// Why the user's account is suspended: their own suspension when there is one, otherwise their
 /// org's. `None` when neither is suspended, or the org has no such user.
 pub async fn suspension(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Option<Suspension>> {

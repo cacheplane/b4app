@@ -2284,6 +2284,21 @@ mod tests {
         }
     }
 
+    /// A link that finds its account suspended at its first check ends with `session_ended` as its
+    /// candidate. The apps would take that code for a dead token, so the suspension's must win.
+    #[test]
+    fn a_retained_suspension_beats_the_session_ended_candidate() {
+        let relay = Relay::new();
+        let link = relay.register_synthetic_model(identity(1, Role::Host));
+        assert!(relay.close_generation(
+            link.handle.device_id,
+            link.handle.generation,
+            Close::suspended(),
+        ));
+        let (close, _, _) = relay.finish_close(&link.handle, Some(Close::session_ended()));
+        assert_eq!(close.unwrap().code, 4004);
+    }
+
     #[test]
     fn the_probe_is_never_registered() {
         let relay = Relay::new();

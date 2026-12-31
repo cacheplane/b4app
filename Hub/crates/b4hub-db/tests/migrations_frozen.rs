@@ -126,7 +126,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "0029_operator.sql",
-        "d4663d113692c18b8759b21f83b854e733c2fd90feb16b46d1cdb8e4dd4e353b",
+        "9e998580194de10e8456a4d0677475033fc5be38bfa27735aac32a401bc8342e",
     ),
 ];
 
