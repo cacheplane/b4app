@@ -19,6 +19,8 @@ async fn main() -> Result<(), &'static str> {
     let ready: bool = sqlx::query_scalar(
         "SELECT current_user='b4hub_app' AND NOT rolsuper AND NOT rolbypassrls
          AND to_regclass('b4projects.job_status') IS NOT NULL
+         AND to_regclass('b4projects.usage') IS NOT NULL
+         AND to_regclass('b4projects.objects') IS NOT NULL
          AND (SELECT count(*) FROM information_schema.columns
               WHERE table_schema='public' AND table_name IN ('users','orgs')
                 AND column_name='suspended_at')=2
