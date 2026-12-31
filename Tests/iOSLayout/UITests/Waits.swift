@@ -1,5 +1,17 @@
 import XCTest
 
+extension XCUIApplication {
+  /// Launches the app without Xcode's copy of its log. Xcode starts an app it tests with
+  /// `OS_ACTIVITY_DT_MODE=YES`, and the app then also writes every log line to stderr on the thread that
+  /// logs it. XCTest logs as it walks the accessibility tree to answer a look, on the app's main thread, so
+  /// each look also paid for the copy: 2.2 million lines in one hosted run (D-423). The lines still
+  /// reach the Simulator's log, where `Scripts/collect_layout_trace.py` reads the `LAYOUT-TRACE` ones.
+  @MainActor func launchQuietly() {
+    launchEnvironment["OS_ACTIVITY_DT_MODE"] = "NO"
+    launch()
+  }
+}
+
 extension XCUIElement {
   /// Whether the element exists within `timeout`, looking first and then every 0.1 s.
   /// XCTest's `waitForExistence` took at least a second even for an element already on screen: 267 of

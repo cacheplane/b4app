@@ -29,7 +29,7 @@ final class CardAnswerLayoutTests: XCTestCase {
       app.launchEnvironment["LAYOUT_CARD_GROWTH"] = "\(growthDuration)"
     }
     if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
-    app.launch()
+    app.launchQuietly()
     XCTAssertTrue(card(app, Self.approve).appears(within: 60), "The approval's card is not shown")
     return app
   }
@@ -211,7 +211,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     continueAfterFailure = false
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": "chip-fit", "LAYOUT_NOTICE": "healthy"]
-    app.launch()
+    app.launchQuietly()
     let fit = app.descendants(matching: .any)["fixture.chip-fit"].firstMatch
     XCTAssertTrue(fit.appears(within: 60))
     wait(within: 60, "Nothing was measured") { (fit.value as? String)?.isEmpty == false }
@@ -373,11 +373,20 @@ final class CardAnswerLayoutTests: XCTestCase {
 
   // MARK: A change under the thumb
 
+  /// Accessibility walks run on the same main thread that must draw the enabled buttons.
+  /// Leave it free during the hold. Only the button log below judges the order and duration.
+  @MainActor private func postAndWaitForDeny(_ name: String) {
+    let enabled = XCTDarwinNotificationExpectation(
+      notificationName: "com.cacheplane.b4app.layout.deny-enabled")
+    post(name)
+    wait(for: [enabled], timeout: 10)
+  }
+
   @MainActor func testAChangeHoldsTheAnswers() {
     let app = launch()
     waitForLiveAnswers(app)
     let before = changes(app).count
-    post("raise-approval")
+    postAndWaitForDeny("raise-approval")
     XCTAssertTrue(card(app, Self.working).appears(within: 10), "The second approval is not a card")
     waitForLiveAnswers(app)
     // Its card, and then what its brief says, are two changes: the second, soon after the first,
@@ -392,7 +401,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     waitForLiveAnswers(app)
     let top = card(app, Self.approve).frame.minY
     let before = changes(app).count
-    post("sync-fails")
+    postAndWaitForDeny("sync-fails")
     XCTAssertTrue(app.descendants(matching: .any)["sync.banner"].firstMatch.appears(within: 10))
     XCTAssertGreaterThan(card(app, Self.approve).frame.minY, top + 20, "The banner moved no card")
     let after = changes(app, after: before, until: "Deny")
@@ -405,7 +414,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     wait("Deny did not come alive") { isEnabled(button(app, "Deny")) }
     let height = card(app, Self.approve).frame.height
     let before = changes(app).count
-    post("rename")
+    postAndWaitForDeny("rename")
     wait("The title did not take another line") {
       card(app, Self.approve).frame.height > height + 15
     }
@@ -760,7 +769,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     app.launchEnvironment = [
       "LAYOUT_SCREEN": "states", "LAYOUT_NOTICE": "healthy", "LAYOUT_OPEN_AT_LAUNCH": id,
     ]
-    app.launch()
+    app.launchQuietly()
     XCTAssertTrue(app.navigationBars.staticTexts[title].appears(within: 60), "No thread opened")
     Thread.sleep(forTimeInterval: 1.5)
     return app

@@ -18,7 +18,7 @@ final class GlassComposerTests: XCTestCase {
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": screen, "LAYOUT_NOTICE": "healthy"].merging(extra) { $1 }
     if let size { app.launchArguments += ["-UIPreferredContentSizeCategoryName", size] }
-    app.launch()
+    app.launchQuietly()
     return app
   }
 

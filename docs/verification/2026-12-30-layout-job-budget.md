@@ -33,7 +33,19 @@ test alone, 93 → 36, and 91.0 → 77.1 seconds. Other journeys took longer.
 Two insertion tests needed seven launches instead of three and took 98.5 s
 instead of 38.6 s. Both now use the existing slower growth retry after an
 inconclusive frame sample. The first run used the original code for picker
-reads too. The final comparison is on the PR.
+reads too.
+
+The [second revision](https://github.com/cacheplane/b4app/actions/runs/52864570202/job/163654500675)
+recorded 3,507 Find and Checking activities and two insertion launches
+(28.5 s). It failed the sync banner hold test on both attempts. The first
+look for the banner occupied 4.54 s and 4.72 s up to the next activity.
+The button log recorded holds of 4.138 s and 4.418 s during those looks.
+The three tests that trigger a list change and time the hold now wait
+for the harness to signal that Deny is enabled before looking again.
+The log still has to show the disable and enable events in order, each
+hold over 0.9 s and the last under 4 s. The banner and card frames are
+still checked. The final comparison on the PR uses a baseline with the
+separate log change in D-423.
 
 For each run, use
 the job timestamps and the two CI resources lines, then compare test IDs

@@ -5,7 +5,7 @@ final class DeviceLayoutTests: XCTestCase {
     continueAfterFailure = false
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": "archived-refusal", "LAYOUT_NOTICE": "none"]
-    app.launch()
+    app.launchQuietly()
     let explanation = app.staticTexts.containing(
       NSPredicate(format: "label CONTAINS %@", "archived in Codex")
     ).firstMatch
@@ -22,7 +22,7 @@ final class DeviceLayoutTests: XCTestCase {
     continueAfterFailure = false
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": "devices", "LAYOUT_NOTICE": "none"]
-    app.launch()
+    app.launchQuietly()
     let account = app.buttons["Account"]
     XCTAssertTrue(account.appears(within: 20))
     account.tap()

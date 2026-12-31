@@ -7,10 +7,18 @@
   @testable import Coordinator
   @testable import WorkspaceUI
 
-  /// The fake Codex, but for a preview, which starts no process and so never meets its time limit.
+  /// The fake Codex, but for a preview, which starts no process: on a busy Mac the fake's processes can take longer
+  /// to start than the three seconds a preview has.
   private nonisolated struct PromptPreview: AgentAdapter, SessionDiscovering, SessionPreviewing {
     let codex: any AgentAdapter & SessionDiscovering
     var kind: ConnectionKind { .codex }
+
+    /// The coordinator's own adapters, with Codex's wrapped.
+    static let factory: SessionService.AdapterFactory = { connection, environment, version, secrets in
+      let adapter = try SessionService.defaultAdapterFactory(connection, environment, version, secrets)
+      guard connection.kind == .codex else { return adapter }
+      return PromptPreview(codex: try #require(adapter as? any AgentAdapter & SessionDiscovering))
+    }
 
     func previewSession(_ ref: NativeSessionRef) async throws -> ThreadPreview.Result {
       PreviewText.pair("earlier question", "earlier answer")
@@ -44,7 +52,11 @@
 
   /// Drive the NSHostingView's actual accessibility controls through the command catalog,
   /// side sockets, and coordinator. A private home keeps the real provider homes out of tests.
-  @MainActor struct ImportJourneyTests {
+  ///
+  /// Serialized because SwiftUI has one field editor for the text fields of every window in the process. A second
+  /// sheet that focuses its search field takes the editor from the first, which commits the text marked there. A
+  /// suite that focuses a SwiftUI text field must not run beside this one.
+  @Suite(.serialized) @MainActor struct ImportJourneyTests {
     @Test func recentsAndProjects() async throws {
       let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: home) }
@@ -67,9 +79,10 @@
         lines.append(10)
       }
       try lines.write(to: dir.appendingPathComponent(id + ".jsonl"))
-      let h = try await ModelHarness.start(extraEnvironment: [
-        "FAKE_CODEX_CWD": cwd.path, "FAKE_CLAUDE_PROJECTS": projects.path,
-      ])
+      let h = try await ModelHarness.start(
+        extraEnvironment: [
+          "FAKE_CODEX_CWD": cwd.path, "FAKE_CLAUDE_PROJECTS": projects.path,
+        ], adapterFactory: PromptPreview.factory)
       do {
         let socket = h.coordinator.paths.socketPath
         let model = h.model
@@ -90,8 +103,7 @@
     }
 
     /// Claude's account is asked for twice around a read, 2.2 s each time here. Its preview is still being read when
-    /// another session is chosen, and that one's comes all the same. Codex's words come from `PromptPreview`, since
-    /// its fake's processes can take longer to start on a busy Mac than the three seconds its preview has.
+    /// another session is chosen, and that one's comes all the same.
     @Test func aSessionChosenWhileAnotherIsReadHasItsPreview() async throws {
       let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: home) }
@@ -114,15 +126,11 @@
         lines.append(10)
       }
       try lines.write(to: dir.appendingPathComponent(id + ".jsonl"))
-      let h = try await ModelHarness.start(extraEnvironment: [
-        "FAKE_CODEX_CWD": cwd.path, "FAKE_CLAUDE_PROJECTS": projects.path,
-        "FAKE_CLAUDE_SLOW_AUTH_FILE": home.appendingPathComponent("slow").path,
-      ]) { connection, environment, version, secrets in
-        let adapter = try SessionService.defaultAdapterFactory(connection, environment, version, secrets)
-        guard connection.kind == .codex else { return adapter }
-        let codex = try #require(adapter as? any AgentAdapter & SessionDiscovering)
-        return PromptPreview(codex: codex)
-      }
+      let h = try await ModelHarness.start(
+        extraEnvironment: [
+          "FAKE_CODEX_CWD": cwd.path, "FAKE_CLAUDE_PROJECTS": projects.path,
+          "FAKE_CLAUDE_SLOW_AUTH_FILE": home.appendingPathComponent("slow").path,
+        ], adapterFactory: PromptPreview.factory)
       do {
         let socket = h.coordinator.paths.socketPath
         let model = h.model

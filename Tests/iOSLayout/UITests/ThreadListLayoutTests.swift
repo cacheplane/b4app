@@ -24,7 +24,7 @@ final class ThreadListLayoutTests: XCTestCase {
     if byEnvironment { app.launchEnvironment["LAYOUT_ARRANGEMENT"] = "byEnvironment" }
     if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
     if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
-    app.launch()
+    app.launchQuietly()
     XCTAssertTrue(tile(app, "needYou").appears(within: 60), "The counts are not shown")
     if screen == "states" {
       XCTAssertTrue(card(app, Self.approve).appears(within: 30), "The approval's card is not shown")
