@@ -1,0 +1,8 @@
+## 2026-12-31: B4 conversations with Thread commands and streams blocked
+
+- Base `3dd6359d`, [D-430](../decisions/D-430-observe-conversation-runs.md), published B4 0.15.19 runtime packages, local isolated database, simulated account and scripted provider.
+- Before the change, the discovery test rejected a peer with commands disabled and the coordinator failed on its first Thread stream POST through the blocking proxy.
+- `./Scripts/test-swift.sh --filter 'AgentProtocolSubmissionTests|AgentProtocolRecoveryTests|AgentProtocolTransportTests|ProtocolChatTests|AccountManagerTests/.*[Pp]rotocol'` passed 68 tests across five suites. The new cases check discovery, Run correlation, denial, batches and missing pause identity.
+- The first Run walkthrough exposed duplicate installation of the same pause from a final event and stream closure. The observer now coalesces notifications, reuses an unchanged committed snapshot and lets the answer path check fresh authority.
+- `node Tests/B4Runtime/check-coordinator.mjs` passed three consecutive times with Thread commands, SSE and WebSocket routes blocked. Each run refused the first Run observer with HTTP 503 and withheld the response to the accepted approval. The coordinator reattached, showed a partial reply, reopened without resending, stopped a held tool, approved one guarded call and denied another. Each answer had a durable receipt. Each attempt recorded six Run submissions, six scripted provider calls, one held tool and one approved guarded call. There were no deprecated requests.
+- This checks a local development coordinator against a published server. Signed apps, external providers and remote ingress were outside this check. Locked-screen withdrawal and second-Mac verification remain deferred.

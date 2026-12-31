@@ -132,6 +132,23 @@ import Testing
     #expect(command.method == .inputRespond)
     #expect(command.params["response"]?["decision"] == .string("deny"))
     #expect(command.params["responses"] == nil)
+    let denial = try AgentProtocol.RunSubmission(thread: UUID(), agent: "fixture", command: command)
+    #expect(denial.body["input"] == command.params["response"])
+    #expect(denial.body["metadata"] == command.params["metadata"])
+    var second = entry
+    second["data"]?["interruptId"] = .string(UUID().uuidString.lowercased())
+    image["pending"] = .array([entry, second])
+    let batch = try AgentProtocol.response(
+      recovery(image), policy: policy, id: UUID(), choices: [.deny, .deny], now: now)
+    let resume = try AgentProtocol.RunSubmission(thread: UUID(), agent: "fixture", command: batch)
+    #expect(resume.body["input"]?["responses"] == batch.params["responses"])
+    #expect(resume.body["metadata"] == batch.params["metadata"])
+    var stale = batch.params
+    stale["metadata"]?["b4"]?["expected"]?["pausedGeneration"] = nil
+    #expect(throws: AgentProtocolTransportError.invalidResponse) {
+      try AgentProtocol.RunSubmission(
+        thread: UUID(), agent: "fixture", command: .init(id: batch.id, method: .inputRespond, params: stale))
+    }
     entry["data"]?["payload"]?["type"] = .string("future")
     image["pending"] = .array([entry])
     let unknown = try recovery(image)

@@ -344,9 +344,36 @@ public struct AgentProtocolClient: Sendable {
     public let cancel: @Sendable () -> Void
   }
 
-  public func observe(threadID: String, body: AgentProtocol.Value) async throws -> Observation {
+  package func submitRun(_ submission: AgentProtocol.RunSubmission) async throws -> AgentProtocol.B4Run {
+    guard decodingPolicy == .negotiatedB4V1 else { throw AgentProtocolTransportError.b4NotNegotiated }
+    return try decode(AgentProtocol.B4Run.self, value: await request(.post, .runs, body: submission.body))
+  }
+
+  /// A Run frame is only a wakeup. The coordinator obtains all content, authority and cursors
+  /// from an account-fenced Thread read. Never retain message payloads in this reader.
+  package func followRun(_ run: UUID, changed: @Sendable () -> Void) async throws {
     let request = try await request(
-      .post, .threadStream(threadID), body: body, query: [], accept: "text/event-stream")
+      .get, .runStream(run.uuidString.lowercased()), body: nil, query: [], accept: "text/event-stream")
+    let (session, bytes) = try await openEvents(request)
+    defer { session.invalidateAndCancel() }
+    do {
+      var parser = SSEParser()
+      for try await byte in bytes {
+        try Task.checkCancellation()
+        for event in parser.push([byte]) {
+          switch event.event {
+          case "end": return
+          case "error": throw AgentProtocolTransportError.unavailable(code: nil)
+          case "messages", "updates", "values", "custom": changed()
+          default: continue
+          }
+        }
+      }
+      throw AgentProtocolTransportError.unavailable(code: nil)
+    } catch { throw AgentProtocolTransportError.sanitized(error) }
+  }
+
+  private func openEvents(_ request: URLRequest) async throws -> (URLSession, URLSession.AsyncBytes) {
     let session = URLSession(configuration: configuration())
     do {
       let (bytes, response) = try await session.bytes(for: request, delegate: RedirectRefusal.shared)
@@ -371,29 +398,7 @@ public struct AgentProtocolClient: Sendable {
           in: .whitespaces
         ).lowercased() == "text/event-stream"
       else { throw AgentProtocolTransportError.invalidResponse }
-      let (events, continuation) = AsyncThrowingStream<AgentProtocolReceivedEvent, any Error>.makeStream()
-      let reader = Task {
-        defer { session.invalidateAndCancel() }
-        do {
-          var parser = SSEParser()
-          for try await byte in bytes {
-            try Task.checkCancellation()
-            for event in parser.push([byte]) {
-              continuation.yield(try AgentProtocolDecoder.decode(event, policy: decodingPolicy))
-            }
-          }
-          _ = parser.flush()
-          continuation.finish()
-        } catch { continuation.finish(throwing: AgentProtocolTransportError.sanitized(error)) }
-      }
-      continuation.onTermination = { _ in
-        reader.cancel(); session.invalidateAndCancel()
-      }
-      return Observation(
-        events: events,
-        cancel: {
-          reader.cancel(); session.invalidateAndCancel()
-        })
+      return (session, bytes)
     } catch let failure as AgentProtocolRESTFailure {
       session.invalidateAndCancel()
       throw failure
@@ -401,6 +406,35 @@ public struct AgentProtocolClient: Sendable {
       session.invalidateAndCancel()
       throw AgentProtocolTransportError.sanitized(error)
     }
+  }
+
+  public func observe(threadID: String, body: AgentProtocol.Value) async throws -> Observation {
+    let request = try await request(
+      .post, .threadStream(threadID), body: body, query: [], accept: "text/event-stream")
+    let (session, bytes) = try await openEvents(request)
+    let (events, continuation) = AsyncThrowingStream<AgentProtocolReceivedEvent, any Error>.makeStream()
+    let reader = Task {
+      defer { session.invalidateAndCancel() }
+      do {
+        var parser = SSEParser()
+        for try await byte in bytes {
+          try Task.checkCancellation()
+          for event in parser.push([byte]) {
+            continuation.yield(try AgentProtocolDecoder.decode(event, policy: decodingPolicy))
+          }
+        }
+        _ = parser.flush()
+        continuation.finish()
+      } catch { continuation.finish(throwing: AgentProtocolTransportError.sanitized(error)) }
+    }
+    continuation.onTermination = { _ in
+      reader.cancel(); session.invalidateAndCancel()
+    }
+    return Observation(
+      events: events,
+      cancel: {
+        reader.cancel(); session.invalidateAndCancel()
+      })
   }
 
   /// A refused subscription's body larger than this is not read as a REST error.

@@ -14,7 +14,7 @@ package enum ProtocolChat {
     let negotiated = flags["run.b4.protocol"]
     let transports = negotiated?["transports"]
     return negotiated?["backgroundRuns"] == .bool(true)
-      && transports?["sse"] == .bool(true) && transports?["commands"] == .bool(true)
+      && transports?["sse"] == .bool(true)
       && flags["run.b4.recovery"] != nil
       && AgentProtocol.PermissionPolicy(agent: agent, selected: agent.agentID) != nil
   }
