@@ -1,6 +1,6 @@
 # Schema
 
-Written on 2026-12-15 from the migrations up to: coordinator `0019` (registry `0002`), hub `0024`, mirror schema 13; brought up to hub `0025` on 2026-12-16; hub `0027` and `0028` and mirror schema 15 added on 2026-12-30 (`0026`, pairing receipts and device revisions, is not described here). Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
+Written on 2026-12-15 from the migrations up to: coordinator `0019` (registry `0002`), hub `0024`, mirror schema 13; brought up to hub `0025` on 2026-12-16; hub `0027` and `0028` and mirror schema 15 added on 2026-12-30 (`0026`, pairing receipts and device revisions, is not described here); hub `0029` added on 2026-12-31. Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
 
 There are three stores:
 
@@ -227,8 +227,8 @@ Neither table feeds the change log. Exports and pre-migration backups exclude bo
 
 ### How migrations are applied
 
-- `b4hub migrate` runs sqlx's embedded migrator (`sqlx::migrate!()`, ledger `_sqlx_migrations`) as the owner, then creates or updates the `b4hub_app` role (SCRAM verifier only) and grants it `SELECT, INSERT, UPDATE, DELETE` on all tables and default privileges for later ones, revoking writes on `_sqlx_migrations` and `hub_settings`, and inserts and updates on `entitlement_assignments`. `0018` runs through a guard (`migrate/environment_history.rs`).
-- sqlx stores each applied migration's checksum and refuses a database whose applied migration has changed. D-178: never edit a migration once it is on `main`; `Hub/crates/b4hub-db/tests/migrations_frozen.rs` pins the SHA-256 of every file and fails on a change, a removal, or an unpinned new file. All 28 are pinned.
+- `b4hub migrate` runs sqlx's embedded migrator (`sqlx::migrate!()`, ledger `_sqlx_migrations`) as the owner, then creates or updates the `b4hub_app` role (SCRAM verifier only) and grants it `SELECT, INSERT, UPDATE, DELETE` on all tables and default privileges for later ones, revoking writes on `_sqlx_migrations` and `hub_settings`, inserts and updates on `entitlement_assignments`, and everything on `operator_actions`. `0018` runs through a guard (`migrate/environment_history.rs`).
+- sqlx stores each applied migration's checksum and refuses a database whose applied migration has changed. D-178: never edit a migration once it is on `main`; `Hub/crates/b4hub-db/tests/migrations_frozen.rs` pins the SHA-256 of every file and fails on a change, a removal, or an unpinned new file. All 29 are pinned.
 - Numbers have gaps in history only (branches claimed numbers in parallel; several migrations' comments say so); sqlx applies whatever the ledger lacks, in order.
 - `0018` to `0024` reached production with `hub-v0.6.0` on 2026-12-14 UTC (`docs/verification/2026-12-13-hub-v0-6-0-on-production.md`); `hub-v0.5.2` ended at `0017`. `0025` reached production with `hub-v0.7.0` on 2026-12-16 UTC (`docs/verification/2026-12-16-hub-v0-7-0-on-production.md`).
 - A migration that changes synced rows, including one that only adds a column to a synced table, must end by recomputing `user_usage` for the rows it touched (see "Entitlements and usage" below), and `thread_window` for the threads they belong to (see "The recent window").
@@ -237,7 +237,7 @@ Neither table feeds the change log. Exports and pre-migration backups exclude bo
 
 Every tenant-private table has `ENABLE` and `FORCE ROW LEVEL SECURITY` and the policy `tenant_isolation`: `org_id = NULLIF(current_setting('b4hub.org_id', true), '')::uuid`. A transaction that has not set `b4hub.org_id` sees and writes nothing. Migrations that rewrite rows across tenants lift `FORCE` for the statement and put it back (`0003`, `0005`, `0018`; `0020` and `0022` restore whatever flag they found).
 
-Tables without row-level security, and why (from the migrations): `orgs` (a directory, resolved by slug before a tenant is known); `device_tokens`, `enrollment_codes`, `step_up_grants` (looked up by the hash of a presented secret); `user_identities`, `auth_ceremonies`, `auth_handoffs` (looked up before the org is known); `hub_settings` (hub-wide); `hub_instances`, `user_links` (hub-internal routing).
+Tables without row-level security, and why (from the migrations): `orgs` (a directory, resolved by slug before a tenant is known); `device_tokens`, `enrollment_codes`, `step_up_grants` (looked up by the hash of a presented secret); `user_identities`, `auth_ceremonies`, `auth_handoffs` (looked up before the org is known); `hub_settings` (hub-wide); `operator_actions` (the operators' own; `b4hub_app` has no privilege on it); `hub_instances`, `user_links` (hub-internal routing).
 
 ### Tables
 
@@ -247,8 +247,8 @@ Types are PostgreSQL; `now()` defaults are noted as "default now".
 
 | Table | Migrations | Columns and keys | What a row is |
 | --- | --- | --- | --- |
-| `orgs` | `0001`, `0005` | `id` uuid PK; `slug` text UNIQUE not null; `name` text not null; `created_at` timestamptz default now; `personal` boolean not null default false; `owner_user_id` uuid null FK `users` ON DELETE SET NULL | a tenant; a sign-up makes a personal org with one user |
-| `users` | `0001`, `0005` | `id` uuid PK; `org_id` FK `orgs`; `username`, `display_name` text not null, UNIQUE (`org_id`, `username`); `email` text null (nullable since `0005`); `created_at`; `full_name` text null; `onboarded_at`, `deleted_at` timestamptz null. RLS | a person |
+| `orgs` | `0001`, `0005`, `0029` | `id` uuid PK; `slug` text UNIQUE not null; `name` text not null; `created_at` timestamptz default now; `personal` boolean not null default false; `owner_user_id` uuid null FK `users` ON DELETE SET NULL; `suspended_at` timestamptz null, `suspended_reason` text null (`0029`); `window_recomputed_at` timestamptz null, default now (`0029`): when the org's transcripts were last measured, null for an org older than `0029` until `recompute` completes for it | a tenant; a sign-up makes a personal org with one user |
+| `users` | `0001`, `0005`, `0029` | `id` uuid PK; `org_id` FK `orgs`; `username`, `display_name` text not null, UNIQUE (`org_id`, `username`); `email` text null (nullable since `0005`); `created_at`; `full_name` text null; `onboarded_at`, `deleted_at` timestamptz null; `suspended_at` timestamptz null, `suspended_reason` text null (`0029`). RLS | a person; suspended while `suspended_at` is set here or on their org |
 | `devices` | `0001` | `id` uuid PK; `org_id`, `user_id` FKs; `name` text; `platform` CHECK `macos`/`ios`/`cli`; `created_at`; `last_seen_at`, `revoked_at` null. RLS | an enrolled Mac, phone or CLI |
 | `device_tokens` | `0001` | `id` uuid PK; `org_id`, `device_id` FKs; `token_hash` bytea UNIQUE; `created_at`; `revoked_at` null | a device's bearer token, stored as a hash |
 | `enrollment_codes` | `0001`, `0004` | `code_hash` bytea PK; `org_id`, `user_id` FKs; `expires_at`; `used_at` null; `created_by_device_id` uuid null FK `devices` (the Mac that minted a pairing code; null for `b4hub enroll`) | a single-use enrollment or pairing code |
@@ -334,6 +334,7 @@ Migration `0028` (D-426).
 | Table | Migrations | Columns and keys | What a row is |
 | --- | --- | --- | --- |
 | `hub_settings` | `0006`, `0024` | `key` text PK; `value` jsonb; `updated_at`. `b4hub_app` may only read it | a hub-wide setting: `maintenance` while writes are paused; `client_protocol` (`{"minClientProtocol":1}`, inserted by `0024`), the client admission floor; `default_entitlements` (absent until an operator sets one), an object from entitlement key to a non-negative whole number or null for unlimited |
+| `operator_actions` | `0029` | `id` uuid PK; `at` timestamptz not null default now; `operator`, `action` text not null; `org_id` uuid, `org_slug` text, `user_id` uuid, `username` text, all null (no FKs); `detail` jsonb not null default `{}`. Index `operator_actions_newest` (`at` DESC, `id`). `b4hub_app` has no privilege on it | one change an operator command made. It outlives the account it names. The hub never copies an account's email address into it; what the operator typed (their name, a reason, a note) is kept as typed |
 | `hub_instances` | `0008` | `instance_id` uuid PK; `started_at`, `heartbeat_at`; `public_url` null | one running `serve` |
 | `user_links` | `0008` | `user_id` uuid PK (no FK); `instance_id` uuid; `claimed_at`; index on `instance_id` | which instance serves a user's relay links (D-085) |
 

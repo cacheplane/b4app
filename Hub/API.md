@@ -24,6 +24,18 @@ request is refused without its body being consumed. A missing header, another sc
 token, an unknown token, and a revoked device all answer the same `401 unauthorized`, so a caller
 learns nothing about which it was.
 
+**A suspended account.** The operator can suspend a user, or an org and with it every user in it.
+While either is suspended, every request with one of the account's tokens is `403
+account_suspended`: every route that takes a bearer token, the relay upgrade included, and `POST
+/v1/enroll` when it carries the account's token to merge it (the code is not spent). The account's
+open links are closed with code 4004. This is not a `401`: the token is still valid and works again
+as soon as the account is resumed, so a client keeps it, does not sign out, and goes on retrying
+with its usual backoff. Sign-in is unchanged: it succeeds, with a token that is refused the same
+way. Nothing is deleted or withdrawn, and a user resumed inside a suspended org stays suspended.
+Routes that take no token answer as always, so an enrollment or pairing code minted earlier can still
+be redeemed, for a token that is refused. A `GET /v1/changes` that was already waiting when the
+account was suspended can finish normally, within its `wait` of at most 25 seconds.
+
 The principal (org, user, device) comes only from the verified token. Nothing in a request body or
 query can name a different one, and the wire `Change` carries no device id: the hub attributes
 every change to the authenticated device.
@@ -61,6 +73,7 @@ in whole seconds.
 | 401 | `unauthorized` | request | The bearer token is missing, malformed, unknown, or belongs to a revoked device. |
 | 401 | `invalid_code` | request | The enrollment code is wrong, expired, or already used (the three are indistinguishable); at `POST /v1/me/step-up/code`, also a pairing code or another user's code. `POST /v1/pairing-codes/check` answers it for the same codes `POST /v1/enroll` would. |
 | 401 | `credential_rejected` | request | A sign-in credential failed verification: a malformed WebAuthn response, a wrong origin or relying party, a bad signature, a passkey no account has, a user handle that is not the passkey's, a counter that went backwards, or a new passkey that already belongs to an account; any failed Apple check (see *Sign in with Apple*); a link's handoff at `POST /v1/auth/handoff`, or one presented by another account's device. Deliberately vague, except that a passkey sign-in whose credential no account has says `details.reason: "unknown_credential"` (see `POST /v1/auth/passkey/finish`). |
+| 403 | `account_suspended` | request | Any authenticated route, the relay upgrade, or `POST /v1/enroll` with a token to merge: the token is valid, but its user or org is suspended. Keep the token and retry with backoff; do not sign out. On the link it can also be a `reply`'s `error`, just before the close with code 4004 (see *Commands*). See *A suspended account*. |
 | 403 | `forbidden` | request | The device is authenticated but may not do this: `POST /v1/devices/self/push-token` from a device that is not `ios`. |
 | 403 | `signup_closed` | request | A sign-up (a passkey `attestation`, or an Apple ID no account has) while the hub's sign-up policy is `closed`. |
 | 403 | `step_up_required` | request | A change that needs a step-up (`POST /v1/me/passkeys/begin`, `POST /v1/me/apple`, `DELETE /v1/me/identities/{id}`, `DELETE /v1/me`) without a live grant in `B4-Step-Up`: none, unknown, expired, already used, or earned by another device or user (indistinguishable). `details.methods` lists the kinds of sign-in method the account can step up with, `passkey` before `apple`. See *Step-up*. |
@@ -238,7 +251,8 @@ as above, for the code's account. If any step fails nothing has changed: a wrong
 code is `401 invalid_code` and the phone's account and token are untouched.
 
 - A header that is present but not a valid token (another scheme, malformed, unknown, revoked) is
-  `401 unauthorized`, before the code is looked at.
+  `401 unauthorized`, before the code is looked at; the token of a suspended account is `403
+  account_suspended`, likewise.
 - A token whose account is in the code's own org, belongs to a shared org, or has (or had) a
   `macos` device is `409 merge_refused` with `details.reason` `same_account`, `shared_org`, or
   `has_mac`, and the code stays redeemable. The code is checked first: a wrong, expired, or used
@@ -1592,7 +1606,8 @@ Upgrade: websocket
 ```
 
 Authentication happens before the upgrade, so a bad token is the usual `401 unauthorized` and no
-socket. A request that is not a WebSocket upgrade is `400 invalid_request`. A device may attempt
+socket, and a suspended account's is `403 account_suspended` and no socket: retry with backoff. A
+request that is not a WebSocket upgrade is `400 invalid_request`. A device may attempt
 10 upgrades a minute (a sliding window per device, counted after authentication); the 11th is
 `429 rate_limited` with `retryAfterMs` and no socket. During shutdown the answer is
 `503 shutting_down`.
@@ -1655,9 +1670,11 @@ events, holds, and presence never cross instances; no frame is ever forwarded be
   any reconnect, every long-poll there is woken and every link's session checked again.
 - **Sessions end on every instance.** A link remembers the session (token) it was opened with.
   After a log-out, a revocation, an account deletion, or a merge, the instance that made the change
-  checks the user's links it serves and asks the others, over `LISTEN` / `NOTIFY`, to check theirs;
+  checks the user's links it serves and asks the others, over `LISTEN` / `NOTIFY`, to check theirs.
+  An operator's command that suspends, signs out, revokes or deletes asks every instance the same way;
   a link whose token is gone, whose device is revoked, or whose token now names another device or
-  account is closed with code 4001. Every link also checks its own session once a minute, so it
+  account is closed with code 4001. The same check closes a link whose account is suspended, with
+  code 4004. Every link also checks its own session once a minute, so it
   closes within a minute even if that request is lost.
 
 ### Frames in this version
@@ -1861,6 +1878,7 @@ its params, its result, or a token.
 | `device_offline` | step 5; `details: { deviceId, deviceName, lastSeenAt? }` |
 | `relay_timeout` | step 6, or step 5 when the Mac's queue stays full for 5 seconds |
 | `internal_error` | the hub could not read the database to route the command |
+| `account_suspended` | the caller's account was suspended while its link was open. The link closes with code 4004, which may come first. A `watch` sent then has no answer but the close |
 
 ### Watching and live events
 
@@ -1940,6 +1958,7 @@ replies and errors wait for room, and presence is kept as described under *Prese
 | 4001 | the device was revoked, or the token the link was opened with is no longer valid (log-out, account deleted or merged) | stop until it joins or signs in again |
 | 4002 | `client_too_old` | stop and update |
 | 4003 | no frame for 30 seconds | reconnect with backoff |
+| 4004 | the account is suspended; the token is still valid | keep the token and reconnect with backoff (each upgrade is `403 account_suspended` until the account is resumed) |
 
 Reconnect backoff is 1 second doubling to 30 (15 on the phone) with full jitter, reset after a
 link has stayed up for 60 seconds. An upgrade refused `429 rate_limited` waits at least its

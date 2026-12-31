@@ -172,7 +172,8 @@ pub async fn recheck_user(relay: &Relay, db: &Db, user: Uuid) -> bool {
 
 /// Looks the session `link` was opened with up again and closes the link (`4001`, "session
 /// ended") when the token is gone, its device is revoked, or it now names another device or
-/// account. Database/floor refusal is fail closed; it never selects ordinary drain flushing.
+/// account, or (`4004`, "account suspended", which the apps retry) when the account is suspended.
+/// Database/floor refusal is fail closed; it never selects ordinary drain flushing.
 pub async fn check_session(relay: &Relay, db: &Db, link: &LinkHandle) -> bool {
     match crate::relay::admission::Checked::open(db, relay, link).await {
         Ok(checked) => match checked.commit().await {

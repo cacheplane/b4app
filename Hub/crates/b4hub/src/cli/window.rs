@@ -7,12 +7,14 @@ use b4hub_core::entitlements::{Allowance, HISTORY_SERVED_BYTES, HISTORY_SERVED_D
 use b4hub_db::window::{self, Explained, Verdict};
 use b4hub_db::{entitlements, orgs, Db};
 use clap::{Args, Subcommand};
+use serde_json::json;
 use uuid::Uuid;
 
 use super::entitlements::{
-    account, describe_allowance, describe_value, find_org, on_one_line, username, AccountArgs,
+    account, describe_allowance, describe_value, find_org, on_one_line, username, value_json,
+    AccountArgs,
 };
-use super::{parse_non_empty, parse_slug, CliError, ConfigError};
+use super::{parse_non_empty, parse_slug, CliError, ConfigError, Report};
 use crate::serve::unix_seconds;
 
 #[derive(Debug, Subcommand)]
@@ -36,18 +38,18 @@ pub struct ShowArgs {
     pub thread: Option<String>,
 }
 
-/// Runs a `window` command and returns the text it prints.
-pub async fn run_window(action: WindowAction, db: &Db) -> Result<String, CliError> {
+/// Runs a `window` command and returns what it prints.
+pub async fn run_window(action: WindowAction, db: &Db) -> Result<Report, CliError> {
     match action {
         WindowAction::Show(args) => show(db, &args).await,
         WindowAction::Recompute { org } => recompute(db, org).await,
     }
 }
 
-async fn show(db: &Db, args: &ShowArgs) -> Result<String, CliError> {
+async fn show(db: &Db, args: &ShowArgs) -> Result<Report, CliError> {
     let (org_id, user_id) = account(db, &args.account).await?;
     let (mut days, mut bytes) = (Allowance::Unlimited, Allowance::Unlimited);
-    let mut lines = Vec::new();
+    let (mut lines, mut limits) = (Vec::new(), Vec::new());
     for limit in entitlements::effective(db, org_id, user_id).await? {
         match limit.key {
             HISTORY_SERVED_DAYS => days = limit.allowance,
@@ -55,32 +57,69 @@ async fn show(db: &Db, args: &ShowArgs) -> Result<String, CliError> {
             _ => continue,
         }
         lines.push(describe_value(limit.key, limit.allowance, limit.source));
+        limits.push(value_json(limit.key, limit.allowance, limit.source));
     }
     let threads = window::explain(db, org_id, user_id, days, bytes, unix_seconds()).await?;
+    let AccountArgs { org, user } = &args.account;
     if let Some(id) = &args.thread {
-        let AccountArgs { org, user } = &args.account;
         let reason = || format!("no thread {id} for user {user} in org {org}");
-        return Ok(threads
+        let thread = threads
             .iter()
             .find(|thread| thread.thread_id == *id)
-            .map(describe_thread)
-            .ok_or_else(|| ConfigError::new("--thread", reason()))?);
+            .ok_or_else(|| ConfigError::new("--thread", reason()))?;
+        return Ok(Report {
+            text: describe_thread(thread),
+            json: json!({
+                "org": org,
+                "username": user,
+                "threadId": id,
+                "served": thread.served,
+                "verdict": verdict_name(thread.verdict),
+                "outOfDate": out_of_date(thread),
+            }),
+        });
     }
     let served: Vec<_> = threads.iter().filter(|thread| thread.served).collect();
     // Counted as the rule counts: a size that drifted below zero is nothing.
-    let served_bytes: i128 = served
+    let served_bytes: u64 = served
         .iter()
-        .map(|thread| i128::from(thread.transcript_bytes.max(0)))
-        .sum();
+        .map(|thread| thread.transcript_bytes.max(0).unsigned_abs())
+        .fold(0, u64::saturating_add);
+    let withheld = threads.len() - served.len();
     lines.extend([
         format!("threads served {}", served.len()),
-        format!("threads withheld {}", threads.len() - served.len()),
+        format!("threads withheld {withheld}"),
         format!(
             "bytes served {served_bytes} of {}",
             describe_allowance(bytes)
         ),
     ]);
-    Ok(lines.join("\n"))
+    Ok(Report {
+        text: lines.join("\n"),
+        json: json!({
+            "org": org,
+            "username": user,
+            "entitlements": limits,
+            "threadsServed": served.len(),
+            "threadsWithheld": withheld,
+            "bytesServed": served_bytes,
+        }),
+    })
+}
+
+/// What the rule says of a thread now, which its recorded state may not follow yet.
+fn verdict_name(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Served => "served",
+        Verdict::Deleted => "deleted",
+        Verdict::OutsideDays => "outsideDays",
+        Verdict::DoesNotFit => "doesNotFit",
+    }
+}
+
+/// Whether the thread's recorded state is no longer what the rule says.
+fn out_of_date(thread: &Explained) -> bool {
+    thread.served != (thread.verdict == Verdict::Served)
 }
 
 /// The thread's recorded state, with the rule's reason when it is withheld, and a second line when
@@ -93,7 +132,7 @@ fn describe_thread(thread: &Explained) -> String {
         Verdict::OutsideDays => "withheld: outside the days",
         Verdict::DoesNotFit => "withheld: does not fit the size",
     };
-    if thread.served == (thread.verdict == Verdict::Served) {
+    if !out_of_date(thread) {
         return verdict.to_string();
     }
     let stored = if thread.served { "served" } else { "withheld" };
@@ -102,23 +141,23 @@ fn describe_thread(thread: &Explained) -> String {
 
 /// Recomputes one org, or all of them. An org that fails gets a line and the rest still run; the
 /// report then comes back in [`CliError::RecomputeIncomplete`].
-async fn recompute(db: &Db, org: Option<String>) -> Result<String, CliError> {
+async fn recompute(db: &Db, org: Option<String>) -> Result<Report, CliError> {
     let orgs = match org {
         Some(slug) => vec![(find_org(db, &slug).await?, slug)],
         None => orgs::list(db).await?,
     };
     let total = orgs.len();
-    let (mut lines, mut changed, mut corrected, mut failed) = (Vec::new(), 0, 0, 0);
+    let (mut lines, mut changed) = (Vec::new(), 0);
+    let (mut corrections, mut transitions, mut failures) = (Vec::new(), Vec::new(), Vec::new());
     for (org_id, slug) in orgs {
         let recomputed = match window::recompute(db, org_id, unix_seconds()).await {
             Ok(recomputed) => recomputed,
             Err(error) => {
-                failed += 1;
                 lines.push(format!("failed {slug}: {error}"));
+                failures.push(json!({ "org": slug, "error": error.to_string() }));
                 continue;
             }
         };
-        corrected += recomputed.drift.len();
         changed += recomputed.transitions.len();
         for drift in recomputed.drift {
             let user = username(db, org_id, drift.user_id).await;
@@ -128,6 +167,13 @@ async fn recompute(db: &Db, org: Option<String>) -> Result<String, CliError> {
                 drift.recorded_bytes,
                 drift.actual_bytes
             ));
+            corrections.push(json!({
+                "org": slug,
+                "username": user,
+                "threadId": drift.thread_id,
+                "recordedBytes": drift.recorded_bytes,
+                "actualBytes": drift.actual_bytes,
+            }));
         }
         // Counted rather than listed: a new limit can change every thread at once.
         let mut by_user: BTreeMap<Uuid, (usize, usize)> = BTreeMap::new();
@@ -140,10 +186,26 @@ async fn recompute(db: &Db, org: Option<String>) -> Result<String, CliError> {
             lines.push(format!(
                 "changed {slug} {user}: {served} now served, {withheld} now withheld"
             ));
+            transitions.push(json!({
+                "org": slug,
+                "username": user,
+                "nowServed": served,
+                "nowWithheld": withheld,
+            }));
         }
     }
+    let corrected = corrections.len();
     lines.push(format!("{changed} changed, {corrected} corrected"));
-    let report = lines.join("\n");
+    let failed = failures.len();
+    let report = Report {
+        text: lines.join("\n"),
+        json: json!({
+            "changed": changed > 0 || corrected > 0,
+            "corrections": corrections,
+            "transitions": transitions,
+            "failures": failures,
+        }),
+    };
     if failed > 0 {
         return Err(CliError::RecomputeIncomplete {
             failed,

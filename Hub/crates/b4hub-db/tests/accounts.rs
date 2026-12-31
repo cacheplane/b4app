@@ -928,8 +928,9 @@ async fn remove_last_identity_refused(pool: PgPool) {
     );
 }
 
-/// Every table with an `org_id` column. A new one fails `delete_user_removes_every_tenant_row`
-/// until it is listed here and `delete_user` clears it.
+/// Every table with an `org_id` column, except `operator_actions`, whose records outlive the account
+/// they name. A new one fails `delete_user_removes_every_tenant_row` until it is listed here and
+/// `delete_user` clears it.
 const ORG_TABLES: [&str; 27] = [
     "auth_handoffs",
     "backgroundTasks",
@@ -1083,10 +1084,11 @@ async fn has_link_claim(pool: &PgPool, user_id: Uuid) -> bool {
 async fn delete_user_removes_every_tenant_row(pool: PgPool) {
     let (admin, app) = common::migrated(&pool).await;
 
-    // The list above is every table with an `org_id` column.
+    // The list above is every table with an `org_id` column but the operator record.
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.columns \
-         WHERE table_schema = 'public' AND column_name = 'org_id' ORDER BY table_name COLLATE \"C\"",
+         WHERE table_schema = 'public' AND column_name = 'org_id' \
+           AND table_name <> 'operator_actions' ORDER BY table_name COLLATE \"C\"",
     )
     .fetch_all(&pool)
     .await
@@ -1578,4 +1580,102 @@ async fn account_summary_reports_onboarding(pool: PgPool) {
         user_id: Uuid::from_u128(9),
     };
     assert_eq!(accounts::account_summary(&app, nobody).await.unwrap(), None);
+}
+
+/// Enrolls another device for the user and returns its id and token.
+async fn enroll(admin: &Db, app: &Db, who: &orgs::SeedOutcome, name: &str) -> (Uuid, String) {
+    let ttl = Duration::from_secs(600);
+    let code = devices::create_enrollment_code(admin, who.org_id, who.user_id, ttl)
+        .await
+        .unwrap();
+    let enrolled = devices::redeem(app, &code, name, "macos").await.unwrap();
+    (enrolled.device_id, enrolled.token.clone())
+}
+
+#[sqlx::test(migrations = false)]
+async fn ending_all_sessions_removes_every_token_and_keeps_devices(pool: PgPool) {
+    let (admin, app) = common::migrated(&pool).await;
+    let ada = orgs::seed(&admin, "acme", "Acme", "ada", "Ada", "ada@example.com")
+        .await
+        .unwrap();
+    let (mac, mac_token) = enroll(&admin, &app, &ada, "Mac").await;
+    let (studio, studio_token) = enroll(&admin, &app, &ada, "Studio").await;
+
+    // As the role row-level security binds, like a hosted hub's owner.
+    let ended = devices::end_all_sessions(&app, ada.org_id, ada.user_id)
+        .await
+        .unwrap();
+    assert_eq!(ended, 2);
+    for token in [&mac_token, &studio_token] {
+        assert_eq!(devices::authenticate(&app, token).await.unwrap(), None);
+    }
+    assert_eq!(
+        common::count_rows_any_tenant(&admin, "device_tokens").await,
+        0
+    );
+    let kept = devices::list(&app, ada.org_id, ada.user_id).await.unwrap();
+    assert_eq!(kept.iter().map(|d| d.id).collect::<Vec<_>>(), [mac, studio]);
+    assert!(kept.iter().all(|d| d.revoked_at.is_none()));
+
+    let again = devices::end_all_sessions(&app, ada.org_id, ada.user_id)
+        .await
+        .unwrap();
+    assert_eq!(again, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn it_does_not_touch_another_users_sessions(pool: PgPool) {
+    let (admin, app) = common::migrated(&pool).await;
+    let mut users = Vec::new();
+    for (org, username) in [("acme", "ada"), ("acme", "bob"), ("other", "ada")] {
+        let who = orgs::seed(&admin, org, org, username, username, "someone@example.com")
+            .await
+            .unwrap();
+        let (_, token) = enroll(&admin, &app, &who, "Mac").await;
+        users.push((who, token));
+    }
+    let ada = &users[0].0;
+
+    // The superuser too, which row-level security does not stop: a user of another org is not
+    // reached by naming the wrong org.
+    let wrong_org = devices::end_all_sessions(&admin, users[2].0.org_id, ada.user_id)
+        .await
+        .unwrap();
+    assert_eq!(wrong_org, 0);
+    let ended = devices::end_all_sessions(&admin, ada.org_id, ada.user_id)
+        .await
+        .unwrap();
+    assert_eq!(ended, 1);
+    assert_eq!(
+        devices::authenticate(&app, &users[0].1).await.unwrap(),
+        None
+    );
+    for (who, token) in &users[1..] {
+        assert_eq!(authed(&app, token).await.user_id, who.user_id);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_devices_owner_is_found_only_in_its_own_org(pool: PgPool) {
+    let (admin, app) = common::migrated(&pool).await;
+    let ada = orgs::seed(&admin, "acme", "Acme", "ada", "Ada", "ada@example.com")
+        .await
+        .unwrap();
+    let bob = orgs::seed(&admin, "other", "Other", "bob", "Bob", "bob@example.com")
+        .await
+        .unwrap();
+    let (mac, _) = enroll(&admin, &app, &ada, "Mac").await;
+
+    for db in [&admin, &app] {
+        assert_eq!(devices::owner_of(db, bob.org_id, mac).await.unwrap(), None);
+    }
+    assert_eq!(
+        devices::owner_of(&app, ada.org_id, mac).await.unwrap(),
+        Some((ada.user_id, "Mac".to_string(), false))
+    );
+    devices::revoke_self(&app, ada.org_id, mac).await.unwrap();
+    assert_eq!(
+        devices::owner_of(&app, ada.org_id, mac).await.unwrap(),
+        Some((ada.user_id, "Mac".to_string(), true))
+    );
 }

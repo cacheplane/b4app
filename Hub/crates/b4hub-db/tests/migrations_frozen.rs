@@ -124,6 +124,10 @@ const PINNED: &[(&str, &str)] = &[
         "0028_thread_window.sql",
         "9af31ce3e25387aaeaf840cc0bf94897e51e83db00b7f3a2b346b78f176b6ad3",
     ),
+    (
+        "0029_operator.sql",
+        "9e998580194de10e8456a4d0677475033fc5be38bfa27735aac32a401bc8342e",
+    ),
 ];
 
 #[test]

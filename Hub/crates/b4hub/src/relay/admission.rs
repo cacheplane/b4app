@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 pub(crate) enum Failure {
     TooOld(u32),
     Session,
+    /// The session is live but its account is suspended: the link closes, its device may retry.
+    Suspended,
     Unavailable,
     Gone,
     NotActivated,
@@ -24,6 +26,7 @@ impl Failure {
         match self {
             Self::TooOld(min) => Some(Close::client_too_old(min)),
             Self::Session => Some(Close::session_ended()),
+            Self::Suspended => Some(Close::suspended()),
             Self::Gone => Some(Close::replaced()),
             Self::Unavailable => Some(Close::protocol_unavailable()),
             Self::NotActivated => Some(Close::protocol_not_activated()),
@@ -42,6 +45,7 @@ impl Failure {
                 "protocol 2 is not activated on this Hub",
                 Some(json!({"requiredProtocol":2})),
             ),
+            Self::Suspended => ("account_suspended", "this account is suspended", None),
             Self::Session | Self::Gone => ("not_found", "the requested target was not found", None),
             Self::Unavailable | Self::Socket => {
                 ("internal_error", "the relay is unavailable", None)
@@ -57,6 +61,7 @@ impl Failure {
         match error {
             b4hub_db::Error::ClientTooOld { minimum } => Self::TooOld(minimum),
             b4hub_db::Error::ProtocolNotActivated => Self::NotActivated,
+            b4hub_db::Error::AccountSuspended => Self::Suspended,
             _ => Self::Unavailable,
         }
     }

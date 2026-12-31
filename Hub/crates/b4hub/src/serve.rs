@@ -13,7 +13,7 @@ use tokio::sync::{oneshot, watch};
 use url::Url;
 use webauthn_rs::prelude::Webauthn;
 
-use crate::apple::{AppleClient, AppleRevoker, ErasedAppleRevoker, UnconfiguredRevoker};
+use crate::apple::{AppleClient, AppleRevoker, ErasedAppleRevoker};
 use crate::auth::LastTouched;
 use crate::auth_limits::AuthLimits;
 use crate::cli::ConfigError;
@@ -68,7 +68,7 @@ pub struct AppState {
     /// answer `not_found`.
     pub apple: Option<Arc<AppleClient>>,
     /// Revokes Apple refresh tokens when an account is deleted: the Apple client, or (without
-    /// Apple) [`UnconfiguredRevoker`], which refuses.
+    /// Apple) [`crate::apple::UnconfiguredRevoker`], which refuses.
     pub apple_revoker: Arc<dyn ErasedAppleRevoker>,
     /// `B4HUB_PUBLIC_URL`: the URL clients reach the hub at, handed to a phone with a pairing code.
     /// [`AppState::new`] copies it from `config`.
@@ -91,16 +91,8 @@ impl AppState {
     /// key that does not sign, is a configuration error.
     pub fn new(db: Db, config: Config) -> Result<AppState, ConfigError> {
         let webauthn = config.webauthn()?;
-        let apple = config
-            .apple
-            .as_ref()
-            .map(AppleClient::new)
-            .transpose()?
-            .map(Arc::new);
-        let apple_revoker: Arc<dyn ErasedAppleRevoker> = match &apple {
-            Some(client) => client.clone(),
-            None => Arc::new(UnconfiguredRevoker),
-        };
+        let apple = crate::apple::client(config.apple.as_ref())?;
+        let apple_revoker = crate::apple::revoker(apple.as_ref());
         let public_url = config.public_url.clone();
         Ok(AppState {
             db,

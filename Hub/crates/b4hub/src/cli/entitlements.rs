@@ -3,15 +3,20 @@
 
 use std::time::Duration;
 
-use b4hub_core::entitlements::{spec, Allowance, Source, KEYS};
+use b4hub_core::entitlements::{
+    spec, Allowance, Source, HISTORY_SERVED_BYTES, HISTORY_SERVED_DAYS, KEYS,
+};
 use b4hub_db::accounts::{account_summary, Principal};
 use b4hub_db::entitlements::{self, Assignment};
+use b4hub_db::operator::Subject;
 use b4hub_db::orgs::{self, OrgChoice};
 use b4hub_db::{usage, Db};
 use clap::{Args, Subcommand};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{parse_non_empty, parse_slug, CliError, ConfigError, SECONDS_PER_DAY};
+use super::operator::{record_action, Operator};
+use super::{parse_non_empty, parse_slug, CliError, ConfigError, Report, SECONDS_PER_DAY};
 
 #[derive(Debug, Subcommand)]
 pub enum EntitlementsAction {
@@ -137,12 +142,32 @@ fn parse_allowance(value: &str) -> Result<Allowance, String> {
         })
 }
 
-/// Runs an `entitlements` command and returns the text it prints.
-pub async fn run_entitlements(action: EntitlementsAction, db: &Db) -> Result<String, CliError> {
+/// Whether the value limits what is served by the recorded activity and sizes of transcripts, which
+/// an org has in full only once it is measured.
+fn needs_measurement(key: &str, value: Allowance) -> bool {
+    matches!(key, HISTORY_SERVED_DAYS | HISTORY_SERVED_BYTES)
+        && matches!(value, Allowance::Limit(_))
+}
+
+/// Runs an `entitlements` command and returns what it prints. The commands that change something
+/// need an `operator` and record the change under that name; the others ignore it.
+pub async fn run_entitlements(
+    action: EntitlementsAction,
+    db: &Db,
+    operator: Option<&Operator>,
+) -> Result<Report, CliError> {
     match action {
-        EntitlementsAction::Defaults { action } => run_defaults(action, db).await,
+        EntitlementsAction::Defaults { action } => run_defaults(action, db, operator).await,
         EntitlementsAction::Assign(args) => {
+            let operator = operator.ok_or(CliError::OperatorRequired)?;
             let (org_id, user_id) = subject(db, &args.org, args.user.as_deref()).await?;
+            if needs_measurement(args.key, args.value) && !orgs::is_measured(db, org_id).await? {
+                let org = &args.org;
+                return Err(CliError::NotMeasured(format!(
+                    "org {org} has not been measured: \
+                     run `b4hub window recompute --org {org}` first"
+                )));
+            }
             let expires_in = args
                 .expires_in_days
                 .map(|days| Duration::from_secs(u64::from(days) * SECONDS_PER_DAY));
@@ -156,31 +181,64 @@ pub async fn run_entitlements(action: EntitlementsAction, db: &Db) -> Result<Str
                 args.note.as_deref(),
             )
             .await?;
-            Ok(format!(
-                "assigned {} {} to {}{}",
-                args.key,
-                describe_allowance(args.value),
-                describe_subject(&args.org, args.user.as_deref()),
-                args.expires_in_days
-                    .map(|days| format!(", expiring in {days} days"))
-                    .unwrap_or_default()
-            ))
+            let mut detail = json!({ "key": args.key, "value": allowance_json(args.value) });
+            if let Some(days) = args.expires_in_days {
+                detail["expiresInDays"] = json!(days);
+            }
+            if let Some(note) = &args.note {
+                detail["note"] = json!(note);
+            }
+            let whom = recorded_subject(org_id, &args.org, user_id, args.user.as_deref());
+            record_action(db, operator, "entitlements.assign", &whom, detail).await?;
+            Ok(Report {
+                text: format!(
+                    "assigned {} {} to {}{}",
+                    args.key,
+                    describe_allowance(args.value),
+                    describe_subject(&args.org, args.user.as_deref()),
+                    args.expires_in_days
+                        .map(|days| format!(", expiring in {days} days"))
+                        .unwrap_or_default()
+                ),
+                json: json!({
+                    "changed": true,
+                    "org": args.org,
+                    "username": args.user,
+                    "key": args.key,
+                    "value": allowance_json(args.value),
+                    "expiresInDays": args.expires_in_days,
+                    "note": args.note,
+                }),
+            })
         }
         EntitlementsAction::Remove(args) => {
+            let operator = operator.ok_or(CliError::OperatorRequired)?;
             let (org_id, user_id) = subject(db, &args.org, args.user.as_deref()).await?;
             let whom = describe_subject(&args.org, args.user.as_deref());
-            Ok(
-                if entitlements::remove(db, org_id, user_id, &args.key).await? {
+            let removed = entitlements::remove(db, org_id, user_id, &args.key).await?;
+            if removed {
+                let subject = recorded_subject(org_id, &args.org, user_id, args.user.as_deref());
+                let detail = json!({ "key": args.key });
+                record_action(db, operator, "entitlements.remove", &subject, detail).await?;
+            }
+            Ok(Report {
+                text: if removed {
                     format!("removed the assignment of {} from {whom}", args.key)
                 } else {
                     format!("no assignment of {} for {whom}", args.key)
                 },
-            )
+                json: json!({
+                    "changed": removed,
+                    "org": args.org,
+                    "username": args.user,
+                    "key": args.key,
+                }),
+            })
         }
         EntitlementsAction::Show(args) => {
             let (org_id, user_id) = account(db, &args).await?;
-            let mut lines: Vec<String> = entitlements::effective(db, org_id, user_id)
-                .await?
+            let effective = entitlements::effective(db, org_id, user_id).await?;
+            let mut lines: Vec<String> = effective
                 .iter()
                 .map(|e| describe_value(e.key, e.allowance, e.source))
                 .collect();
@@ -189,55 +247,135 @@ pub async fn run_entitlements(action: EntitlementsAction, db: &Db) -> Result<Str
                 lines.push("no assignments".to_string());
             }
             lines.extend(assignments.iter().map(describe_assignment));
-            Ok(lines.join("\n"))
+            Ok(Report {
+                text: lines.join("\n"),
+                json: json!({
+                    "org": args.org,
+                    "username": args.user,
+                    "entitlements": effective
+                        .iter()
+                        .map(|e| value_json(e.key, e.allowance, e.source))
+                        .collect::<Vec<_>>(),
+                    "assignments": assignments.iter().map(assignment_json).collect::<Vec<_>>(),
+                }),
+            })
         }
     }
 }
 
-async fn run_defaults(action: DefaultsAction, db: &Db) -> Result<String, CliError> {
+/// `1 org`, `2 orgs`.
+pub(super) fn counted(n: usize, noun: &str) -> String {
+    let plural = if n == 1 { "" } else { "s" };
+    format!("{n} {noun}{plural}")
+}
+
+async fn run_defaults(
+    action: DefaultsAction,
+    db: &Db,
+    operator: Option<&Operator>,
+) -> Result<Report, CliError> {
+    // A default is the hub's, not any account's.
+    let hub = Subject::default();
     match action {
         DefaultsAction::Show => {
             let defaults = entitlements::defaults(db).await?;
-            let lines = KEYS.map(|spec| match defaults.get(spec.key) {
-                Some(value) => describe_value(spec.key, *value, Source::Default),
-                None => describe_value(spec.key, spec.fallback, Source::Fallback),
+            let values = KEYS.map(|spec| match defaults.get(spec.key) {
+                Some(value) => (spec.key, *value, Source::Default),
+                None => (spec.key, spec.fallback, Source::Fallback),
             });
-            Ok(lines.join("\n"))
+            Ok(Report {
+                text: values
+                    .map(|(key, value, source)| describe_value(key, value, source))
+                    .join("\n"),
+                json: json!({
+                    "defaults": values.map(|(key, value, source)| value_json(key, value, source)),
+                }),
+            })
         }
         DefaultsAction::Set { key, value } => {
+            let operator = operator.ok_or(CliError::OperatorRequired)?;
+            if needs_measurement(key, value) {
+                let unmeasured = orgs::unmeasured(db).await?.len();
+                if unmeasured > 0 {
+                    let have = if unmeasured == 1 { "has" } else { "have" };
+                    return Err(CliError::NotMeasured(format!(
+                        "{} {have} not been measured: run `b4hub window recompute` first",
+                        counted(unmeasured, "org")
+                    )));
+                }
+            }
             entitlements::set_default(db, key, Some(value)).await?;
-            Ok(format!("default {key} {}", describe_allowance(value)))
+            let detail = json!({ "key": key, "value": allowance_json(value) });
+            record_action(db, operator, "entitlements.defaults.set", &hub, detail).await?;
+            Ok(Report {
+                text: format!("default {key} {}", describe_allowance(value)),
+                json: json!({ "changed": true, "key": key, "value": allowance_json(value) }),
+            })
         }
         DefaultsAction::Clear { key } => {
-            entitlements::set_default(db, &key, None).await?;
-            Ok(format!("cleared the default of {key}"))
+            let operator = operator.ok_or(CliError::OperatorRequired)?;
+            let cleared = entitlements::set_default(db, &key, None).await?;
+            if cleared {
+                let detail = json!({ "key": key });
+                record_action(db, operator, "entitlements.defaults.clear", &hub, detail).await?;
+            }
+            Ok(Report {
+                text: if cleared {
+                    format!("cleared the default of {key}")
+                } else {
+                    format!("no default was set for {key}")
+                },
+                json: json!({ "changed": cleared, "key": key }),
+            })
         }
     }
 }
 
-/// Runs a `usage` command and returns the text it prints.
-pub async fn run_usage(action: UsageAction, db: &Db) -> Result<String, CliError> {
+/// Runs a `usage` command and returns what it prints.
+pub async fn run_usage(action: UsageAction, db: &Db) -> Result<Report, CliError> {
     match action {
         UsageAction::Show(args) => {
             let (org_id, user_id) = account(db, &args).await?;
             let usage = usage::usage(db, org_id, user_id).await?;
-            Ok(format!(
-                "storedBytes {}\nrecountedAt {}",
-                usage.stored_bytes,
-                usage.recounted_at.as_deref().unwrap_or("never")
-            ))
+            Ok(Report {
+                text: format!(
+                    "storedBytes {}\nrecountedAt {}",
+                    usage.stored_bytes,
+                    usage.recounted_at.as_deref().unwrap_or("never")
+                ),
+                json: json!({
+                    "org": args.org,
+                    "username": args.user,
+                    "storedBytes": usage.stored_bytes,
+                    "recountedAt": usage.recounted_at,
+                }),
+            })
         }
         UsageAction::Top { limit } => {
             let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-            let lines: Vec<String> = usage::largest(db, limit)
-                .await?
+            let largest = usage::largest(db, limit).await?;
+            let lines: Vec<String> = largest
                 .iter()
                 .map(|user| format!("{} {} {}", user.org_slug, user.username, user.stored_bytes))
                 .collect();
-            if lines.is_empty() {
-                return Ok("no stored bytes recorded".to_string());
-            }
-            Ok(lines.join("\n"))
+            let users: Vec<Value> = largest
+                .iter()
+                .map(|user| {
+                    json!({
+                        "org": user.org_slug,
+                        "username": user.username,
+                        "storedBytes": user.stored_bytes,
+                    })
+                })
+                .collect();
+            Ok(Report {
+                text: if lines.is_empty() {
+                    "no stored bytes recorded".to_string()
+                } else {
+                    lines.join("\n")
+                },
+                json: json!({ "users": users }),
+            })
         }
         UsageAction::Recount { org } => recount(db, org).await,
     }
@@ -245,33 +383,46 @@ pub async fn run_usage(action: UsageAction, db: &Db) -> Result<String, CliError>
 
 /// Recounts one org, or all of them. An org that fails gets a line and the rest still run; the
 /// report then comes back in [`CliError::RecountIncomplete`].
-async fn recount(db: &Db, org: Option<String>) -> Result<String, CliError> {
+async fn recount(db: &Db, org: Option<String>) -> Result<Report, CliError> {
     let orgs = match org {
         Some(slug) => vec![(find_org(db, &slug).await?, slug)],
         None => orgs::list(db).await?,
     };
     let total = orgs.len();
-    let (mut lines, mut corrected, mut failed) = (Vec::new(), 0, 0);
+    let (mut lines, mut corrections, mut failures) = (Vec::new(), Vec::new(), Vec::new());
     for (org_id, slug) in orgs {
         let drifts = match usage::recount(db, org_id).await {
             Ok(drifts) => drifts,
             Err(error) => {
-                failed += 1;
                 lines.push(format!("failed {slug}: {error}"));
+                failures.push(json!({ "org": slug, "error": error.to_string() }));
                 continue;
             }
         };
-        corrected += drifts.len();
         for drift in drifts {
             let user = username(db, org_id, drift.user_id).await;
             lines.push(format!(
                 "corrected {slug} {user} from {} to {}",
                 drift.recorded, drift.actual
             ));
+            corrections.push(json!({
+                "org": slug,
+                "username": user,
+                "recordedBytes": drift.recorded,
+                "actualBytes": drift.actual,
+            }));
         }
     }
-    lines.push(format!("{corrected} corrected"));
-    let report = lines.join("\n");
+    lines.push(format!("{} corrected", corrections.len()));
+    let failed = failures.len();
+    let report = Report {
+        text: lines.join("\n"),
+        json: json!({
+            "changed": !corrections.is_empty(),
+            "corrections": corrections,
+            "failures": failures,
+        }),
+    };
     if failed > 0 {
         return Err(CliError::RecountIncomplete {
             failed,
@@ -299,10 +450,13 @@ pub(super) async fn find_org(db: &Db, slug: &str) -> Result<Uuid, CliError> {
 }
 
 async fn find_user(db: &Db, org_id: Uuid, slug: &str, username: &str) -> Result<Uuid, CliError> {
-    let reason = || format!("no user {username} in org {slug}");
-    Ok(orgs::find_user(db, org_id, username)
+    orgs::find_user(db, org_id, username)
         .await?
-        .ok_or_else(|| ConfigError::new("--user", reason()))?)
+        .ok_or_else(|| unknown_user(slug, username))
+}
+
+pub(super) fn unknown_user(slug: &str, username: &str) -> CliError {
+    ConfigError::new("--user", format!("no user {username} in org {slug}")).into()
 }
 
 pub(super) async fn account(db: &Db, args: &AccountArgs) -> Result<(Uuid, Uuid), CliError> {
@@ -312,7 +466,7 @@ pub(super) async fn account(db: &Db, args: &AccountArgs) -> Result<(Uuid, Uuid),
 }
 
 /// Whom an assignment is for: the org, and the user in it when one is named.
-async fn subject(
+pub(super) async fn subject(
     db: &Db,
     slug: &str,
     username: Option<&str>,
@@ -323,6 +477,21 @@ async fn subject(
         None => None,
     };
     Ok((org_id, user_id))
+}
+
+/// The same, as the operator record keeps it.
+pub(super) fn recorded_subject(
+    org_id: Uuid,
+    slug: &str,
+    user_id: Option<Uuid>,
+    username: Option<&str>,
+) -> Subject {
+    Subject {
+        org_id: Some(org_id),
+        org_slug: Some(slug.to_string()),
+        user_id,
+        username: username.map(str::to_string),
+    }
 }
 
 fn describe_subject(slug: &str, username: Option<&str>) -> String {
@@ -339,21 +508,55 @@ pub(super) fn describe_allowance(value: Allowance) -> String {
     }
 }
 
-pub(super) fn describe_value(key: &str, value: Allowance, source: Source) -> String {
-    let source = match source {
+/// A number, or the string `unlimited`.
+fn allowance_json(value: Allowance) -> Value {
+    match value {
+        Allowance::Unlimited => json!("unlimited"),
+        Allowance::Limit(limit) => json!(limit),
+    }
+}
+
+fn source_name(source: Source) -> &'static str {
+    match source {
         Source::User => "user",
         Source::Org => "org",
         Source::Default => "default",
         Source::Fallback => "fallback",
-    };
-    format!("{key} {} {source}", describe_allowance(value))
+    }
+}
+
+pub(super) fn describe_value(key: &str, value: Allowance, source: Source) -> String {
+    format!(
+        "{key} {} {}",
+        describe_allowance(value),
+        source_name(source)
+    )
+}
+
+pub(super) fn value_json(key: &str, value: Allowance, source: Source) -> Value {
+    json!({ "key": key, "value": allowance_json(value), "source": source_name(source) })
+}
+
+fn assignment_source(assignment: &Assignment) -> Source {
+    match assignment.subject_user {
+        Some(_) => Source::User,
+        None => Source::Org,
+    }
+}
+
+fn assignment_json(assignment: &Assignment) -> Value {
+    json!({
+        "key": assignment.key,
+        "value": allowance_json(assignment.value),
+        "source": source_name(assignment_source(assignment)),
+        "expiresAt": assignment.expires_at,
+        "expired": assignment.expired,
+        "note": assignment.note,
+    })
 }
 
 fn describe_assignment(assignment: &Assignment) -> String {
-    let source = match assignment.subject_user {
-        Some(_) => Source::User,
-        None => Source::Org,
-    };
+    let source = assignment_source(assignment);
     let mut line = format!(
         "assignment {}",
         describe_value(&assignment.key, assignment.value, source)

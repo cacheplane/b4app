@@ -13,7 +13,7 @@ use b4hub_core::window::cutoff;
 use b4hub_db::accounts::{self, Deletion, DeviceSpec, Identity, Principal, SealedAppleTokens};
 use b4hub_db::devices::{self, AuthedDevice, Platform};
 use b4hub_db::window::{self, Recomputed, ThreadNumbers, Transition, WindowDrift};
-use b4hub_db::{changes, entitlements, snapshot, Db, Error};
+use b4hub_db::{changes, entitlements, orgs, snapshot, Db, Error};
 use common::{delete, enrolled, enrolled_as, enrolled_in, insert, migrated, update};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -766,6 +766,46 @@ async fn recompute_corrects_and_reports_bytes(pool: PgPool) {
         window::recompute(&app, d.org_id, now).await.unwrap(),
         Recomputed::default()
     );
+}
+
+/// As the hub's own role, which runs the daily pass, with nothing to correct.
+#[sqlx::test(migrations = false)]
+async fn recompute_marks_its_org_measured(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let one = enrolled_in(&admin, &app, "one", "ada").await;
+    let two = enrolled_in(&admin, &app, "two", "grace").await;
+    // As the migration left the orgs that existed.
+    sqlx::query("UPDATE orgs SET window_recomputed_at = NULL")
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    assert_eq!(orgs::unmeasured(&admin).await.unwrap(), ["one", "two"]);
+    assert!(!orgs::is_measured(&admin, one.org_id).await.unwrap());
+
+    assert_eq!(
+        window::recompute(&app, one.org_id, now()).await.unwrap(),
+        Recomputed::default()
+    );
+    assert!(orgs::is_measured(&admin, one.org_id).await.unwrap());
+    assert!(!orgs::is_measured(&admin, two.org_id).await.unwrap());
+    assert_eq!(orgs::unmeasured(&admin).await.unwrap(), ["two"]);
+}
+
+/// The drift is found before the size it is corrected to is refused, so the failure is a late one.
+#[sqlx::test(migrations = false)]
+async fn a_recompute_that_fails_leaves_its_org_unmeasured(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    push(&app, &d, &aged(1, "a", now(), 1)).await;
+    overwrite(&admin, &d, "a", "transcript_bytes = -7").await;
+    for statement in [
+        "UPDATE orgs SET window_recomputed_at = NULL",
+        "ALTER TABLE thread_window ADD CONSTRAINT refuse CHECK (transcript_bytes IN (-7, 0))",
+    ] {
+        sqlx::query(statement).execute(&admin.pool).await.unwrap();
+    }
+    assert!(window::recompute(&app, d.org_id, now()).await.is_err());
+    assert!(!orgs::is_measured(&admin, d.org_id).await.unwrap());
 }
 
 #[sqlx::test(migrations = false)]

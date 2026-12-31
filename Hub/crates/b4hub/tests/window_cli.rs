@@ -18,7 +18,7 @@ use sqlx::PgPool;
 async fn text(db: &Db, line: &str) -> Result<String, CliError> {
     let args = ["b4hub"].into_iter().chain(line.split_whitespace());
     match Cli::try_parse_from(args).unwrap().command {
-        Command::Window { action } => cli::run_window(action, db).await,
+        Command::Window { action } => cli::run_window(action, db).await.map(|r| r.text),
         other => panic!("not an operator command under test: {other:?}"),
     }
 }
@@ -294,6 +294,7 @@ async fn recompute_continues_past_an_org_that_fails(pool: PgPool) {
     let CliError::RecomputeIncomplete { report, .. } = error else {
         panic!("expected an incomplete recompute");
     };
+    let report = report.text;
     let lines: Vec<_> = report.lines().collect();
     assert_eq!(lines.len(), 3, "{report}");
     assert!(lines[0].starts_with("failed broken: "), "{report}");

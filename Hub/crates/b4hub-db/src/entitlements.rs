@@ -231,8 +231,9 @@ async fn defaults_in(executor: impl PgExecutor<'_>) -> Result<BTreeMap<String, A
 }
 
 /// Sets the hub's default for `key`, or removes it when `value` is `None` (then `key` may be one
-/// this build does not know). Only the owner role may write the table.
-pub async fn set_default(db: &Db, key: &str, value: Option<Allowance>) -> Result<()> {
+/// this build does not know). False when there was no default to remove, and nothing changed. Only
+/// the owner role may write the table.
+pub async fn set_default(db: &Db, key: &str, value: Option<Allowance>) -> Result<bool> {
     // Each statement edits the one key in place, so concurrent edits of two keys both survive.
     let mut tx = db.untenanted_tx().await?;
     let is_object: Option<bool> = match value {
@@ -252,6 +253,19 @@ pub async fn set_default(db: &Db, key: &str, value: Option<Allowance>) -> Result
             .await?
         }
         None => {
+            // Locked, so the answer still holds for the update.
+            let had: Option<bool> = sqlx::query_scalar(
+                "SELECT value ? $2 FROM hub_settings \
+                 WHERE key = $1 AND jsonb_typeof(value) = 'object' FOR UPDATE",
+            )
+            .bind(DEFAULTS_KEY)
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if had == Some(false) {
+                return Ok(false);
+            }
+            // A value that is not an object reaches this too, and is refused below.
             sqlx::query_scalar(
                 "UPDATE hub_settings SET value = value - $2::text, updated_at = now() \
                  WHERE key = $1 RETURNING jsonb_typeof(value) = 'object'",
@@ -267,7 +281,8 @@ pub async fn set_default(db: &Db, key: &str, value: Option<Allowance>) -> Result
         return Err(not_an_object().into());
     }
     tx.commit().await?;
-    Ok(())
+    // No row at all: there were no defaults to remove one from.
+    Ok(is_object.is_some())
 }
 
 fn known(key: &str) -> Result<()> {

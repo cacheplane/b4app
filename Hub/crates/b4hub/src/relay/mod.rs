@@ -48,6 +48,9 @@ pub mod close_code {
     pub const CLIENT_TOO_OLD: u16 = 4002;
     /// The link sent nothing for [`b4hub_core::relay::DEAD_LINK`]. Reconnect with backoff.
     pub const SILENT: u16 = 4003;
+    /// The account is suspended. Its token is still good, so this must never be [`REVOKED`], on
+    /// which the apps sign out. Reconnect with backoff; upgrades are refused until it is resumed.
+    pub const SUSPENDED: u16 = 4004;
 }
 
 /// A hub-to-device `error` frame.
