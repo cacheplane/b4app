@@ -1,0 +1,9 @@
+## 2026-12-31 (Background page menu)
+
+- **D-430 A background task tile's long-press menu on iOS is made with UIKit too, by the tab's code (amends D-429).** Holding a tile and sliding to an item without lifting did nothing, 6 of 6 times: the menu stayed. The cause is D-429's: SwiftUI updates an open context menu about a second after it opens, and the finger on it is dropped. A finger that lifted first and then pressed the item was heard, 6 of 6 times, also on a running tile, whose clock is drawn each second.
+  - **One menu for both.** `TabMenu.swift` is now `Sources/WorkspaceUI/TouchMenu.swift` (`TouchMenuAnchor`, `TouchMenuArea`, `TouchMenus`, `TouchMenuItem`, `MenuLift`), and `BackgroundTasksView` keeps the one `TouchMenus` of its grid. A new menu on something in a scroll view that is not a `List` belongs there, not in a `.contextMenu`. On the Mac the tile keeps SwiftUI's right-click menu, from the same list of items.
+  - **An open menu says what it said when it opened.** Its items stay as they were if the task ends meanwhile, as they did with SwiftUI's menu here. That is safe because `WorkspaceModel.stopBackgroundTask` looks at the task's row when it is asked.
+  - **The tile's own buttons answer while the menu closes.** The picture UIKit lifted stands in the tile's place for about a second after the menu looks closed. The tile under it is drawn at opacity 0.001, not 0, since SwiftUI gives no touch to a view at 0: a tap on the round Stop in that second was lost.
+  - **The lifted tile is given no outline** (`UIPreviewParameters.visiblePath` or `shadowPath`). With either one its shadow shrank about 0.8 s after the menu opened.
+  - **Not changed.** The thread list's rows and cards, whose menus are SwiftUI's in a `List`, and which did not lose a touch.
+  - [Measurements and checks](../verification/2026-12-31-task-tile-menu-on-uikit.md).

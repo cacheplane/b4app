@@ -276,6 +276,36 @@ final class BackgroundPageTests: XCTestCase {
     app.terminate()
   }
 
+  /// Holding a tile, sliding to an item of its menu without lifting, and letting go there takes the item.
+  /// The finger rests on it from before SwiftUI's own menu drew itself again, about 1.75 s after the tile was
+  /// touched, until after it: a finger down then was dropped, and the menu stayed (D-430). The item is
+  /// measured in a launch before, since only the first menu after a launch is sure to have dropped it.
+  @MainActor func testSlidingToATilesMenuItemTakesIt() {
+    var item = CGRect.null
+    for slides in [false, true] {
+      let app = launch()
+      waitForThread(app)
+      push(app)
+      let tile = tiles(app)[0]
+      // Not the round Stop on the tiles themselves.
+      let stop = app.collectionViews.buttons["Stop"].firstMatch
+      let middle = tile.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+      if slides {
+        let end = app.coordinate(withNormalizedOffset: .zero)
+          .withOffset(CGVector(dx: item.midX, dy: item.midY))
+        middle.press(forDuration: 1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 1.5)
+        XCTAssertTrue(stop.disappears(within: 5), "The menu took the choice")
+        XCTAssertTrue(value(of: tile, is: "stopping"), "Stop was taken")
+      } else {
+        middle.press(forDuration: 1)
+        XCTAssertTrue(stop.appears(within: 5), "The long press offers Stop")
+        item = settledFrame(stop)
+        shot(app, "background-tile-menu")
+      }
+      app.terminate()
+    }
+  }
+
   @MainActor func testStopIsDisabledWhileTheMacIsOffline() {
     let app = launch(notice: "host-offline")
     waitForThread(app)
