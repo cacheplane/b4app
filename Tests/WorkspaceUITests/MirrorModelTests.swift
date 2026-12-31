@@ -769,6 +769,24 @@ extension MirrorModelTests {
     await model.disconnect()
   }
 
+  /// The Mac is online and answered, so waiting for it to come online would not help.
+  @Test(arguments: [ErrorCode.rateLimited, .notFound, .protocolInvalid])
+  func aRefusalFromAnOnlineMacIsAPlainFailure(code: ErrorCode) async throws {
+    let older = try await older()
+    let model = older.model
+    await model.openThread(id: "thread-1")
+    try await older.refuse(code)
+    let text = "Couldn't load this thread's history."
+    try await waitUntil("unavailable") { model.remoteHistory == .unavailable(text) }
+    // Not the reconnecting line, so the notice has Retry.
+    #expect(model.historyNotice(for: try thread(model)) == HostNoticeMessage(kind: .offline, text: text))
+    let retry = Task { await model.loadOlderHistory() }
+    try await older.answer([5])
+    await retry.value
+    #expect(older.ids == ["old-5"])
+    await model.disconnect()
+  }
+
   @Test func anOlderMacSaysItNeedsUpdating() async throws {
     let older = try await older()
     let model = older.model

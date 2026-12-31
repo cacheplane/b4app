@@ -123,6 +123,7 @@ public enum RelayCopy {
   public static func historyOnMac(_ name: String) -> String {
     "This thread's history is on \(name). It will load when that Mac is online."
   }
+  public static let historyFailed = "Couldn't load this thread's history."
   public static func historyNeedsUpdate(_ name: String) -> String {
     "\(name) needs updating before it can show this thread's history."
   }

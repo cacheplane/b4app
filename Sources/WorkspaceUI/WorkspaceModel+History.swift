@@ -149,9 +149,14 @@ extension WorkspaceModel {
     }
   }
 
+  /// Only a Mac that was not reached is waited for. One that refused, or whose answer could not be read,
+  /// may be online already.
   private static func historyFailure(_ error: WorkspaceError, name: String) -> String {
-    error.code == .unsupportedCapability
-      ? RelayCopy.historyNeedsUpdate(name) : RelayCopy.historyOnMac(name)
+    switch error.code {
+    case .unsupportedCapability: RelayCopy.historyNeedsUpdate(name)
+    case .deviceOffline, .endpointUnavailable, .relayTimeout: RelayCopy.historyOnMac(name)
+    default: RelayCopy.historyFailed
+    }
   }
 
   private func macName(of thread: ConversationThread) -> String {
