@@ -4,6 +4,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 
 use crate::entitlements::Allowance;
+use crate::time::{rfc3339_utc, SECONDS_PER_DAY};
 
 /// What the rule needs to know about one thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,7 +21,7 @@ pub struct Candidate<'a> {
 /// The threads whose transcripts are served. A thread qualifies when it is not deleted and is
 /// pinned or active at or after `cutoff` (`None` is unlimited days). Pinned threads are taken
 /// first, then the rest, each newest first; one that does not fit in what remains of `bytes` is
-/// passed over and the next is tried.
+/// passed over and the next is tried. Each `thread_id` must appear once in `threads`.
 pub fn served<'a>(
     threads: &[Candidate<'a>],
     cutoff: Option<&str>,
@@ -48,7 +49,8 @@ pub fn served<'a>(
     });
     let mut served = HashSet::new();
     for thread in candidates {
-        let size = i128::from(thread.transcript_bytes);
+        // A count that drifted below zero must not add to the budget.
+        let size = i128::from(thread.transcript_bytes.max(0));
         if size <= remaining {
             remaining -= size;
             served.insert(thread.thread_id);
@@ -56,8 +58,6 @@ pub fn served<'a>(
     }
     served
 }
-
-const SECONDS_PER_DAY: i64 = 86_400;
 
 /// 0000-01-01T00:00:00Z in Unix seconds: an earlier year has a sign, which would not compare as
 /// text.
@@ -70,34 +70,7 @@ pub fn cutoff(now_unix_seconds: i64, days: u64) -> String {
         .unwrap_or(i64::MAX)
         .saturating_mul(SECONDS_PER_DAY);
     let seconds = now_unix_seconds.saturating_sub(span).max(YEAR_ZERO);
-    let (year, month, day) = civil_from_days(seconds.div_euclid(SECONDS_PER_DAY));
-    let in_day = seconds.rem_euclid(SECONDS_PER_DAY);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        in_day / 3_600,
-        in_day % 3_600 / 60,
-        in_day % 60
-    )
-}
-
-/// The proleptic Gregorian date of a day count since 1970-01-01 (Howard Hinnant's
-/// `civil_from_days`).
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 {
-        shifted_month + 3
-    } else {
-        shifted_month - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (year, month, day)
+    rfc3339_utc(seconds)
 }
 
 #[cfg(test)]
@@ -271,6 +244,36 @@ mod tests {
             }
         }
         assert_eq!(fitted, (0..=80).collect::<Vec<_>>());
+    }
+
+    /// Which older threads fit follows the size of a newer one, so one can leave and come back.
+    #[test]
+    fn older_threads_fill_the_room_a_growing_one_leaves() {
+        let at = |bytes| {
+            let threads = [
+                thread("growing", DAY_3, bytes),
+                thread("middle", DAY_2, 40),
+                thread("oldest", DAY_1, 30),
+            ];
+            served_ids(&threads, None, Allowance::Limit(100))
+        };
+        assert_eq!(at(60), ["growing", "middle"]);
+        assert_eq!(at(70), ["growing", "oldest"]);
+        assert_eq!(at(100), ["growing"]);
+        assert_eq!(at(101), ["middle", "oldest"]);
+    }
+
+    #[test]
+    fn a_negative_size_does_not_raise_the_budget() {
+        let threads = [
+            thread("drifted", DAY_3, -50),
+            thread("middle", DAY_2, 100),
+            thread("oldest", DAY_1, 50),
+        ];
+        assert_eq!(
+            served_ids(&threads, None, Allowance::Limit(100)),
+            ["drifted", "middle"]
+        );
     }
 
     #[test]
