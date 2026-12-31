@@ -20,8 +20,11 @@ async fn text(db: &Db, line: &str) -> Result<String, CliError> {
 
 async fn words(db: &Db, args: &[&str]) -> Result<String, CliError> {
     let cli = Cli::try_parse_from(["b4hub"].iter().chain(args)).unwrap();
+    let operator = cli::operator(Some("tester"), &Settings::default())?;
     match cli.command {
-        Command::Entitlements { action } => cli::run_entitlements(action, db).await.map(|r| r.text),
+        Command::Entitlements { action } => cli::run_entitlements(action, db, Some(&operator))
+            .await
+            .map(|r| r.text),
         Command::Usage { action } => cli::run_usage(action, db).await.map(|r| r.text),
         other => panic!("not an operator command under test: {other:?}"),
     }
@@ -457,7 +460,7 @@ async fn the_commands_connect_with_the_admin_url(pool: PgPool) {
         let args = ["b4hub"].into_iter().chain(line.split_whitespace());
         cli::run(Cli::try_parse_from(args).unwrap(), &settings).await
     };
-    let set = "entitlements defaults set --key storage.retainedBytes --value 300";
+    let set = "entitlements defaults set --key storage.retainedBytes --value 300 --operator tester";
     for line in [set, "usage recount"] {
         // The serving role's URL is never a substitute.
         let app_only = Settings::from_pairs([("DATABASE_URL", common::app_url(&pool))]);

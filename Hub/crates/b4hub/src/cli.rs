@@ -1,6 +1,6 @@
 //! Command line, environment settings, and the commands (`serve`, `migrate`, `seed`, `enroll`,
 //! `prune`, `maintenance`, `entitlements`, `usage`,
-//! `window`).
+//! `window`, `operator`).
 //!
 //! A missing or malformed setting is a [`ConfigError`] that names the setting and never echoes
 //! its value (the database URLs carry passwords); `main` prints it on one line and exits 2.
@@ -30,10 +30,12 @@ use crate::push::{ApnsConfig, ApnsSender, PushError, PushSender, SpoolSender};
 use crate::serve::{self, AppState};
 
 mod entitlements;
+mod operator;
 mod report;
 mod window;
 
 pub use entitlements::{run_entitlements, run_usage, EntitlementsAction, UsageAction};
+pub use operator::{operator, run_operator, Operator, OperatorAction};
 pub use report::Report;
 pub use window::{run_window, WindowAction};
 
@@ -58,6 +60,10 @@ pub struct Cli {
     /// ignore it.
     #[arg(long, global = true)]
     pub json: bool,
+    /// Your name, recorded with each change to what accounts are allowed; at most 64 characters.
+    /// Defaults to B4HUB_OPERATOR. Other commands ignore it.
+    #[arg(long, global = true, value_name = "name")]
+    pub operator: Option<String>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -105,6 +111,11 @@ pub enum Command {
     Window {
         #[command(subcommand)]
         action: WindowAction,
+    },
+    /// Read the record of what operators changed (connects with DATABASE_ADMIN_URL).
+    Operator {
+        #[command(subcommand)]
+        action: OperatorAction,
     },
 }
 
@@ -234,6 +245,13 @@ pub enum CliError {
     /// Exit status 1: the push sender cannot start.
     #[error("{0}")]
     Push(#[from] PushError),
+    /// Exit status 2: a command that changes an account or a limit was not told, in at most 64
+    /// characters, who runs it. Nothing was changed.
+    #[error("name the operator with --operator <name> or B4HUB_OPERATOR")]
+    OperatorRequired,
+    /// Exit status 1: the change stands, but `operator log` will not show it.
+    #[error("the change was made but could not be recorded: {action}")]
+    NotRecorded { action: String },
     /// Exit status 1: `usage recount` did not finish every org. `report` is what it prints,
     /// with a line for each org that failed.
     #[error("{failed} of {total} orgs could not be recounted")]
@@ -254,10 +272,11 @@ pub enum CliError {
 impl CliError {
     pub fn exit_code(&self) -> u8 {
         match self {
-            CliError::Config(_) => 2,
+            CliError::Config(_) | CliError::OperatorRequired => 2,
             CliError::Db(_)
             | CliError::Io(_)
             | CliError::Push(_)
+            | CliError::NotRecorded { .. }
             | CliError::RecountIncomplete { .. }
             | CliError::RecomputeIncomplete { .. } => 1,
         }
@@ -585,7 +604,9 @@ pub async fn run(cli: Cli, settings: &Settings) -> Result<(), CliError> {
         }
         Command::Entitlements { action } => {
             let db = Db::connect(&settings.admin_url()?).await?;
-            print(run_entitlements(action, &db).await, json)
+            // Only the commands that change something need one, and they refuse without it.
+            let operator = operator(cli.operator.as_deref(), settings).ok();
+            print(run_entitlements(action, &db, operator.as_ref()).await, json)
         }
         Command::Usage { action } => {
             let db = Db::connect(&settings.admin_url()?).await?;
@@ -594,6 +615,10 @@ pub async fn run(cli: Cli, settings: &Settings) -> Result<(), CliError> {
         Command::Window { action } => {
             let db = Db::connect(&settings.admin_url()?).await?;
             print(run_window(action, &db).await, json)
+        }
+        Command::Operator { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            print(run_operator(action, &db).await, json)
         }
     }
 }

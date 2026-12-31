@@ -6,12 +6,14 @@ use std::time::Duration;
 use b4hub_core::entitlements::{spec, Allowance, Source, KEYS};
 use b4hub_db::accounts::{account_summary, Principal};
 use b4hub_db::entitlements::{self, Assignment};
+use b4hub_db::operator::Subject;
 use b4hub_db::orgs::{self, OrgChoice};
 use b4hub_db::{usage, Db};
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use super::operator::{record_action, Operator};
 use super::{parse_non_empty, parse_slug, CliError, ConfigError, Report, SECONDS_PER_DAY};
 
 #[derive(Debug, Subcommand)]
@@ -138,11 +140,17 @@ fn parse_allowance(value: &str) -> Result<Allowance, String> {
         })
 }
 
-/// Runs an `entitlements` command and returns what it prints.
-pub async fn run_entitlements(action: EntitlementsAction, db: &Db) -> Result<Report, CliError> {
+/// Runs an `entitlements` command and returns what it prints. The commands that change something
+/// need an `operator` and record the change under that name; the others ignore it.
+pub async fn run_entitlements(
+    action: EntitlementsAction,
+    db: &Db,
+    operator: Option<&Operator>,
+) -> Result<Report, CliError> {
     match action {
-        EntitlementsAction::Defaults { action } => run_defaults(action, db).await,
+        EntitlementsAction::Defaults { action } => run_defaults(action, db, operator).await,
         EntitlementsAction::Assign(args) => {
+            let operator = operator.ok_or(CliError::OperatorRequired)?;
             let (org_id, user_id) = subject(db, &args.org, args.user.as_deref()).await?;
             let expires_in = args
                 .expires_in_days
@@ -157,6 +165,15 @@ pub async fn run_entitlements(action: EntitlementsAction, db: &Db) -> Result<Rep
                 args.note.as_deref(),
             )
             .await?;
+            let mut detail = json!({ "key": args.key, "value": allowance_json(args.value) });
+            if let Some(days) = args.expires_in_days {
+                detail["expiresDays"] = json!(days);
+            }
+            if let Some(note) = &args.note {
+                detail["note"] = json!(note);
+            }
+            let whom = recorded_subject(org_id, &args.org, user_id, args.user.as_deref());
+            record_action(db, operator, "entitlements.assign", &whom, detail).await?;
             Ok(Report {
                 text: format!(
                     "assigned {} {} to {}{}",
@@ -179,9 +196,15 @@ pub async fn run_entitlements(action: EntitlementsAction, db: &Db) -> Result<Rep
             })
         }
         EntitlementsAction::Remove(args) => {
+            let operator = operator.ok_or(CliError::OperatorRequired)?;
             let (org_id, user_id) = subject(db, &args.org, args.user.as_deref()).await?;
             let whom = describe_subject(&args.org, args.user.as_deref());
             let removed = entitlements::remove(db, org_id, user_id, &args.key).await?;
+            if removed {
+                let subject = recorded_subject(org_id, &args.org, user_id, args.user.as_deref());
+                let detail = json!({ "key": args.key });
+                record_action(db, operator, "entitlements.remove", &subject, detail).await?;
+            }
             Ok(Report {
                 text: if removed {
                     format!("removed the assignment of {} from {whom}", args.key)
@@ -224,7 +247,13 @@ pub async fn run_entitlements(action: EntitlementsAction, db: &Db) -> Result<Rep
     }
 }
 
-async fn run_defaults(action: DefaultsAction, db: &Db) -> Result<Report, CliError> {
+async fn run_defaults(
+    action: DefaultsAction,
+    db: &Db,
+    operator: Option<&Operator>,
+) -> Result<Report, CliError> {
+    // A default is the hub's, not any account's.
+    let hub = Subject::default();
     match action {
         DefaultsAction::Show => {
             let defaults = entitlements::defaults(db).await?;
@@ -242,14 +271,20 @@ async fn run_defaults(action: DefaultsAction, db: &Db) -> Result<Report, CliErro
             })
         }
         DefaultsAction::Set { key, value } => {
+            let operator = operator.ok_or(CliError::OperatorRequired)?;
             entitlements::set_default(db, key, Some(value)).await?;
+            let detail = json!({ "key": key, "value": allowance_json(value) });
+            record_action(db, operator, "entitlements.defaults.set", &hub, detail).await?;
             Ok(Report {
                 text: format!("default {key} {}", describe_allowance(value)),
                 json: json!({ "changed": true, "key": key, "value": allowance_json(value) }),
             })
         }
         DefaultsAction::Clear { key } => {
+            let operator = operator.ok_or(CliError::OperatorRequired)?;
             entitlements::set_default(db, &key, None).await?;
+            let detail = json!({ "key": key });
+            record_action(db, operator, "entitlements.defaults.clear", &hub, detail).await?;
             Ok(Report {
                 text: format!("cleared the default of {key}"),
                 json: json!({ "changed": true, "key": key }),
@@ -390,7 +425,7 @@ pub(super) async fn account(db: &Db, args: &AccountArgs) -> Result<(Uuid, Uuid),
 }
 
 /// Whom an assignment is for: the org, and the user in it when one is named.
-async fn subject(
+pub(super) async fn subject(
     db: &Db,
     slug: &str,
     username: Option<&str>,
@@ -401,6 +436,21 @@ async fn subject(
         None => None,
     };
     Ok((org_id, user_id))
+}
+
+/// The same, as the operator record keeps it.
+fn recorded_subject(
+    org_id: Uuid,
+    slug: &str,
+    user_id: Option<Uuid>,
+    username: Option<&str>,
+) -> Subject {
+    Subject {
+        org_id: Some(org_id),
+        org_slug: Some(slug.to_string()),
+        user_id,
+        username: username.map(str::to_string),
+    }
 }
 
 fn describe_subject(slug: &str, username: Option<&str>) -> String {

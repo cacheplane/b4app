@@ -5,7 +5,7 @@ mod common;
 
 use std::time::Duration;
 
-use b4hub::cli::{self, Cli, CliError, Command, Report};
+use b4hub::cli::{self, Cli, CliError, Command, Report, Settings};
 use b4hub_db::orgs::{self, SeedOutcome};
 use b4hub_db::{devices, Db};
 use clap::Parser;
@@ -14,9 +14,12 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 
 async fn run(db: &Db, line: &str) -> Result<Report, CliError> {
+    let operator = cli::operator(Some("tester"), &Settings::default())?;
     let args = ["b4hub"].into_iter().chain(line.split_whitespace());
     match Cli::try_parse_from(args).unwrap().command {
-        Command::Entitlements { action } => cli::run_entitlements(action, db).await,
+        Command::Entitlements { action } => {
+            cli::run_entitlements(action, db, Some(&operator)).await
+        }
         Command::Usage { action } => cli::run_usage(action, db).await,
         Command::Window { action } => cli::run_window(action, db).await,
         Command::Maintenance { action } => cli::run_maintenance(action, db).await,
