@@ -1636,6 +1636,7 @@ ids it routes by, nor `result` at all.
 | `turn.send` | `params.threadId` | the thread |
 | `turn.interrupt` | `params.threadId` | the thread |
 | `turn.lookup` | `params.threadId` | the thread |
+| `thread.history` | `params.threadId` | the thread |
 | `request.respond` | `params.requestId` | the runtime request's thread (`"runtimeRequests"."threadId"`) |
 | `backgroundTask.stop` | `params.taskId`, else `params.threadId` | the task's thread, read from the hub's own `"backgroundTasks"."threadId"` row when `taskId` is given |
 | `thread.start` | `params.environmentId`, or `params.deviceId` when there is none | the environment, or that device itself (a thread with no folder) |
@@ -1654,12 +1655,16 @@ params unchanged, including any `threadId` beside it: the Mac must act on `taskI
 trust `threadId` for that. A `taskId` the hub has no live row for is `not_found`, even with a valid
 `threadId`. `{ threadId, all: true }` with no `taskId` routes by the thread. The phone renames an
 environment through the change log
-(`environments.name` is phone-writable), never over the link. The hub checks, in this order:
+(`environments.name` is phone-writable), never over the link. A `thread.history` carries
+`{ threadId, before, offset }` (`before` an integer or `null`, `offset` an integer) and reads one
+piece of the thread's transcript from the Mac; the hub routes by `threadId` and interprets neither
+the other params nor the result. The hub checks, in this order:
 
-1. **Role and method.** A `command` from a host link, or with a method outside the nine, is
+1. **Role and method.** A `command` from a host link, or with a method outside the ten, is
    `not_found` (a host never sends commands; an unknown method answers by the frame's `id`).
 2. **Limits.** (A resend of a command still in flight is not counted; see *In flight*.) A client device may send 60 commands a minute (a sliding window), in bursts of at
-   most 20 (after a burst, one a second). A user's `turn.send` and `thread.start` together are
+   most 20 (after a burst, one a second). `thread.history` is counted apart, and not among those 60:
+   600 a minute for each client device, with no burst limit. A user's `turn.send` and `thread.start` together are
    limited to 20 a minute across all of their devices. Over a limit the answer is `rate_limited`
    with `details.retryAfterMs`. A command refused by the user's limit still counts toward the
    device's. Limits are in memory and per hub process. Before any of this, a link may have at
@@ -1679,7 +1684,8 @@ environment through the change log
      `command_expired`) and `from` (the calling device's id and name). If the Mac's link dropped
      meanwhile the answer is `device_offline`; if its outbound queue stays full for 5 seconds the
      answer is `relay_timeout` (the Mac is online but not taking frames in time).
-   - **Owner offline, `turn.send`, `thread.start`, `turn.lookup`, or an environment edit:**
+   - **Owner offline, `turn.send`, `thread.start`, `turn.lookup`, `thread.history`, or an
+     environment edit:**
      `device_offline` at once,
      with `details: { deviceId, deviceName, lastSeenAt }` (`lastSeenAt` omitted for a Mac never
      seen). These are never held.
@@ -1710,7 +1716,7 @@ forwarded to the Mac again, and the Mac recognises it.
 
 **A thread just started.** When the hub forwards `thread.start`, it remembers for 5 minutes that
 `params.threadId` belongs to that Mac, for that user, and consults this before the thread lookup.
-So `turn.send` (and `turn.interrupt`, `turn.lookup`) reach the new thread before the Mac's next
+So `turn.send` (and `turn.interrupt`, `turn.lookup`, `thread.history`) reach the new thread before the Mac's next
 push brings its row. Another user's command for that thread id is still `not_found`.
 
 A host answers each forwarded command once with `reply { id, result }` or
@@ -1887,7 +1893,7 @@ outbox, retry after the header's delay.
 Over the link, a client's `turn.send`, `thread.start`, `request.respond`, `environment.create`,
 `environment.update`, `environment.delete`, and `backgroundTask.stop` are answered at once
 with a `reply` whose error is `maintenance` and the same message, and are not forwarded.
-`turn.lookup`, `turn.interrupt`, and `watch` continue.
+`turn.lookup`, `thread.history`, `turn.interrupt`, and `watch` continue.
 
 ## Logging
 

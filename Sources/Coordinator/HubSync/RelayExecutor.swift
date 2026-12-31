@@ -92,8 +92,8 @@ public actor RelayExecutor {
       inFlight[id] = nil
       if let threadId, threadStarts[threadId] == task { threadStarts[threadId] = nil }
       return reply
-    case .turnInterrupt, .requestRespond, .turnLookup, .environmentCreate, .environmentUpdate,
-      .environmentDelete, .backgroundTaskStop:
+    case .turnInterrupt, .requestRespond, .turnLookup, .threadHistory, .environmentCreate,
+      .environmentUpdate, .environmentDelete, .backgroundTaskStop:
       return await reply(id: id, method: method, params: params)
     }
   }
@@ -194,6 +194,13 @@ public actor RelayExecutor {
           try decode(ThreadStart.self, params), operationId: id, fromAnotherDevice: true))
     case .turnLookup:
       return try JSONValue(encoding: try turnLookup(try decode(TurnLookup.self, params)))
+    case .threadHistory:
+      // Known on the wire but not served yet: the answer a build that does not know the method gives
+      // (`RelayLink.unknownCommandReply`), so the phone treats both the same.
+      throw WorkspaceError(
+        .unsupportedCapability,
+        "Your Mac's Agent Workspace can't do \u{201C}\(method.rawValue)\u{201D} yet. Update it on the Mac, then try again.",
+        details: ["reason": "unknown_method", "method": .string(method.rawValue)])
     case .environmentCreate:
       return try JSONValue(
         encoding: try await environments.create(try decode(EnvironmentCreate.self, params)))

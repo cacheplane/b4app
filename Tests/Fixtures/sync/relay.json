@@ -56,6 +56,16 @@
  },
  {
   "type": "command",
+  "id": "b5e07d3c-9a14-4f62-8d2b-0c7f6a1e3d99",
+  "method": "thread.history",
+  "params": {
+   "threadId": "thread-1",
+   "before": 42,
+   "offset": 0
+  }
+ },
+ {
+  "type": "command",
   "id": "4f1e8c2a-6d73-4b9e-a051-8c3d2e7f9a66",
   "method": "environment.create",
   "params": {

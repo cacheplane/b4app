@@ -48,7 +48,8 @@ public actor MirrorRelay {
   public static func wait(for method: RelayMethod) -> Duration {
     switch method {
     case .turnInterrupt, .requestRespond, .backgroundTaskStop: .seconds(90)
-    case .turnSend, .threadStart, .turnLookup, .environmentCreate, .environmentUpdate, .environmentDelete:
+    case .turnSend, .threadStart, .turnLookup, .threadHistory, .environmentCreate, .environmentUpdate,
+      .environmentDelete:
       .seconds(30)
     }
   }

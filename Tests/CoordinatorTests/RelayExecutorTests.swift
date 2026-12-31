@@ -1134,6 +1134,18 @@ private func failure(
     try await h.waitForFinish(turn)
   }
 
+  // MARK: - thread.history
+
+  /// Until the Mac serves it, `thread.history` gets the answer of a build that does not know the method.
+  @Test func threadHistoryIsRefusedAsAnUnknownMethod() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let params: JSONValue = ["threadId": "t", "before": .null, "offset": 0]
+    let refused = try #require(failure(try await run(h.executor, .threadHistory, params)))
+    #expect(refused.code == ErrorCode.unsupportedCapability.rawValue)
+    #expect(refused.details == ["reason": "unknown_method", "method": "thread.history"])
+  }
+
   // MARK: - turn.lookup
 
   @Test func turnLookupAnswersNoneForARefusedSteer() async throws {
