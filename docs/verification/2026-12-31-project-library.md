@@ -8,7 +8,8 @@
 
 The unsigned macOS Debug build used a dedicated derived data directory
 with app registration and code signing disabled. The focused Swift run
-passed across 26 suites. Swift reported 276 tests and marked four opt-in
+passed across 27 suites after integration with Hub migration 0029.
+Swift reported 294 tests and marked four opt-in
 acceptance cases skipped. The tests
 use temporary folders, a synthetic approval callback and HTTP fixtures.
 They cover discovery, folder drops, safe npm inspection, account changes,
@@ -16,6 +17,11 @@ wrong-origin refusal, expired or substituted offers, preview opt-out,
 restart, quota refusal, writer transfer and separate restore. The CLI
 help includes reviewed tree, grant ID and submission cap. Strict Swift
 formatting and the documentation index passed.
+
+After the thread history change, the local and CI SwiftPM caches reused
+an older recording fixture that referenced the previous thread initializer.
+Specifying local history on the three recording reads rebuilt that fixture.
+The focused follow-up passed 56 tests across five suites.
 
 ### Disposable services
 
