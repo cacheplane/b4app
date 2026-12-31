@@ -2076,6 +2076,62 @@ async fn recount_repairs_one_organization_and_refuses_without_a_tenant(pool: PgP
 }
 
 #[sqlx::test(migrations = false)]
+async fn recount_waits_for_an_operator_write_instead_of_overwriting_it(pool: PgPool) {
+    let f = Test::new(pool).await;
+    f.check("commit", &payload(0, false, "one"), 200).await;
+    // An operator statement takes no advisory lock. It has counted its object but not committed.
+    let mut operator = f.admin.pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO b4projects.revisions
+         (org_id,owner_id,project_id,generation,request_id,tree_sha256,files)
+         SELECT org_id,owner_id,project_id,100,gen_random_uuid(),tree_sha256,
+             jsonb_build_array(jsonb_build_object('sha256',lpad('100',64,'0'),'size',40))
+         FROM b4projects.projects",
+    )
+    .execute(&mut *operator)
+    .await
+    .unwrap();
+    let finish = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                     WHERE datname=current_database() AND wait_event_type='Lock')",
+                )
+                .fetch_one(&f.admin.pool)
+                .await
+                .unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the recount waits for the operator's write");
+        operator.commit().await.unwrap();
+    };
+    let (changed, ()) = tokio::join!(recount(&f, f.device.org_id, None), finish);
+    assert_stored(&f, 1, SHARED + 43).await;
+    assert_eq!(changed, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn stored_totals_cannot_go_negative(pool: PgPool) {
+    let f = Test::new(pool).await;
+    f.check("commit", &payload(0, false, "one"), 200).await;
+    for column in ["project_count", "retained_bytes"] {
+        let refused = sqlx::query(&format!("UPDATE b4projects.usage SET {column}=-1"))
+            .execute(&f.admin.pool)
+            .await
+            .unwrap_err();
+        let code = refused.as_database_error().unwrap().code().unwrap();
+        assert_eq!(code, "23514", "{column}");
+    }
+    assert_stored(&f, 1, SHARED + 3).await;
+}
+
+#[sqlx::test(migrations = false)]
 async fn usage_triggers_work_for_an_owner_that_cannot_bypass_row_security(pool: PgPool) {
     let f = Test::new(pool).await;
     // Roles are cluster-wide, so the name is unique and the role is dropped below.

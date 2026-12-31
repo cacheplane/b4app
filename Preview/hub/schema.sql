@@ -129,8 +129,8 @@ CREATE TABLE b4projects.objects (
 CREATE TABLE b4projects.usage (
     org_id uuid NOT NULL,
     owner_id uuid NOT NULL,
-    project_count bigint NOT NULL DEFAULT 0,
-    retained_bytes bigint NOT NULL DEFAULT 0,
+    project_count bigint NOT NULL DEFAULT 0 CHECK (project_count >= 0),
+    retained_bytes bigint NOT NULL DEFAULT 0 CHECK (retained_bytes >= 0),
     PRIMARY KEY (org_id, owner_id)
 );
 DO $$
@@ -248,11 +248,20 @@ BEGIN
         PERFORM pg_advisory_xact_lock(
             hashtextextended('b4projects:usage:' || tenant || ':' || who, 0));
 
+        -- An operator's own statement takes no advisory lock, only this row as
+        -- it counts. Hold the row so the totals written last cannot miss it.
+        INSERT INTO b4projects.usage (org_id,owner_id) VALUES (tenant,who)
+        ON CONFLICT DO NOTHING;
         SELECT project_count,retained_bytes INTO stored FROM b4projects.usage
-        WHERE org_id=tenant AND owner_id=who;
+        WHERE org_id=tenant AND owner_id=who FOR UPDATE;
 
-        -- Leave correct rows alone. The triggers count these changes too, but
-        -- the totals written last do not build on theirs.
+        -- Leave correct rows alone. The triggers count these changes too. Start
+        -- them from the bytes really there, or removing a row could take a wrong
+        -- total below zero. The totals written last do not build on theirs.
+        UPDATE b4projects.usage SET retained_bytes=(
+            SELECT COALESCE(sum(size),0)::bigint FROM b4projects.objects
+            WHERE org_id=tenant AND owner_id=who)
+        WHERE org_id=tenant AND owner_id=who;
         DELETE FROM b4projects.objects o WHERE org_id=tenant AND owner_id=who
             AND NOT EXISTS (SELECT 1 FROM (
                 SELECT project_id,f->>'sha256' AS sha256,max((f->>'size')::bigint) AS size
