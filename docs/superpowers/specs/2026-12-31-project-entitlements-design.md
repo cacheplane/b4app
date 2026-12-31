@@ -1,6 +1,6 @@
 # Entitlements for projects: design
 
-Date: 2026-12-31. Status: awaiting owner approval. Builds on PR 532
+Date: 2026-12-31. Status: approved by the owner 2026-12-31. Builds on PR 532
 (`feat/project-library-general-previews`, head `bb656aa6`), which already contains the merged
 hub entitlements, recent window and operator command line.
 
@@ -152,17 +152,15 @@ count.
 
 ### Existing installs
 
-PR 532 keeps upgrade scripts for existing local installs (`upgrade-writer.sql`,
-`upgrade-usage.sql`) beside the whole-schema file. This change follows that pattern:
+The owner ruled (2026-12-31): the only install is the owner's own, so it is recreated, not
+upgraded. There is no new upgrade script and no backfill.
 
-- a new upgrade script adds the two tables, the triggers and the function to an existing
-  install and backfills every organization, with a test like the existing upgrade tests;
-- the new SQL is placed in `schema.sql` and the upgrade script so the existing test that
-  requires the tail of `schema.sql` to equal `upgrade-usage.sql` still holds, or that test is
-  extended to cover the new script the same way;
-- the server's startup check (`Preview/hub/src/main.rs`) also requires the new objects, so a
-  database that was not upgraded refuses to start instead of failing on each request;
-- new digests in `window.py` for every pinned file that changes.
+- New SQL goes into `schema.sql` only. PR 532's upgrade scripts are left alone, and the new SQL
+  is placed so the existing test that requires the tail of `schema.sql` (from `attach_source()`
+  on) to equal `upgrade-usage.sql` still holds.
+- The server's startup check (`Preview/hub/src/main.rs`) also requires the new objects, so an
+  old database refuses to start instead of failing on each request.
+- New digests in `window.py` for every pinned file that changes.
 
 ### Records
 
@@ -180,8 +178,8 @@ PR 532 keeps upgrade scripts for existing local installs (`upgrade-writer.sql`,
 - Project server (`cargo test --manifest-path Preview/hub/Cargo.toml`): stored totals equal the
   PR 532 query after commits, rollbacks to an earlier tree, the same file in two projects,
   project deletion and device deletion; `recount_usage()` changes nothing after those,
-  repairs a deliberately corrupted row, and errors with no tenant set. The recount and upgrade
-  tests connect as a role that is not a superuser and cannot bypass row-level security, since
+  repairs a deliberately corrupted row, and errors with no tenant set. The recount tests
+  connect as a role that is not a superuser and cannot bypass row-level security, since
   the existing admin test connection would hide a recount that sees no rows; admission at, under and over each limit; an over-limit
   account can still pause and re-save; unlimited; two concurrent commits to different projects
   cannot together pass a limit.
@@ -197,8 +195,6 @@ Nothing here is exercised on the test hub or production; that needs the owner.
 - An over-limit account is refused only for requests that grow the figure it is over.
 - Unlimited is sent to the Mac as `null`.
 - No dedicated operator command for project usage; it appears in `accounts show`.
-- Existing installs get an upgrade script with a backfill, following PR 532's own upgrade
-  scripts, rather than being recreated.
 - The recount works one organization at a time and is safe to run live, rather than a
   stop-the-server rebuild of everything.
 - The recount is not scheduled. The hub's daily recount cannot reach a schema it does not own.
