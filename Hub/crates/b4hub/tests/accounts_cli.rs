@@ -3,29 +3,46 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use b4hub::cli::{self, Cli, CliError, Command, Report, Settings};
+use b4hub::apple::{seal_refresh_token, AppleGrant, AppleRevoker, RevokeError};
+use b4hub::cli::{self, Cli, CliError, Command, ConfigError, Report, Settings};
+use b4hub::deletion::AppleAccess;
 use b4hub_core::entitlements::{Allowance, STORAGE_RETAINED_BYTES};
 use b4hub_core::ids::new_uuid;
-use b4hub_db::accounts::{self, Identity, Principal};
+use b4hub_db::accounts::{self, DeviceSpec, Identity, Principal};
 use b4hub_db::devices::Session;
 use b4hub_db::operator::{self, Recorded};
 use b4hub_db::orgs::{self, SeedOutcome};
 use b4hub_db::signals::{Listener, Signal};
 use b4hub_db::{devices, entitlements, Db};
 use clap::Parser;
-use common::migrated;
+use common::{admin_url, migrated};
 use serde_json::{json, Value};
 use sqlx::types::Uuid;
 use sqlx::PgPool;
 
-/// Runs an `accounts` command as `cli::run` does, with the operator `--operator` names, if any.
+/// Runs an `accounts` command as `cli::run` does, with the operator `--operator` names, if any. It
+/// may not ask for what only `delete` needs.
 async fn run(db: &Db, args: &[&str]) -> Result<Report, CliError> {
+    run_with(db, args, || {
+        panic!("the command asked for Apple's settings")
+    })
+    .await
+}
+
+async fn run_with(
+    db: &Db,
+    args: &[&str],
+    apple: impl FnOnce() -> Result<AppleAccess, ConfigError>,
+) -> Result<Report, CliError> {
     let cli = Cli::try_parse_from(["b4hub", "accounts"].iter().chain(args)).unwrap();
     let operator = cli::operator(cli.operator.as_deref(), &Settings::default()).ok();
     match cli.command {
-        Command::Accounts { action } => cli::run_accounts(action, db, operator.as_ref()).await,
+        Command::Accounts { action } => {
+            cli::run_accounts(action, db, operator.as_ref(), apple).await
+        }
         other => panic!("not an accounts command: {other:?}"),
     }
 }
@@ -859,4 +876,429 @@ async fn suspend_prints_json(pool: PgPool) {
             })
         );
     }
+}
+
+// ---- Deleting ----
+
+const SECRET_KEY: [u8; 32] = [7; 32];
+const TOKEN: &str = "the-refresh-token";
+const SUB: &str = "001.the-apple-sub";
+const RELAY_EMAIL: &str = "relay@privaterelay.appleid.com";
+
+/// A revoker that keeps every refresh token it is handed, and refuses each when `fail`.
+#[derive(Clone, Default)]
+struct Recording {
+    seen: Arc<Mutex<Vec<String>>>,
+    fail: bool,
+}
+
+impl Recording {
+    fn refusing() -> Recording {
+        Recording {
+            fail: true,
+            ..Recording::default()
+        }
+    }
+
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl AppleRevoker for Recording {
+    async fn revoke(&self, grant: &AppleGrant) -> Result<(), RevokeError> {
+        self.seen.lock().unwrap().push(grant.refresh_token.clone());
+        match self.fail {
+            true => Err(RevokeError::Failed("the test revoker refuses")),
+            false => Ok(()),
+        }
+    }
+}
+
+struct Personal {
+    who: Principal,
+    token: String,
+}
+
+/// `ada`, the owner of the personal org `acme`, signed up with `identity` on a Mac.
+async fn personal(admin: &Db, app: &Db, identity: Identity) -> Personal {
+    let device = DeviceSpec {
+        name: "Mac".into(),
+        platform: devices::Platform::Macos,
+    };
+    let created = accounts::create_personal(app, identity, device)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE orgs SET slug = 'acme' WHERE id = $1")
+        .bind(created.org_id)
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET username = 'ada', email = 'ada@example.com' WHERE id = $1")
+        .bind(created.user_id)
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    Personal {
+        who: Principal {
+            org_id: created.org_id,
+            user_id: created.user_id,
+        },
+        token: created.token,
+    }
+}
+
+/// An Apple ID holding `refresh`, sealed under `key`.
+fn apple_id(key: &[u8; 32], sub: &str, refresh: &str) -> Identity {
+    let id = new_uuid();
+    let grant = AppleGrant {
+        client_id: "run.b4.app".into(),
+        refresh_token: refresh.into(),
+    };
+    Identity::Apple {
+        id,
+        sub: sub.into(),
+        email: Some(RELAY_EMAIL.into()),
+        refresh_enc: Some(seal_refresh_token(key, id, &grant).unwrap()),
+    }
+}
+
+fn a_passkey() -> Identity {
+    Identity::Passkey {
+        credential_id: b"credential-id".to_vec(),
+        passkey_json: json!({}),
+        user_handle: b"user-handle".to_vec(),
+        name: "iCloud Keychain".into(),
+    }
+}
+
+const DELETE_ADA: [&str; 9] = [
+    "delete",
+    "--org",
+    "acme",
+    "--user",
+    "ada",
+    "--confirm",
+    "ada",
+    "--operator",
+    "brian",
+];
+
+async fn delete(db: &Db, args: &[&str], revoker: &Recording) -> Result<Report, CliError> {
+    run_with(db, args, || {
+        Ok(AppleAccess {
+            secret_key: SECRET_KEY,
+            revoker: Arc::new(revoker.clone()),
+        })
+    })
+    .await
+}
+
+/// Runs `delete` for ada through `cli::run`, with the owner's URL and `settings`.
+async fn delete_with_settings(pool: &PgPool, settings: &[(&str, &str)]) -> Result<(), CliError> {
+    let cli = Cli::try_parse_from(["b4hub", "accounts"].iter().chain(&DELETE_ADA)).unwrap();
+    let url = admin_url(pool);
+    let pairs = [&[("DATABASE_ADMIN_URL", url.as_str())], settings].concat();
+    cli::run(cli, &Settings::from_pairs(pairs)).await
+}
+
+/// `[7; 32]`, as `B4HUB_SECRET_KEY` holds it.
+const SECRET_KEY_BASE64: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+
+/// Checks that nothing of ada's went, nothing was signalled, and nothing was recorded.
+async fn assert_untouched(admin: &Db, app: &Db, ada: &Personal, listener: &mut Listener) {
+    assert!(devices::authenticate(app, &ada.token)
+        .await
+        .unwrap()
+        .is_some());
+    let identities = accounts::list_identities(admin, ada.who).await.unwrap();
+    assert_eq!(identities.len(), 1);
+    assert!(rechecked(listener, admin).await.is_empty());
+    assert!(records(admin).await.is_empty());
+}
+
+/// Checks that `text` names nothing private of ada's.
+fn assert_holds_no_secret(text: &str) {
+    for secret in [TOKEN, SUB, RELAY_EMAIL, "ada@example.com", "@"] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn delete_removes_the_account_and_is_recorded(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = personal(&admin, &app, a_passkey()).await;
+    let bob = seeded(&admin, "other", "bob").await;
+    let bobs = enroll(&admin, &app, &bob).await;
+    // A suspended account can be deleted.
+    accounts::suspend_user(&admin, ada.who.org_id, ada.who.user_id, "abuse")
+        .await
+        .unwrap();
+    let mut listener = Listener::connect(&admin).await.unwrap();
+
+    let report = delete(&admin, &DELETE_ADA, &Recording::default())
+        .await
+        .unwrap();
+    assert_eq!(report.text, "deleted acme/ada");
+    let user_id = ada.who.user_id.to_string();
+    assert_eq!(
+        report.json,
+        json!({ "changed": true, "org": "acme", "username": "ada", "userId": user_id })
+    );
+    assert!(devices::session(&app, &ada.token).await.unwrap().is_none());
+    assert!(devices::authenticate(&app, &ada.token)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(rechecked(&mut listener, &admin).await, [ada.who.user_id]);
+    // Only bob is left.
+    assert!(devices::authenticate(&app, &bobs).await.unwrap().is_some());
+    let left = run(&admin, &["list"]).await.unwrap();
+    assert_eq!(left.json["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(left.json["accounts"][0]["username"], "bob");
+
+    let records = records(&admin).await;
+    assert_eq!(records.len(), 1);
+    let record = &records[0];
+    assert_eq!(
+        (record.operator.as_str(), record.action.as_str()),
+        ("brian", "accounts.delete")
+    );
+    assert_eq!(
+        (record.org_slug.as_deref(), record.username.as_deref()),
+        (Some("acme"), Some("ada"))
+    );
+    assert_eq!(
+        (record.org_id, record.user_id),
+        (Some(ada.who.org_id), Some(ada.who.user_id))
+    );
+    assert_eq!(record.detail, json!({ "userId": user_id }));
+}
+
+#[sqlx::test(migrations = false)]
+async fn delete_revokes_at_apple_first(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = personal(&admin, &app, apple_id(&SECRET_KEY, SUB, TOKEN)).await;
+    accounts::add_identity(&app, ada.who, apple_id(&SECRET_KEY, "001.b", "another"))
+        .await
+        .unwrap();
+    let revoker = Recording::default();
+    delete(&admin, &DELETE_ADA, &revoker).await.unwrap();
+    assert_eq!(revoker.seen(), [TOKEN, "another"]);
+    assert!(devices::session(&app, &ada.token).await.unwrap().is_none());
+}
+
+#[sqlx::test(migrations = false)]
+async fn delete_fails_and_changes_nothing_when_apple_refuses(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = personal(&admin, &app, apple_id(&SECRET_KEY, SUB, TOKEN)).await;
+    let before = accounts::apple_tokens_to_revoke(&admin, ada.who)
+        .await
+        .unwrap();
+    let mut listener = Listener::connect(&admin).await.unwrap();
+
+    let revoker = Recording::refusing();
+    let error = delete(&admin, &DELETE_ADA, &revoker).await.unwrap_err();
+    assert_eq!(revoker.seen(), [TOKEN]);
+    assert_eq!(error.exit_code(), 1);
+    assert_eq!(
+        error.to_string(),
+        "could not delete acme/ada: revoking an Apple refresh token failed: \
+         the test revoker refuses"
+    );
+    assert_holds_no_secret(&format!("{error} {error:?}"));
+    assert_untouched(&admin, &app, &ada, &mut listener).await;
+    let after = accounts::apple_tokens_to_revoke(&admin, ada.who)
+        .await
+        .unwrap();
+    assert!(after == before, "the stored tokens changed");
+}
+
+#[sqlx::test(migrations = false)]
+async fn delete_revokes_nothing_when_a_token_does_not_open(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = personal(&admin, &app, apple_id(&[8; 32], SUB, TOKEN)).await;
+    let mut listener = Listener::connect(&admin).await.unwrap();
+
+    let revoker = Recording::default();
+    let error = delete(&admin, &DELETE_ADA, &revoker).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "could not delete acme/ada: a sealed Apple refresh token does not open"
+    );
+    assert!(revoker.seen().is_empty());
+    assert_untouched(&admin, &app, &ada, &mut listener).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn delete_refuses_an_account_in_a_shared_org(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = seeded(&admin, "acme", "ada").await;
+    let token = enroll(&admin, &app, &ada).await;
+    let who = Principal {
+        org_id: ada.org_id,
+        user_id: ada.user_id,
+    };
+    accounts::add_identity(&app, who, apple_id(&SECRET_KEY, SUB, TOKEN))
+        .await
+        .unwrap();
+    let mut listener = Listener::connect(&admin).await.unwrap();
+
+    let revoker = Recording::default();
+    let error = delete(&admin, &DELETE_ADA, &revoker).await.unwrap_err();
+    assert_eq!(error.exit_code(), 1);
+    assert_eq!(
+        error.to_string(),
+        "could not delete acme/ada: the account belongs to a shared org"
+    );
+    assert!(revoker.seen().is_empty());
+    let ada = Personal { who, token };
+    assert_untouched(&admin, &app, &ada, &mut listener).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn delete_needs_the_username_repeated(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = personal(&admin, &app, a_passkey()).await;
+    let mut listener = Listener::connect(&admin).await.unwrap();
+
+    let error = Cli::try_parse_from(["b4hub", "accounts", "delete", "--org", "acme"])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("--confirm"), "{error}");
+    for confirm in ["bob", "Ada", "acme/ada"] {
+        let mut args = DELETE_ADA;
+        args[6] = confirm;
+        // Before Apple's settings are read, too.
+        let error = run(&admin, &args).await.unwrap_err();
+        assert_eq!(error.to_string(), "--confirm must repeat the username");
+        assert_eq!(error.exit_code(), 2);
+    }
+    assert_untouched(&admin, &app, &ada, &mut listener).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn delete_needs_an_operator(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = personal(&admin, &app, a_passkey()).await;
+    let mut listener = Listener::connect(&admin).await.unwrap();
+    // Before the confirmation is compared.
+    for confirm in ["ada", "bob"] {
+        let mut args = DELETE_ADA;
+        args[6] = confirm;
+        let error = run(&admin, &args[..7]).await.unwrap_err();
+        assert!(matches!(error, CliError::OperatorRequired), "{error}");
+    }
+    assert_untouched(&admin, &app, &ada, &mut listener).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn delete_of_an_unknown_user_is_the_usual_error(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = personal(&admin, &app, a_passkey()).await;
+    let mut listener = Listener::connect(&admin).await.unwrap();
+    for (org, user, expected) in [
+        ("acme", "nope", "--user: no user nope in org acme"),
+        ("nope", "ada", "--org: no org has the slug nope"),
+    ] {
+        let mut args = DELETE_ADA;
+        (args[2], args[4], args[6]) = (org, user, user);
+        let error = delete(&admin, &args, &Recording::default())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("configuration error: {expected}")
+        );
+    }
+    assert_untouched(&admin, &app, &ada, &mut listener).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_record_holds_no_email(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    personal(&admin, &app, apple_id(&SECRET_KEY, SUB, TOKEN)).await;
+    let report = delete(&admin, &DELETE_ADA, &Recording::default())
+        .await
+        .unwrap();
+    assert_holds_no_secret(&format!("{} {}", report.text, report.json));
+    let row: String = sqlx::query_scalar("SELECT to_jsonb(a)::text FROM operator_actions a")
+        .fetch_one(&admin.pool)
+        .await
+        .unwrap();
+    assert!(row.contains("accounts.delete"), "{row}");
+    assert_holds_no_secret(&row);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_deletion_that_cannot_be_recorded_stands_and_is_signalled(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = personal(&admin, &app, a_passkey()).await;
+    let mut listener = Listener::connect(&admin).await.unwrap();
+    // The serving role may delete but may not write the record.
+    let error = delete(&app, &DELETE_ADA, &Recording::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CliError::NotRecorded { .. }), "{error}");
+    assert!(devices::session(&app, &ada.token).await.unwrap().is_none());
+    assert_eq!(rechecked(&mut listener, &admin).await, [ada.who.user_id]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn without_apple_configured_delete_works_unless_a_token_is_held(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = personal(&admin, &app, apple_id(&SECRET_KEY, SUB, TOKEN)).await;
+    let mut listener = Listener::connect(&admin).await.unwrap();
+    let settings = [("B4HUB_SECRET_KEY", SECRET_KEY_BASE64)];
+    let error = delete_with_settings(&pool, &settings).await.unwrap_err();
+    assert_eq!(error.exit_code(), 1);
+    assert!(
+        error
+            .to_string()
+            .ends_with("Sign in with Apple is not configured on this hub"),
+        "{error}"
+    );
+    assert_untouched(&admin, &app, &ada, &mut listener).await;
+
+    sqlx::query("UPDATE user_identities SET apple_refresh_token_enc = NULL")
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    delete_with_settings(&pool, &settings).await.unwrap();
+    assert!(devices::session(&app, &ada.token).await.unwrap().is_none());
+    assert_eq!(records(&admin).await.len(), 1);
+}
+
+#[sqlx::test(migrations = false)]
+async fn delete_with_bad_settings_changes_nothing(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = personal(&admin, &app, a_passkey()).await;
+    let mut listener = Listener::connect(&admin).await.unwrap();
+    let key = ("B4HUB_SECRET_KEY", SECRET_KEY_BASE64);
+    for (settings, name) in [
+        (vec![], "B4HUB_SECRET_KEY"),
+        (vec![("B4HUB_SECRET_KEY", "short")], "B4HUB_SECRET_KEY"),
+        (
+            vec![key, ("B4HUB_APPLE_TEAM_ID", "ABCDE12345")],
+            "B4HUB_APPLE_KEY_ID",
+        ),
+        (
+            vec![
+                key,
+                ("B4HUB_APPLE_TEAM_ID", "ABCDE12345"),
+                ("B4HUB_APPLE_KEY_ID", "KEY1234567"),
+                ("B4HUB_APPLE_PRIVATE_KEY", "not a key"),
+                ("B4HUB_APPLE_AUDIENCES", "run.b4.app"),
+            ],
+            "B4HUB_APPLE_PRIVATE_KEY",
+        ),
+    ] {
+        let error = delete_with_settings(&pool, &settings).await.unwrap_err();
+        assert_eq!(error.exit_code(), 2);
+        match error {
+            CliError::Config(error) => assert_eq!(error.name, name),
+            other => panic!("expected a configuration error, got {other}"),
+        }
+    }
+    assert_untouched(&admin, &app, &ada, &mut listener).await;
 }

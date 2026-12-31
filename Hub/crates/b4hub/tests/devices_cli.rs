@@ -23,7 +23,11 @@ async fn run(db: &Db, line: &str) -> Result<Report, CliError> {
     let operator = cli::operator(cli.operator.as_deref(), &Settings::default()).ok();
     match cli.command {
         Command::Devices { action } => cli::run_devices(action, db, operator.as_ref()).await,
-        Command::Accounts { action } => cli::run_accounts(action, db, operator.as_ref()).await,
+        Command::Accounts { action } => {
+            // Only `accounts delete` asks for Apple's settings.
+            let apple = || panic!("the command asked for Apple's settings");
+            cli::run_accounts(action, db, operator.as_ref(), apple).await
+        }
         other => panic!("not a command under test: {other:?}"),
     }
 }

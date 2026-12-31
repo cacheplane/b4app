@@ -15,7 +15,8 @@ use super::entitlements::{
     value_json, AccountArgs,
 };
 use super::operator::{record_action, Operator};
-use super::{parse_non_empty, parse_slug, CliError, Report};
+use super::{parse_non_empty, parse_slug, CliError, ConfigError, Report};
+use crate::deletion::{delete_account, AppleAccess};
 
 /// The most accounts `find` prints.
 const FIND_LIMIT: usize = 50;
@@ -66,14 +67,31 @@ pub enum AccountsAction {
         #[arg(long, value_parser = parse_non_empty)]
         user: Option<String>,
     },
+    /// Delete an account and everything the hub holds for it, for good, once its Apple sign-in is
+    /// revoked at Apple. Only the owner of a personal org can be deleted; the org goes too. Needs
+    /// B4HUB_SECRET_KEY and, for an account that signed in with Apple, the B4HUB_APPLE_* settings
+    /// `serve` has.
+    Delete {
+        /// Org slug.
+        #[arg(long, value_parser = parse_slug)]
+        org: String,
+        /// Username in the org.
+        #[arg(long, value_parser = parse_non_empty)]
+        user: String,
+        /// The username again.
+        #[arg(long, value_parser = parse_non_empty)]
+        confirm: String,
+    },
 }
 
 /// Runs an `accounts` command and returns what it prints. The commands that change something need
-/// an `operator` and record the change under that name; the others ignore it.
+/// an `operator` and record the change under that name; the others ignore it. Only `delete` calls
+/// `apple`, once its arguments are accepted, so no other command needs those settings.
 pub async fn run_accounts(
     action: AccountsAction,
     db: &Db,
     operator: Option<&Operator>,
+    apple: impl FnOnce() -> Result<AppleAccess, ConfigError>,
 ) -> Result<Report, CliError> {
     match action {
         AccountsAction::List { org, limit } => {
@@ -101,7 +119,45 @@ pub async fn run_accounts(
             let operator = operator.ok_or(CliError::OperatorRequired)?;
             resume(db, operator, &org, user.as_deref()).await
         }
+        AccountsAction::Delete { org, user, confirm } => {
+            let operator = operator.ok_or(CliError::OperatorRequired)?;
+            if confirm != user {
+                return Err(CliError::NotConfirmed);
+            }
+            delete(db, operator, &AccountArgs { org, user }, &apple()?).await
+        }
     }
+}
+
+async fn delete(
+    db: &Db,
+    operator: &Operator,
+    args: &AccountArgs,
+    apple: &AppleAccess,
+) -> Result<Report, CliError> {
+    let (org_id, user_id) = account(db, args).await?;
+    let subject = recorded_subject(org_id, &args.org, Some(user_id), Some(&args.user));
+    let whom = on_one_line(&describe_subject(&args.org, Some(&args.user)));
+    let principal = Principal { org_id, user_id };
+    delete_account(db, &apple.secret_key, apple.revoker.as_ref(), principal)
+        .await
+        .map_err(|cause| CliError::NotDeleted {
+            account: whom.clone(),
+            cause,
+        })?;
+    // Before the record, so that the user's links close even if that fails.
+    recheck_links(db, org_id, user_id).await;
+    let detail = json!({ "userId": user_id.to_string() });
+    record_action(db, operator, "accounts.delete", &subject, detail).await?;
+    Ok(Report {
+        text: format!("deleted {whom}"),
+        json: json!({
+            "changed": true,
+            "org": args.org,
+            "username": args.user,
+            "userId": user_id.to_string(),
+        }),
+    })
 }
 
 async fn sign_out(db: &Db, operator: &Operator, args: &AccountArgs) -> Result<Report, CliError> {

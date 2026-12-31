@@ -33,6 +33,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -205,6 +206,21 @@ impl AppleRevoker for UnconfiguredRevoker {
         Err(RevokeError::Failed(
             "Sign in with Apple is not configured on this hub",
         ))
+    }
+}
+
+/// The client for `config`, when Sign in with Apple is configured.
+pub(crate) fn client(
+    config: Option<&AppleConfig>,
+) -> Result<Option<Arc<AppleClient>>, ConfigError> {
+    Ok(config.map(AppleClient::new).transpose()?.map(Arc::new))
+}
+
+/// What revokes tokens given `client`: the client itself, or [`UnconfiguredRevoker`] without one.
+pub(crate) fn revoker(client: Option<&Arc<AppleClient>>) -> Arc<dyn ErasedAppleRevoker> {
+    match client {
+        Some(client) => client.clone(),
+        None => Arc::new(UnconfiguredRevoker),
     }
 }
 

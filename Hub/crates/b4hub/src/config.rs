@@ -216,7 +216,7 @@ fn rp_id(settings: &Settings) -> Result<String, ConfigError> {
     }
 }
 
-fn secret_key(settings: &Settings) -> Result<[u8; 32], ConfigError> {
+pub(crate) fn secret_key(settings: &Settings) -> Result<[u8; 32], ConfigError> {
     const NAME: &str = "B4HUB_SECRET_KEY";
     let raw = settings.secret_value(NAME)?.ok_or_else(|| {
         ConfigError::new(
@@ -232,7 +232,7 @@ fn secret_key(settings: &Settings) -> Result<[u8; 32], ConfigError> {
         .ok_or_else(|| ConfigError::new(NAME, "must be exactly 32 bytes in base64"))
 }
 
-fn apple(settings: &Settings) -> Result<Option<AppleConfig>, ConfigError> {
+pub(crate) fn apple(settings: &Settings) -> Result<Option<AppleConfig>, ConfigError> {
     let set: Vec<&str> = APPLE_VARS
         .iter()
         .copied()

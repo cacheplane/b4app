@@ -23,6 +23,7 @@ use b4hub_db::settings::Maintenance;
 use b4hub_db::Db;
 
 use crate::config::{self, Config};
+use crate::deletion::{AppleAccess, DeleteError};
 use crate::instances::InstancesState;
 use crate::maintenance;
 use crate::push::{ApnsConfig, ApnsSender, PushError, PushSender, SpoolSender};
@@ -100,7 +101,7 @@ pub enum Command {
         action: MaintenanceAction,
     },
     /// List accounts, find the one a person means, show what the hub holds for it, sign it out,
-    /// and suspend or resume it (connects with DATABASE_ADMIN_URL).
+    /// suspend or resume it, and delete it (connects with DATABASE_ADMIN_URL).
     Accounts {
         #[command(subcommand)]
         action: AccountsAction,
@@ -263,6 +264,13 @@ pub enum CliError {
     /// characters, who runs it. Nothing was changed.
     #[error("name the operator with --operator <name> or B4HUB_OPERATOR")]
     OperatorRequired,
+    /// Exit status 2: `accounts delete` was not given the same username twice. Nothing was changed.
+    #[error("--confirm must repeat the username")]
+    NotConfirmed,
+    /// Exit status 1: `accounts delete` stopped and the account is still there. `account` is
+    /// `org/username`.
+    #[error("could not delete {account}: {cause}")]
+    NotDeleted { account: String, cause: DeleteError },
     /// Exit status 1: a history limit was refused, because the sizes it would act on may be missing.
     /// The text says of what, and the command to run first. Nothing was changed.
     #[error("{0}")]
@@ -290,10 +298,11 @@ pub enum CliError {
 impl CliError {
     pub fn exit_code(&self) -> u8 {
         match self {
-            CliError::Config(_) | CliError::OperatorRequired => 2,
+            CliError::Config(_) | CliError::OperatorRequired | CliError::NotConfirmed => 2,
             CliError::Db(_)
             | CliError::Io(_)
             | CliError::Push(_)
+            | CliError::NotDeleted { .. }
             | CliError::NotMeasured(_)
             | CliError::NotRecorded { .. }
             | CliError::RecountIncomplete { .. }
@@ -624,7 +633,11 @@ pub async fn run(cli: Cli, settings: &Settings) -> Result<(), CliError> {
         Command::Accounts { action } => {
             let db = Db::connect(&settings.admin_url()?).await?;
             let operator = operator(cli.operator.as_deref(), settings).ok();
-            print(run_accounts(action, &db, operator.as_ref()).await, json)
+            let apple = || AppleAccess::from_settings(settings);
+            print(
+                run_accounts(action, &db, operator.as_ref(), apple).await,
+                json,
+            )
         }
         Command::Devices { action } => {
             let db = Db::connect(&settings.admin_url()?).await?;

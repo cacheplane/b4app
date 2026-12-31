@@ -17,10 +17,7 @@ use std::fmt;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use b4hub_db::accounts::{
-    self, Deletion, Identity, IdentitySummary, Principal, Removal, SealedAppleToken,
-    SealedAppleTokens,
-};
+use b4hub_db::accounts::{self, Identity, IdentitySummary, Principal, Removal, SealedAppleToken};
 use b4hub_db::{ceremonies, devices, entitlements, usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -32,6 +29,7 @@ use webauthn_rs::prelude::{
 use crate::apple::open_refresh_token;
 use crate::auth::{bearer_token, AuthedDevice};
 use crate::auth_limits::{BeginAllowed, FinishAllowed};
+use crate::deletion::{revoke_and_delete, DeleteError, DELETE_ROUNDS};
 use crate::error::{ApiError, ApiJson};
 use crate::maintenance::WritesAllowed;
 use crate::relay::Close;
@@ -45,11 +43,6 @@ pub const ADD_PASSKEY_CEREMONY: &str = "passkey_add";
 
 /// The longest full name accepted, in characters after trimming.
 pub const MAX_FULL_NAME_CHARS: usize = 200;
-
-/// How many times deleting an account (or unlinking an Apple ID) revokes newly found Apple tokens
-/// and tries again before giving up (each round only happens when an Apple ID was linked, or its
-/// refresh token replaced by a sign-in, during the one before).
-const DELETE_ROUNDS: usize = 3;
 
 // ---- Wire types ----
 
@@ -334,50 +327,40 @@ pub async fn delete_me(
     step_up: StepUp,
 ) -> Result<StatusCode, ApiError> {
     let principal = Principal::from(*device);
-    let mut to_revoke = accounts::apple_tokens_to_revoke(&state.db, principal).await?;
+    let held = accounts::apple_tokens_to_revoke(&state.db, principal).await?;
     step_up.require(&state, &device).await?;
-    let mut revoked = SealedAppleTokens::default();
-    for _ in 0..DELETE_ROUNDS {
-        let grants = to_revoke
-            .0
-            .iter()
-            .map(|token| {
-                open_refresh_token(&state.config.secret_key, token.identity_id, &token.sealed)
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| {
-                tracing::error!(%error, user_id = %principal.user_id, "deleting an account failed");
-                ApiError::internal()
-            })?;
-        for grant in &grants {
-            state.apple_revoker.revoke(grant).await.map_err(|error| {
-                tracing::error!(%error, user_id = %principal.user_id, "deleting an account failed");
-                ApiError::internal()
-            })?;
+    revoke_and_delete(
+        &state.db,
+        &state.config.secret_key,
+        state.apple_revoker.as_ref(),
+        principal,
+        held,
+    )
+    .await
+    .map_err(|error| match error {
+        DeleteError::Db(error) => error.into(),
+        DeleteError::Unseal(_) | DeleteError::Apple(_) => {
+            tracing::error!(%error, user_id = %principal.user_id, "deleting an account failed");
+            ApiError::internal()
         }
-        revoked.0.extend(to_revoke.0);
-        match accounts::delete_user(&state.db, principal, &revoked).await? {
-            Deletion::Deleted => {
-                // Every token is gone with the account; its links end now, not at each client's
-                // next request.
-                state.relay.close_user(principal.user_id, Close::revoked());
-                // And on the other instances.
-                signals::sessions_changed(&state, principal.org_id, principal.user_id).await;
-                tracing::info!(
-                    org_id = %principal.org_id,
-                    user_id = %principal.user_id,
-                    "deleted an account"
-                );
-                return Ok(StatusCode::NO_CONTENT);
-            }
-            Deletion::Unrevoked(more) => to_revoke = more,
+        DeleteError::Unfinished => {
+            tracing::error!(
+                user_id = %principal.user_id,
+                "deleting an account failed: Apple IDs kept being linked while it was deleted"
+            );
+            ApiError::internal()
         }
-    }
-    tracing::error!(
+    })?;
+    // Every token is gone with the account; its links end now, not at each client's next request.
+    state.relay.close_user(principal.user_id, Close::revoked());
+    // And on the other instances.
+    signals::sessions_changed(&state, principal.org_id, principal.user_id).await;
+    tracing::info!(
+        org_id = %principal.org_id,
         user_id = %principal.user_id,
-        "deleting an account failed: Apple IDs kept being linked while it was deleted"
+        "deleted an account"
     );
-    Err(ApiError::internal())
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---- Shapes ----
