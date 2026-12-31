@@ -8,6 +8,8 @@ public enum DesyncReason: Sendable, Equatable {
 public struct RequestOptions: Sendable {
   public var operationId: String?
   public var timeout: Duration
+  /// What `timeout` is measured on; a test gives its own.
+  public var clock: any Clock<Duration> = ContinuousClock()
   public init(operationId: String? = nil, timeout: Duration = .seconds(15)) {
     self.operationId = operationId
     self.timeout = timeout
@@ -130,7 +132,7 @@ public actor WorkspaceClient {
         }
       }
       Task {
-        try? await Task.sleep(for: options.timeout)
+        try? await options.clock.sleep(for: options.timeout)
         self.fail(
           requestId: requestId,
           with: WorkspaceError(

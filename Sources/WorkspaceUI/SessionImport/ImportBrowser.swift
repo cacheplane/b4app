@@ -83,6 +83,8 @@
     @ObservationIgnored private var previewGeneration = 0
     @ObservationIgnored private var settled = false
     @ObservationIgnored var action: Task<Void, Never>?
+    /// What the limits of the sheet's own reads are measured on; a test gives its own.
+    @ObservationIgnored var limitClock: any Clock<Duration> = ContinuousClock()
 
     init(workspace: WorkspaceModel, accountID: String) {
       self.workspace = workspace
@@ -399,12 +401,12 @@
           let result: ThreadPreview.Result = try await withClient(row.source, preview: true) {
             client, hello in
             guard hello.sessionPreviewVersion == 1 else { return .unavailable }
+            var options = RequestOptions(timeout: SessionPreviewBudget.clientTimeout(for: row.source.kind))
+            options.clock = self.limitClock
             let excerpt = try await self.retryCapacity(
               for: SessionPreviewBudget.clientTimeout(for: row.source.kind)
             ) {
-              try await client.request(
-                ThreadPreview.self, params,
-                options: .init(timeout: SessionPreviewBudget.clientTimeout(for: row.source.kind)))
+              try await client.request(ThreadPreview.self, params, options: options)
             }
             try await self.verifyAccount(client)
             return excerpt

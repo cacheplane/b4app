@@ -3,6 +3,18 @@
   import WorkspaceClient
   import WorkspaceProtocol
 
+  /// A limit that starts when it is made, on any clock.
+  private struct ImportLimit {
+    let isOver: @Sendable () -> Bool
+    let end: @Sendable () async throws -> Void
+
+    init(_ limit: Duration, on clock: some Clock<Duration>) {
+      let deadline = clock.now.advanced(by: limit)
+      isOver = { clock.now >= deadline }
+      end = { try await clock.sleep(until: deadline, tolerance: nil) }
+    }
+  }
+
   extension ImportBrowser {
     /// A socket serves one command at a time. Each action has its own short-lived
     /// client and negotiates its own capabilities. Cancellation closes a pending
@@ -25,11 +37,11 @@
       try validate()
       let epoch = try await main.ready().epoch
       try validate()
-      let deadline =
-        ContinuousClock.now + (preview ? SessionPreviewBudget.clientTimeout(for: source.kind) : .seconds(5))
+      let limit = ImportLimit(
+        preview ? SessionPreviewBudget.clientTimeout(for: source.kind) : .seconds(5), on: limitClock)
       let client = WorkspaceClient(transport: try await provider())
       let timer = Task {
-        try await Task.sleep(until: deadline, clock: .continuous)
+        try await limit.end()
         await client.close()
       }
       defer { timer.cancel() }
@@ -81,11 +93,11 @@
     /// Asks a busy coordinator again until `limit` is over. It stops a preview that was left as soon as it is
     /// asked for the next one, and any other read ends within a limit of its own.
     func retryCapacity<T>(for limit: Duration, _ read: () async throws -> T) async throws -> T {
-      let deadline = ContinuousClock.now + limit
+      let limit = ImportLimit(limit, on: limitClock)
       while true {
         do { return try await read() } catch let error as WorkspaceError
           where ["discovery_busy", "preview_busy", "read_busy"].contains(
-            error.details?["reason"]?.stringValue) && ContinuousClock.now < deadline
+            error.details?["reason"]?.stringValue) && !limit.isOver()
         {
           try await Task.sleep(for: .milliseconds(300))
         }
