@@ -34,6 +34,9 @@ import Foundation
 /// pulled past them never saw the rows: `syncState.snapshotOwed` is set for such a file and the next
 /// sync starts from a snapshot, which `applySnapshot` clears. `backgroundTasks.turnId` and
 /// `displayItemId` carry no foreign key, so a task is never refused because its step has not arrived.
+///
+/// Version 15 adds `threadWindow`: the threads whose transcript the hub does not serve, or serves again
+/// and is still to be fetched. Local, never synced.
 enum MirrorSchema {
   /// `PRAGMA user_version` once every migration has run.
   static var version: Int { migrations.last?.version ?? 0 }
@@ -86,7 +89,7 @@ enum MirrorSchema {
   static let migrations: [(version: Int, statements: [String])] = [
     (1, version1), (2, version2), (3, version3), (4, version4), (5, version5), (6, version6),
     (7, version7), (8, version8), (9, version9), (10, version10),
-    (11, version11), (12, version12), (13, version13), (14, version14),
+    (11, version11), (12, version12), (13, version13), (14, version14), (15, version15),
   ]
 
   /// M8a's schema.
@@ -394,6 +397,20 @@ enum MirrorSchema {
     """
     CREATE TABLE "questionDismissals" (
       "requestId" TEXT PRIMARY KEY, "threadId" TEXT NOT NULL, "createdAt" TEXT NOT NULL
+    ) STRICT
+    """
+  ]
+
+  /// The hub's window, as `MirrorStore.applyWindow` keeps it: a row for each thread whose transcript is
+  /// not all here. The row goes with its thread, so one that arrives later under the same id starts
+  /// without a state.
+  static let version15 = [
+    """
+    CREATE TABLE "threadWindow" (
+      "threadId" TEXT PRIMARY KEY REFERENCES "threads" ("id") ON DELETE CASCADE,
+      "served" INTEGER NOT NULL,
+      "hasTranscript" INTEGER NOT NULL,
+      "fetchOwed" INTEGER NOT NULL DEFAULT 0
     ) STRICT
     """
   ]

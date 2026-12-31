@@ -72,6 +72,24 @@ public final class HTTPHubAPI: HubAPI {
     try await send(.get, "v1/snapshot", timeout: 120)
   }
 
+  /// The default timeout is the one a long-polling `pull` has.
+  public func transcript(threadId: String, after: (sequence: Int, id: String)?) async throws -> TranscriptPage
+  {
+    // Everything else in an id is escaped; these would name another route.
+    guard !threadId.isEmpty, threadId != ".", threadId != "..", !threadId.contains("/") else {
+      throw HubError(
+        kind: "request_error", code: "invalid_request", message: "That is not a thread id.", status: 0)
+    }
+    let query =
+      after.map {
+        [
+          URLQueryItem(name: "afterSequence", value: String($0.sequence)),
+          URLQueryItem(name: "afterId", value: $0.id),
+        ]
+      } ?? []
+    return try await send(.get, "v1/threads/\(threadId)/transcript", query: query)
+  }
+
   public func devices() async throws -> [DeviceInfo] {
     let response: DevicesResponse = try await send(.get, "v1/devices")
     return response.devices
@@ -286,6 +304,9 @@ public final class HTTPHubAPI: HubAPI {
     while prefix.hasSuffix("/") { prefix.removeLast() }
     components.path = prefix + "/" + path
     components.queryItems = query.isEmpty ? nil : query
+    // `URLQueryItem` leaves a `+` as it is, and the hub reads the query as a form, where it is a space.
+    components.percentEncodedQuery = components.percentEncodedQuery?
+      .replacingOccurrences(of: "+", with: "%2B")
     guard let url = components.url else {
       throw HubError(
         kind: "execution_error", code: "transport", message: "The hub URL is invalid.", status: 0)

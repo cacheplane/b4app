@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import WorkspaceClient
 import WorkspaceProtocol
 import WorkspaceSync
 
@@ -108,6 +109,15 @@ final class ProbedHub: HubAPI {
   /// Every hub call that has started, of any kind.
   var calls: Int { started.withLock { $0 } }
   var pullWaits: [Int] { waits.withLock { $0 } }
+  private let reading = Mutex<(now: Int, together: Bool)>((0, false))
+  /// Whether a pull and a transcript fetch, or two of either, were ever in flight together.
+  var readsOverlapped: Bool { reading.withLock { $0.together } }
+
+  private func alone<T>(_ call: () async throws -> T) async rethrows -> T {
+    reading.withLock { $0 = ($0.now + 1, $0.together || $0.now > 0) }
+    defer { reading.withLock { $0.now -= 1 } }
+    return try await call()
+  }
 
   init(_ base: any HubAPI, _ signal: SyncSignal) {
     self.base = base
@@ -132,7 +142,12 @@ final class ProbedHub: HubAPI {
     waits.withLock { $0.append(wait) }
     if wait > 0 { waiting.withLock { $0 += 1 } }
     defer { if wait > 0 { waiting.withLock { $0 -= 1 } } }
-    return try await probe { try await base.pull(after: after, limit: limit, wait: wait) }
+    return try await probe {
+      try await alone { try await base.pull(after: after, limit: limit, wait: wait) }
+    }
+  }
+  func transcript(threadId: String, after: (sequence: Int, id: String)?) async throws -> TranscriptPage {
+    try await probe { try await alone { try await base.transcript(threadId: threadId, after: after) } }
   }
   func snapshot() async throws -> SnapshotResponse { try await probe { try await base.snapshot() } }
   func devices() async throws -> [DeviceInfo] { try await probe { try await base.devices() } }
@@ -835,6 +850,273 @@ private let link = MirrorLink(
   }
 }
 
+/// The hub's window: transcripts withdrawn, and fetched again when they are served.
+extension MirrorSyncTests {
+  /// A store holding `thread-1` with its four items and two turns, a hub whose feed is that far, and a
+  /// sync between them.
+  private struct Bench {
+    let store: MirrorStore
+    let hub: FakeHubAPI
+    let probed: ProbedHub
+    let signal = SyncSignal()
+    let batches = BatchRecorder()
+    let sync: MirrorSync
+
+    init() async throws {
+      let fixture = try fixtureAsStored()
+      store = try MirrorStore.inMemory()
+      try store.saveLink(link)
+      _ = try store.apply(fixture)
+      try store.setCursor(17)
+      hub = FakeHubAPI(stored: fixture)
+      probed = ProbedHub(hub, signal)
+      sync = MirrorSync(
+        store: store, api: probed,
+        onBatch: { [batches, signal] in
+          await batches.record($0)
+          signal.fire()
+        }, onStatus: { [signal] _ in signal.fire() }, initialBackoff: .milliseconds(5),
+        maxBackoff: .milliseconds(20))
+    }
+
+    var texts: [String: String] {
+      get throws {
+        Dictionary(
+          uniqueKeysWithValues: try store.items(threadId: "thread-1").map {
+            ($0.id, $0.payload["text"]?.stringValue ?? "")
+          })
+      }
+    }
+
+    /// Runs the sync until `condition` holds and the loop then waits for news, so everything it had to
+    /// do is done.
+    func run(until what: String, _ condition: () async throws -> Bool) async throws {
+      let running = Task { await sync.run() }
+      var failure: (any Error)?
+      do {
+        try await signal.until(what) { try await condition() }
+        try await signal.until("parked after \(what)") { probed.longPollsInFlight > 0 }
+      } catch { failure = error }
+      await sync.stop()
+      await running.value
+      #expect(!probed.readsOverlapped)
+      if let failure { throw failure }
+    }
+  }
+
+  private static let served = WindowEntry(threadId: "thread-1", served: true, hasTranscript: true)
+  private static let withheld = WindowEntry(threadId: "thread-1", served: false, hasTranscript: true)
+
+  private func item(_ id: String, _ sequence: Int, text: String) -> StoredChange {
+    var row = itemJSON(id: id, threadId: "thread-1", sequence: sequence).objectValue ?? [:]
+    row["payload"] = ["text": .string(text)]
+    return change("displayItems", id, "insert", value: .object(row), seq: 0)
+  }
+
+  private func page(_ changes: [StoredChange], more: Bool = false) -> TranscriptPage {
+    TranscriptPage(changes: changes, more: more)
+  }
+
+  @Test func aWithdrawalIsPublishedForTheOpenThread() async throws {
+    let bench = try await Bench()
+    // The page also carries an item of the thread: it is not announced once the transcript is gone.
+    var late = item("late", 50, text: "late")
+    late.hubSeq = 18
+    await bench.hub.append([late])
+    await bench.hub.changeWindow([Self.withheld])
+    try await bench.run(until: "the withdrawal") { await !bench.batches.batches.isEmpty }
+    #expect(try bench.store.items(threadId: "thread-1").isEmpty)
+    #expect(try bench.store.historyState(threadId: "thread-1") == .onMac)
+    let batches = await bench.batches.batches
+    #expect(batches.count == 1)
+    #expect(batches.first?.touchedThreadIds == ["thread-1"] && batches.first?.touchedItems == [])
+    #expect(await bench.hub.transcriptCalls.isEmpty)
+    #expect(await bench.hub.pushed.allSatisfy(\.isEmpty))
+    // What the host does with the batch: the thread's event makes an open thread read again.
+    let transport = MirrorTransport(store: bench.store, version: "0.2.0")
+    let client = WorkspaceClient(transport: transport)
+    _ = try await client.ready()
+    _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+    let events = await client.events()
+    for batch in batches { transport.publish(batch) }
+    let first = await events.first { _ in true }
+    #expect(first?.event.kind == .threadUpdated)
+    #expect(try await client.request(ThreadRead.self, .init(threadId: "thread-1")).items.isEmpty)
+    await client.close()
+  }
+
+  @Test func anAvailableEntryFetchesEveryPage() async throws {
+    let bench = try await Bench()
+    var unordered = item("b", 2, text: "two")
+    unordered.value = unordered.value?.objectValue.map { row in
+      .object(row.merging(["sequence": .null]) { $1 })
+    }
+    await bench.hub.setTranscript(
+      [
+        page([item("a", 1, text: "one")], more: true), page([unordered], more: true),
+        page([item("c", 3, text: "three")]),
+      ],
+      threadId: "thread-1")
+    await bench.hub.changeWindow([Self.served])
+    try await bench.run(until: "the transcript") {
+      try bench.store.historyState(threadId: "thread-1") == .local
+        && bench.texts == ["a": "one", "c": "three"]
+    }
+    #expect(try bench.store.owedTranscripts().isEmpty)
+    #expect(
+      await bench.hub.transcriptCalls == [
+        .init(threadId: "thread-1", sequence: nil, id: nil),
+        .init(threadId: "thread-1", sequence: 1, id: "a"),
+        // The hub counts an item with no sequence as at 0.
+        .init(threadId: "thread-1", sequence: 0, id: "b"),
+      ])
+    // The thread is published as it begins to load and once it has.
+    #expect(await bench.batches.batches.map(\.touchedThreadIds) == [["thread-1"], ["thread-1"]])
+    #expect(bench.store.outboxCount == 0)
+  }
+
+  @Test func aFailedFetchStaysOwedAndIsRetried() async throws {
+    let bench = try await Bench()
+    await bench.hub.setTranscript([page([item("a", 1, text: "one")])], threadId: "thread-1")
+    await bench.hub.setFailNextTranscript(
+      HubError(kind: "execution_error", code: "transport", message: "down", status: 0))
+    await bench.hub.changeWindow([Self.served])
+    let store = bench.store
+    let owedAtRetry = Mutex<[String]>([])
+    await bench.hub.setOnTranscript { call in
+      if call == 2 { owedAtRetry.withLock { $0 = (try? store.owedTranscripts()) ?? [] } }
+    }
+    try await bench.run(until: "the retry") { try bench.texts == ["a": "one"] }
+    #expect(owedAtRetry.withLock { $0 } == ["thread-1"])
+    #expect(await bench.hub.transcriptCalls.count == 2)
+    #expect(try bench.store.owedTranscripts().isEmpty)
+    #expect(await bench.sync.lastError == nil)
+  }
+
+  /// A fetch owed when the app last stopped does not wait for the hub to have news.
+  @Test func aFetchOwedFromAnEarlierRunStartsAtOnce() async throws {
+    let bench = try await Bench()
+    try bench.store.applyWindow([Self.served])
+    await bench.hub.setTranscript([page([item("a", 1, text: "one")])], threadId: "thread-1")
+    try await bench.run(until: "the transcript") { try bench.texts == ["a": "one"] }
+    #expect(bench.probed.pullWaits.first == 0)
+  }
+
+  /// `not_found` too: the hub has the thread deleted, and would refuse for ever.
+  @Test(arguments: [("transcript_withheld", 403), ("not_found", 404)])
+  func aRefusedFetchClearsTheDebt(code: String, status: Int) async throws {
+    let bench = try await Bench()
+    await bench.hub.setFailNextTranscript(
+      HubError(kind: "request_error", code: code, message: "no", status: status))
+    await bench.hub.changeWindow([Self.served])
+    try await bench.run(until: "the refusal") {
+      try await !bench.hub.transcriptCalls.isEmpty
+        && bench.store.historyState(threadId: "thread-1") == .onMac
+    }
+    #expect(try bench.store.owedTranscripts().isEmpty && bench.store.items(threadId: "thread-1").isEmpty)
+    #expect(await bench.hub.transcriptCalls.count == 1)
+    #expect(await bench.sync.lastError == nil)
+    #expect(await bench.batches.batches.last?.touchedThreadIds == ["thread-1"])
+  }
+
+  /// The hub changes the item while its page is on the way (or the page was already behind the last pull):
+  /// the next pull brings the change, and it wins.
+  @Test(arguments: [false, true])
+  func aFetchRacingTheFeedEndsNewest(newestAlreadyPulled: Bool) async throws {
+    let bench = try await Bench()
+    let newest: JSONValue = ["text": "B"]
+    if newestAlreadyPulled {
+      await bench.hub.append([
+        change("displayItems", "item-1", "update", column: "payload", value: newest, seq: 18)
+      ])
+    }
+    await bench.hub.setTranscript([page([item("item-1", 1, text: "A")])], threadId: "thread-1")
+    await bench.hub.changeWindow([Self.served])
+    let (hub, store) = (bench.hub, bench.store)
+    let before = Mutex<String?>(nil)
+    await hub.setOnTranscript { _ in
+      // The mirror's copy went when the fetch began.
+      before.withLock { $0 = (try? store.items(threadId: "thread-1").first?.id) ?? nil }
+      await hub.append([
+        change("displayItems", "item-1", "update", column: "payload", value: newest, seq: 30)
+      ])
+    }
+    try await bench.run(until: "the update") { bench.store.cursor == 30 }
+    #expect(before.withLock { $0 } == nil)
+    #expect(try bench.texts == ["item-1": "B"])
+  }
+
+  /// Deleted at the hub while its page is on the way, or while the thread was withheld: gone at the end.
+  @Test func aDeletedItemIsNotBroughtBackByAFetch() async throws {
+    let bench = try await Bench()
+    await bench.hub.setTranscript(
+      [page([item("a", 1, text: "kept"), item("b", 2, text: "deleted")])], threadId: "thread-1")
+    await bench.hub.changeWindow([Self.served])
+    let hub = bench.hub
+    await hub.setOnTranscript { _ in
+      await hub.append([change("displayItems", "b", "delete", seq: 30)])
+    }
+    try await bench.run(until: "the delete") { bench.store.cursor == 30 }
+    #expect(try bench.texts == ["a": "kept"])
+  }
+
+  @Test func aWithdrawalDuringAFetchWins() async throws {
+    let bench = try await Bench()
+    await bench.hub.setTranscript(
+      [
+        page([item("a", 1, text: "one")], more: true), page([item("b", 2, text: "two")], more: true),
+        page([item("c", 3, text: "three")]),
+      ], threadId: "thread-1")
+    await bench.hub.changeWindow([Self.served])
+    let store = bench.store
+    await bench.hub.setOnTranscript { call in
+      if call == 2 { try? store.applyWindow([Self.withheld]) }
+    }
+    try await bench.run(until: "the second page") { await bench.hub.transcriptCalls.count >= 2 }
+    #expect(try bench.store.items(threadId: "thread-1").isEmpty)
+    #expect(try bench.store.owedTranscripts().isEmpty)
+    #expect(try bench.store.historyState(threadId: "thread-1") == .onMac)
+    #expect(await bench.hub.transcriptCalls.count == 2)
+  }
+
+  /// Suspending (the app is going to the background) cuts a fetch short; it starts again on resume.
+  @Test func suspendingCutsAFetchShortAndItStaysOwed() async throws {
+    let bench = try await Bench()
+    await bench.hub.setTranscript([page([item("a", 1, text: "one")])], threadId: "thread-1")
+    await bench.hub.changeWindow([Self.served])
+    await bench.hub.setOnTranscript { call in
+      if call == 1 { try? await Task.sleep(for: .seconds(60)) }
+    }
+    let running = Task { await bench.sync.run() }
+    try await bench.signal.until("the fetch") { await bench.hub.transcriptCalls.count == 1 }
+    await bench.sync.suspend()
+    #expect(try bench.store.owedTranscripts() == ["thread-1"])
+    await bench.sync.resume()
+    try await bench.signal.until("the transcript") { try bench.texts == ["a": "one"] }
+    await bench.sync.stop()
+    await running.value
+  }
+
+  @Test func aSnapshotDropsAnOwedFetch() async throws {
+    let store = try MirrorStore.inMemory()
+    try store.saveLink(link)
+    let fixture = try fixtureAsStored()
+    _ = try store.apply(fixture)
+    try store.applyWindow([Self.served])
+    let hub = FakeHubAPI(stored: fixture)
+    await hub.setSnapshot(SnapshotResponse(changes: fixture, clocks: [], next: 17))
+    let signal = SyncSignal()
+    let probed = ProbedHub(hub, signal)
+    let sync = MirrorSync(store: store, api: probed, onBatch: { _ in signal.fire() }, startFromSnapshot: true)
+    let running = Task { await sync.run() }
+    try await signal.until("parked after the snapshot") { probed.longPollsInFlight > 0 }
+    #expect(await hub.transcriptCalls.isEmpty)
+    #expect(try store.items(threadId: "thread-1").count == 4)
+    await sync.stop()
+    await running.value
+  }
+}
+
 /// Holds every non-empty push until `gate` opens, counting the ones waiting (and firing `signal`), so
 /// a test can act while an upload is at the hub. Everything else is the fake's.
 final class GatedPushHub: HubAPI {
@@ -895,6 +1177,9 @@ final class PrunedHub: HubAPI {
   func snapshot() async throws -> SnapshotResponse {
     snapshots.withLock { $0 += 1 }
     return try await base.snapshot()
+  }
+  func transcript(threadId: String, after: (sequence: Int, id: String)?) async throws -> TranscriptPage {
+    try await base.transcript(threadId: threadId, after: after)
   }
   func devices() async throws -> [DeviceInfo] { try await base.devices() }
   func mintPairingCode() async throws -> PairingCodeResponse { try await base.mintPairingCode() }
