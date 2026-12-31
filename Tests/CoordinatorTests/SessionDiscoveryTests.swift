@@ -11,7 +11,10 @@ import WorkspaceProtocol
   func browsingNeverAdoptsAndOwnershipTracksTheCurrentThread(_ kind: ConnectionKind) async throws {
     let slow = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: slow) }
-    let h = try await Harness.start(extraEnvironment: ["FAKE_CLAUDE_SLOW_AUTH_FILE": slow.path])
+    // The fake Codex starts two processes for a preview, which can pass the ordinary three seconds on a busy Mac.
+    let h = try await Harness.start(extraEnvironment: [
+      "FAKE_CLAUDE_SLOW_AUTH_FILE": slow.path, "B4APP_CODEX_PREVIEW_TIMEOUT": "60",
+    ])
     do {
       let c = try await (kind == .codex ? h.addCodex() : h.addClaude())
       let db = h.coordinator.database
@@ -49,7 +52,9 @@ import WorkspaceProtocol
         expectedNativeScope: try #require(c.nativeScope))
       // Two successful scope probes can take longer than four seconds together.
       if kind == .claude { try Data().write(to: slow) }
-      let result = try await h.client.request(ThreadPreview.self, preview)
+      // The client waits longer than the preview may take, so its own limit never ends the read first.
+      let result = try await h.client.request(
+        ThreadPreview.self, preview, options: .init(timeout: .seconds(70)))
       if kind == .claude { try FileManager.default.removeItem(at: slow) }
       #expect(
         result
