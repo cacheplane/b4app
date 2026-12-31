@@ -179,7 +179,7 @@ This is protocol 3. A phone below it would show "No messages yet" for a withheld
 
 No compatibility path is built. The order on each hosted hub is: deploy the hub, update the apps, raise the protocol floor to 3, and only then set either history entitlement. Until an entitlement is set nothing is withheld, so the deploy by itself changes nothing. The runbook states this order and refuses nothing automatically; it is an operator sequence.
 
-The floor is one number, and it already means something. The test hub is at 2 and production is at 1 (`docs/milestones.md`, `Infra/README.md`). A floor of 2 or more turns on the agent-protocol path: below it the hub refuses agent-protocol shapes and strips four connection columns from snapshots. **OPEN, the owner's:** whether production reaches 2 by its own activation before this project, or whether this project's raise to 3 is allowed to be what activates it. See the hand-over note.
+Both hosted hubs are at a minimum of 2 today: the test hub, and production since 2026-12-21 (`docs/verification/2026-12-21-production-hub-protocol.md`, `docs/compatibility.md`). The agent-protocol path that a minimum of 2 turns on is therefore already active on both, and raising to 3 turns on nothing else. Two lines in `docs/milestones.md` still say production is at 1; they are stale and are corrected in this project's docs change. Raising the minimum is irreversible and was done on production with the service drained; the runbook follows that record.
 
 `ClientProtocol::SUPPORTED` is also used as "what a protocol-2 target requires" in relay admission (`b4hub/src/relay/admission.rs`); raising it to 3 needs those two meanings separated.
 
