@@ -24,14 +24,28 @@ extension MirrorStore {
     }
   }
 
-  /// Where the thread's transcript is. A thread with no state is `local`.
+  /// Where the thread's transcript is. A thread with no state is `local`, and so is a withheld one that
+  /// never had messages: there is nothing on the Mac to read. The hub says `hasTranscript` only as a thread
+  /// is withheld, so a turn that has come since means there are messages now.
   public func historyState(threadId: String) throws -> ThreadHistoryState {
-    try locked {
-      let row = try query(#"SELECT "served" FROM "threadWindow" WHERE "threadId" = ?"#, [.text(threadId)])
-        .first
-      guard let row else { return .local }
-      return row["served"] == .integer(0) ? .onMac : .loading
-    }
+    try locked { try historyStateLocked(threadId: threadId) }
+  }
+
+  /// The items the mirror holds and where the transcript is, read together: a transcript that lands or goes
+  /// between the two would look like a thread with no messages.
+  func transcript(threadId: String) throws -> (items: [DisplayItem], history: ThreadHistoryState) {
+    try locked { (try itemsLocked(threadId: threadId), try historyStateLocked(threadId: threadId)) }
+  }
+
+  func historyStateLocked(threadId: String) throws -> ThreadHistoryState {
+    let row = try query(
+      #"SELECT "served", "hasTranscript" FROM "threadWindow" WHERE "threadId" = ?"#, [.text(threadId)]
+    ).first
+    guard let row else { return .local }
+    guard row["served"] == .integer(0) else { return .loading }
+    if row["hasTranscript"] == .integer(1) { return .onMac }
+    let turns = try query(#"SELECT 1 FROM "turns" WHERE "threadId" = ? LIMIT 1"#, [.text(threadId)])
+    return turns.isEmpty ? .local : .onMac
   }
 
   /// The threads whose transcript is to be fetched.

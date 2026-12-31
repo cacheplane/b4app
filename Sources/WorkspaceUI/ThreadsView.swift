@@ -93,6 +93,13 @@ struct ThreadDetailView: View {
         HostNotice(message: notice)
         if notice.kind != .reconnecting { Hairline() }
       }
+      // An older thread's history: on its way, or on a Mac that cannot be read now.
+      if let notice = model.historyNotice(for: thread) {
+        let failed = notice.kind != .reconnecting
+        HostNotice(message: notice, retry: failed ? { Task { await model.loadOlderHistory() } } : nil)
+          .accessibilityIdentifier("history-notice")
+        if failed { Hairline() }
+      }
       if pages {
         #if os(iOS)
           PagedThread(model: model, previews: previews)
@@ -173,7 +180,7 @@ struct ThreadDetailView: View {
     TranscriptView(
       detail: detail, streams: model.streams, pending: model.pendingMessage(for: thread.id),
       pendingStatus: model.sendStatus(for: thread.id), sent: model.ownSends(in: thread.id),
-      reveal: model.transcriptReveal, card: card(detail))
+      reveal: model.transcriptReveal, older: model.olderHistory, card: card(detail))
   }
 
   private func card(_ detail: ThreadDetail) -> CardTranscript? {

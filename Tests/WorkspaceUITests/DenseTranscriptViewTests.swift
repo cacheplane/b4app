@@ -663,6 +663,8 @@
       var sent = 0
       /// The height of what is docked under the transcript (a request card, an error, the composer).
       var dock: CGFloat = 0
+      /// The pages of history still on the Mac.
+      var older: OlderHistory?
       /// Immediate reveal unless a ticker is given: then the reveal is paced and the test fires it.
       init(_ detail: ThreadDetail, ticker: ManualTicker? = nil) {
         self.detail = detail
@@ -684,7 +686,8 @@
       let folds: TranscriptFolds
       var body: some View {
         VStack(spacing: 0) {
-          TranscriptView(detail: host.detail, streams: host.streams, sent: host.sent, folds: folds)
+          TranscriptView(
+            detail: host.detail, streams: host.streams, sent: host.sent, older: host.older, folds: folds)
           Color.clear.frame(height: host.dock)
         }
       }
@@ -834,6 +837,75 @@
         try await settle()
         #expect(atDocumentEnd, "below the viewport: \(below)")
       }
+    }
+
+    // MARK: older history on the Mac
+
+    /// Ended turns by number, each of four steps.
+    private func turns(_ numbers: ClosedRange<Int>) -> ThreadDetail {
+      ThreadDetail(
+        thread: conversation(), turns: numbers.map { turn($0) },
+        items: numbers.flatMap { endedTurn($0, from: $0 * 10) }, requests: [])
+    }
+
+    /// A transcript of `shown` whose Mac holds the turns before it, `size` to a page. `asked` counts the
+    /// pages asked for.
+    private func olderPages(
+      _ shown: ClosedRange<Int>, size: Int, asked: @escaping @MainActor () -> Void
+    ) throws -> Hosted {
+      let view = try Hosted(turns(shown))
+      let host = view.host
+      var first = shown.lowerBound
+      func offer() {
+        guard first > 1 else { return host.older = nil }
+        host.older = OlderHistory(isLoading: false) {
+          asked()
+          host.older?.isLoading = true
+          await Task.yield()
+          first = max(1, first - size)
+          host.detail = turns(first...shown.upperBound)
+          offer()
+          return true
+        }
+      }
+      offer()
+      return view
+    }
+
+    /// Longer than the row's own wait before it asks.
+    private func rest(_ view: Hosted) async throws {
+      let end = ContinuousClock.now + .milliseconds(700)
+      try await view.until("the rest") { ContinuousClock.now >= end }
+      try await view.settle()
+    }
+
+    @Test func reachingTheTopAsksForOneOlderPageAndKeepsTheReadersPlace() async throws {
+      var asked = 0
+      let view = try olderPages(41...59, size: 20) { asked += 1 }
+      defer { view.close() }
+      try await view.settle()
+      try await rest(view)
+      #expect(asked == 0 && view.atEnd, "opening at the end asked for \(asked)")
+
+      try await view.scroll(to: 0)
+      let height = view.documentHeight
+      try await view.until("the older page") { asked == 1 && view.documentHeight > height + 100 }
+      try await rest(view)
+      #expect(asked == 1, "asked for \(asked)")
+      // The older turns are above; what stood at the top of the view still does.
+      #expect(view.origin > 100, "at \(view.origin)")
+      #expect(!view.atEnd)
+    }
+
+    @Test func aTranscriptTooShortToScrollAsksUntilItFills() async throws {
+      var asked = 0
+      let view = try olderPages(59...59, size: 1) { asked += 1 }
+      defer { view.close() }
+      try await view.until("the view is full") { view.documentHeight > view.viewportHeight }
+      let filled = asked
+      try await rest(view)
+      #expect(asked >= 1 && asked <= filled + 1 && asked < 58, "asked for \(asked)")
+      #expect(view.atEnd && !view.folds.holds)
     }
 
     // MARK: opening a turn

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import Synchronization
@@ -565,5 +566,337 @@ private func change(
     let ticker = ManualTicker()
     made.append(ticker)
     return ticker
+  }
+}
+
+// MARK: - A thread whose history is on its Mac
+
+extension MirrorModelTests {
+  private static let macName = "Brian's MacBook Pro"
+  private static let onMac =
+    "This thread's history is on Brian's MacBook Pro. It will load when that Mac is online."
+
+  private struct Older {
+    let model: WorkspaceModel
+    let store: MirrorStore
+    let transport: MirrorTransport
+    let socket: FakeHubLinkSocket
+
+    /// The next request for history; every other frame is skipped.
+    func request() async throws -> (id: String, params: ThreadHistoryChunk.Params) {
+      while true {
+        if case .command(let id, .threadHistory, let params, _, _) = try await socket.nextSent() {
+          return (id, try params.decode(ThreadHistoryChunk.Params.self))
+        }
+      }
+    }
+
+    /// Answers the next request with items of these sequences; returns its `before`.
+    @discardableResult func answer(_ sequences: [Int], next: Int? = nil) async throws -> Int? {
+      let request = try await request()
+      let page = ThreadHistoryPage(items: sequences.map(MirrorModelTests.old), next: next)
+      let bytes = try JSONCoding.encoder.encode(page)
+      let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+      let answer = ThreadHistoryChunk.Result(
+        total: bytes.count, offset: 0, chunk: bytes.base64EncodedString(), digest: digest)
+      socket.deliver(.reply(id: request.id, result: try JSONValue(encoding: answer)))
+      return request.params.before
+    }
+
+    func refuse(_ code: ErrorCode, _ details: JSONValue? = nil) async throws {
+      let request = try await request()
+      socket.deliver(.reply(id: request.id, error: RelayWireError(code, "Refused.", details: details)))
+    }
+
+    func presence(online: Bool) {
+      let seen = online ? nil : "2026-10-01T10:00:00.000Z"
+      socket.deliver(
+        .presence(hosts: [
+          RelayHostPresence(deviceId: "mac-1", name: macName, online: online, lastSeenAt: seen)
+        ]))
+    }
+
+    var ids: [String]? { model.detail?.items.map(\.id) }
+  }
+
+  private nonisolated static func old(_ sequence: Int) -> DisplayItem {
+    DisplayItem(
+      id: "old-\(sequence)", threadId: "thread-1", nativeItemId: "native-old-\(sequence)", role: .assistant,
+      type: "agentMessage", payload: ["text": .string("older \(sequence)")], sequence: sequence,
+      provenance: .live, createdAt: "2026-10-01T10:00:00.000Z")
+  }
+
+  /// The phone's model with its Mac online, thread-1 withheld (unless `window` says otherwise), and
+  /// nothing open. thread-2 is a thread of the same Mac with no turns.
+  private func older(
+    _ window: [WindowEntry] = [WindowEntry(threadId: "thread-1", served: false, hasTranscript: true)]
+  ) async throws -> Older {
+    let store = try MirrorStore.inMemory()
+    let fixture = try fixtureAsStored()
+    _ = try store.apply(fixture)
+    var second = try #require(fixture[1].value?.objectValue)
+    second["id"] = "thread-2"
+    second["nativeThreadId"] = "native-thread-2"
+    _ = try store.apply([change("threads", "thread-2", "insert", value: .object(second))])
+    try store.applyWindow(window)
+    let connection = FakeHubLinkConnection()
+    let relay = MirrorRelay(
+      url: URL(string: "https://hub.example.com")!, token: { "tok" }, connection: connection,
+      clock: TestClock(), jitter: { 1.0 })
+    await relay.start()
+    let socket = try await connection.nextSocket()
+    socket.deliver(
+      .hello(
+        protocol: 1, minClientProtocol: 1, deviceId: "phone-1", role: .client, heartbeatSeconds: 10,
+        hubTime: Timestamp.now()))
+    let transport = MirrorTransport(store: store, version: "0.2.0", relay: relay)
+    let model = WorkspaceModel(transportProvider: { transport }, accountSource: .host)
+    model.refetchDelay = .milliseconds(5)
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    let older = Older(model: model, store: store, transport: transport, socket: socket)
+    older.presence(online: true)
+    try await waitUntil("presence") { model.hostPhase(deviceId: "mac-1") == .connected }
+    return older
+  }
+
+  private func thread(_ model: WorkspaceModel, _ id: String = "thread-1") throws -> ConversationThread {
+    try #require(model.threads.first { $0.id == id })
+  }
+
+  @Test func openingAnOlderThreadLoadsFromTheMac() async throws {
+    let older = try await older()
+    let model = older.model
+    await model.openThread(id: "thread-1")
+    #expect(model.remoteHistory == .loading && older.ids == [])
+    #expect(
+      model.historyNotice(for: try thread(model))?.text == "Loading history from \(Self.macName)…")
+
+    #expect(try await older.answer([5, 6], next: 5) == nil)
+    try await waitUntil("the newest page") { model.remoteHistory == .loaded(more: true) }
+    #expect(older.ids == ["old-5", "old-6"])
+    #expect(model.historyNotice(for: try thread(model)) == nil)
+    #expect(model.olderHistory?.isLoading == false)
+
+    let next = Task { await model.loadOlderHistory() }
+    #expect(try await older.answer([1, 2]) == 5)
+    await next.value
+    #expect(model.remoteHistory == .loaded(more: false))
+    #expect(older.ids == ["old-1", "old-2", "old-5", "old-6"])
+    #expect(model.olderHistory == nil)
+    // A read of the thread again (a snapshot, an event) keeps them.
+    await model.openThread(id: "thread-1")
+    #expect(older.ids == ["old-1", "old-2", "old-5", "old-6"])
+    #expect(try older.store.items(threadId: "thread-1").isEmpty)
+    await model.disconnect()
+  }
+
+  @Test func closingTheThreadDiscardsLoadedHistory() async throws {
+    let older = try await older()
+    let model = older.model
+    await model.openThread(id: "thread-1")
+    try await older.answer([5])
+    try await waitUntil("loaded") { older.ids == ["old-5"] }
+    await model.openThread(id: "thread-2")
+    #expect(model.remoteHistory == .none && model.loadedHistory == nil)
+    await model.openThread(id: "thread-1")
+    #expect(model.remoteHistory == .loading && older.ids == [])
+    try await older.answer([5])
+    try await waitUntil("loaded again") { older.ids == ["old-5"] }
+    await model.disconnect()
+  }
+
+  /// A page that arrives for a thread no longer open is dropped.
+  @Test func aPageForAThreadLeftMeanwhileIsDropped() async throws {
+    let older = try await older()
+    let model = older.model
+    await model.openThread(id: "thread-1")
+    let read = try #require(model.historyTask)
+    await model.openThread(id: "thread-2")
+    try await older.answer([5])
+    await read.value
+    #expect(older.ids == [] && model.remoteHistory == .none && model.loadedHistory == nil)
+    await model.disconnect()
+  }
+
+  @Test(arguments: [ErrorCode.deviceOffline, .endpointUnavailable, .relayTimeout])
+  func anOfflineMacShowsWhereTheHistoryIs(code: ErrorCode) async throws {
+    let older = try await older()
+    let model = older.model
+    await model.openThread(id: "thread-1")
+    try await older.refuse(code)
+    try await waitUntil("unavailable") { model.remoteHistory == .unavailable(Self.onMac) }
+    #expect(
+      model.historyNotice(for: try thread(model)) == HostNoticeMessage(kind: .offline, text: Self.onMac))
+    // Trying again reads it.
+    let retry = Task { await model.loadOlderHistory() }
+    try await older.answer([5])
+    await retry.value
+    #expect(older.ids == ["old-5"] && model.remoteHistory == .loaded(more: false))
+    await model.disconnect()
+  }
+
+  @Test func historyLoadsOnceTheMacComesOnline() async throws {
+    let older = try await older()
+    let model = older.model
+    older.presence(online: false)
+    try await waitUntil("offline") { model.hostPhase(deviceId: "mac-1") != .connected }
+    await model.openThread(id: "thread-1")
+    try await older.refuse(.deviceOffline)
+    try await waitUntil("unavailable") { model.remoteHistory == .unavailable(Self.onMac) }
+    older.presence(online: true)
+    try await older.answer([5])
+    try await waitUntil("loaded") { older.ids == ["old-5"] }
+    await model.disconnect()
+  }
+
+  /// A failure on the way to an older page keeps what is shown, and the next try goes on from there.
+  @Test func aFailedOlderPageKeepsTheNewerOnes() async throws {
+    let older = try await older()
+    let model = older.model
+    await model.openThread(id: "thread-1")
+    try await older.answer([5], next: 5)
+    try await waitUntil("loaded") { model.remoteHistory == .loaded(more: true) }
+    let failed = Task { await model.loadOlderHistory() }
+    try await older.refuse(.relayTimeout)
+    await failed.value
+    #expect(model.remoteHistory == .unavailable(Self.onMac) && older.ids == ["old-5"])
+    let retry = Task { await model.loadOlderHistory() }
+    #expect(try await older.answer([4]) == 5)
+    await retry.value
+    #expect(older.ids == ["old-4", "old-5"])
+    await model.disconnect()
+  }
+
+  @Test func anOlderMacSaysItNeedsUpdating() async throws {
+    let older = try await older()
+    let model = older.model
+    await model.openThread(id: "thread-1")
+    try await older.refuse(.unsupportedCapability, ["reason": "unknown_method"])
+    let text = "\(Self.macName) needs updating before it can show this thread's history."
+    try await waitUntil("unavailable") { model.remoteHistory == .unavailable(text) }
+    await model.disconnect()
+  }
+
+  /// thread-2 has no turns, so only the window says it has messages.
+  @Test(arguments: [false, true])
+  func anOlderThreadIsNeverCalledEmpty(served: Bool) async throws {
+    let older = try await older([WindowEntry(threadId: "thread-2", served: served, hasTranscript: true)])
+    let model = older.model
+    await model.openThread(id: "thread-2")
+    let detail = try #require(model.detail)
+    #expect(detail.history == (served ? .loading : .onMac) && detail.items.isEmpty)
+    #expect(!TranscriptContent.saysEmpty(detail, pending: nil))
+    let row = try thread(model, "thread-2")
+    #expect(model.reasonLine(for: row) == "Read")
+    let popover = PopoverContent.of(
+      PopoverContent.Input(
+        thread: row, state: .quiet, needsOwner: false, card: nil,
+        details: BriefDetails(turn: nil, steps: [], excerpt: nil), project: nil, agent: nil, now: Date()))
+    #expect(popover.body == .none)
+    #expect(
+      model.historyNotice(for: row)?.text
+        == (served ? "Loading history…" : "Loading history from \(Self.macName)…"))
+    await model.disconnect()
+  }
+
+  @Test func aLocalThreadIsUnchanged() async throws {
+    let older = try await older([])
+    let model = older.model
+    await model.openThread(id: "thread-1")
+    #expect(model.detail?.items.count == 4 && model.remoteHistory == .none)
+    await model.openThread(id: "thread-2")
+    let detail = try #require(model.detail)
+    #expect(model.remoteHistory == .none && detail.history == .local)
+    #expect(TranscriptContent.saysEmpty(detail, pending: nil))
+    let row = try thread(model, "thread-2")
+    #expect(model.historyNotice(for: row) == nil && model.reasonLine(for: row) == "No messages yet")
+    await model.disconnect()
+  }
+
+  @Test func liveEventsStillShowInAnOlderThread() async throws {
+    let older = try await older()
+    let model = older.model
+    await model.openThread(id: "thread-1")
+    try await older.answer([5, 6], next: 5)
+    try await waitUntil("loaded") { model.remoteHistory == .loaded(more: true) }
+    older.socket.deliver(try itemEvent(.messageCompleted, agent("live")))
+    try await waitUntil("the live item") { older.ids == ["old-5", "old-6", "item-9"] }
+    // Reading the thread again, and an older page, leave it at the end.
+    await model.openThread(id: "thread-1")
+    #expect(older.ids == ["old-5", "old-6", "item-9"])
+    let next = Task { await model.loadOlderHistory() }
+    try await older.answer([1])
+    await next.value
+    #expect(older.ids == ["old-1", "old-5", "old-6", "item-9"])
+    await model.disconnect()
+  }
+
+  @Test func sendingInAnOlderThreadUsesTheExistingPath() async throws {
+    let older = try await older()
+    let model = older.model
+    let local = try await self.older([])
+    for each in [older, local] { await each.model.openThread(id: "thread-1") }
+    #expect(
+      model.sendBlockedReason(for: try thread(model))
+        == local.model.sendBlockedReason(for: try thread(local.model)))
+    #expect(model.sendBlockedReason(for: try thread(model)) == nil)
+    model.composerText = "carry on"
+    let send = Task { await model.send() }
+    var sent: JSONValue?
+    while sent == nil {
+      if case .command(let id, .turnSend, let params, _, _) = try await older.socket.nextSent() {
+        sent = params
+        older.socket.deliver(.reply(id: id, error: RelayWireError(.rateLimited, "Slow down.")))
+      }
+    }
+    #expect(sent?["threadId"] == "thread-1" && sent?["text"] == "carry on")
+    await send.value
+    for each in [older, local] {
+      each.presence(online: false)
+      try await waitUntil("offline") {
+        each.model.controlsDisabledReason(for: each.model.threads[0]) != nil
+      }
+    }
+    #expect(
+      model.sendBlockedReason(for: try thread(model))
+        == local.model.sendBlockedReason(for: try thread(local.model)))
+    await model.disconnect()
+    await local.model.disconnect()
+  }
+
+  /// The thread is recent again: what was read stays until the hub's transcript is here, then goes.
+  @Test func aThreadServedAgainGoesBackToTheMirror() async throws {
+    let older = try await older()
+    let (model, store) = (older.model, older.store)
+    await model.openThread(id: "thread-1")
+    try await older.answer([5], next: 5)
+    try await waitUntil("loaded") { older.ids == ["old-5"] }
+    try store.applyWindow([WindowEntry(threadId: "thread-1", served: true, hasTranscript: true)])
+    older.transport.publish(
+      try store.apply([change("threads", "thread-1", "update", column: "title", value: "Again")]))
+    try await waitUntil("served") { model.detail?.history == .loading }
+    #expect(older.ids == ["old-5"] && model.olderHistory == nil)
+    _ = try store.applyTranscript(
+      [change("displayItems", "old-6", "insert", value: try JSONValue(encoding: Self.old(6)))],
+      threadId: "thread-1")
+    try store.finishTranscript(threadId: "thread-1")
+    older.transport.publish(
+      try store.apply([change("threads", "thread-1", "update", column: "title", value: "Here")]))
+    try await waitUntil("local") { model.detail?.history == .local }
+    #expect(older.ids == ["old-6"] && model.remoteHistory == .none && model.loadedHistory == nil)
+    await model.disconnect()
+  }
+
+  @Test func aNeighbourPageCarriesWhereItsHistoryIs() async throws {
+    let older = try await older()
+    let model = older.model
+    model.tabsEnabled = true
+    await model.openThread(id: "thread-1")
+    await model.openThread(id: "thread-2")
+    await model.neighbourRefresh?.value
+    let neighbour = try #require(model.neighbourDetails["thread-1"])
+    #expect(neighbour.history == .onMac && !TranscriptContent.saysEmpty(neighbour, pending: nil))
+    await model.disconnect()
   }
 }

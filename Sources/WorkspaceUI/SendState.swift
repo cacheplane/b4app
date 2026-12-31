@@ -116,6 +116,16 @@ public enum RelayCopy {
   public static let connecting = "Connecting to the hub…"
   public static let reconnecting = "Reconnecting to your Mac…"
   public static let leftHub = "Your Mac has left the hub. Its threads come back when it joins again."
+  /// An older thread's history, which the hub does not serve: on its way from the hub again, read from the
+  /// Mac, or not to be had from it now.
+  public static let loadingHistory = "Loading history…"
+  public static func loadingHistory(from name: String) -> String { "Loading history from \(name)…" }
+  public static func historyOnMac(_ name: String) -> String {
+    "This thread's history is on \(name). It will load when that Mac is online."
+  }
+  public static func historyNeedsUpdate(_ name: String) -> String {
+    "\(name) needs updating before it can show this thread's history."
+  }
   /// An environment edit from the phone with no Mac to send it to.
   public static let noEnvironments = "No environments yet. Make one with New Environment in the filter menu."
   public static let noMacForEnvironment = "No Mac is linked to this account yet."
@@ -221,10 +231,11 @@ enum SendRules {
 
 extension WorkspaceModel {
   /// How long the client waits for a relayed command: past the relay's own answer (90 s for Stop and
-  /// answers, 30 s for the rest), so the phone's "not confirmed" is what shows, never a client timeout.
+  /// answers, 30 s for the rest), so the phone's "not confirmed" is what shows, never a client timeout. A
+  /// page of history is several commands, one after another.
   public static func relayTimeout(for method: WorkspaceProtocol.Method) -> Duration {
     switch method {
-    case .turnInterrupt, .requestRespond, .backgroundTaskStop: return .seconds(100)
+    case .turnInterrupt, .requestRespond, .backgroundTaskStop, .threadHistory: return .seconds(100)
     default: return .seconds(40)
     }
   }

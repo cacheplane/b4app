@@ -31,6 +31,14 @@ import WorkspaceProtocol
     holds = true
   }
 
+  /// An older page of the thread's history came in above the rows drawn. A reader who went back to it
+  /// keeps their place, as with "Show earlier"; one still at the end, with a short transcript, stays there.
+  func showOlderPage(keeping first: String?) {
+    guard !holds else { return showEarlier(keeping: first) }
+    kept = nil
+    shown += DenseTranscript.page
+  }
+
   /// Opens what `reveal` names and grows `shown` by whole pages until its row is inside the window, then
   /// holds the view so the stream does not take it away. `entries` are the thread's entries drawn with
   /// `reveal.groups` open.
@@ -143,6 +151,14 @@ struct TranscriptEnd: Equatable {
   }
 }
 
+/// The older pages of a thread whose history is on its Mac.
+struct OlderHistory {
+  /// A page is on its way.
+  var isLoading: Bool
+  /// Asks for the next page; whether it came.
+  var load: () async -> Bool
+}
+
 /// Cached items plus live streaming text. Agent output is rendered as text, never executed.
 struct TranscriptView: View {
   let detail: ThreadDetail
@@ -157,6 +173,8 @@ struct TranscriptView: View {
   var sent = 0
   /// A background task's "Show in Transcript": the step to scroll to, once, per `serial`.
   var reveal: TranscriptReveal? = nil
+  /// The pages of history still on the Mac, read as the reader reaches the top.
+  var older: OlderHistory? = nil
   /// The Mac's thread, whose card holds the work; nil draws a line over each reply.
   let card: CardTranscript?
   let previewLimit: Int?
@@ -170,7 +188,7 @@ struct TranscriptView: View {
 
   init(
     detail: ThreadDetail, streams: MessageStreamStore, pending: PendingSend? = nil,
-    pendingStatus: String? = nil, sent: Int = 0, reveal: TranscriptReveal? = nil,
+    pendingStatus: String? = nil, sent: Int = 0, reveal: TranscriptReveal? = nil, older: OlderHistory? = nil,
     folds: TranscriptFolds = TranscriptFolds(), previewLimit: Int? = nil,
     settledStreams: MessageStreamStore? = nil, card: CardTranscript? = nil
   ) {
@@ -178,6 +196,7 @@ struct TranscriptView: View {
     self.settledStreams = settledStreams
     self.previewLimit = previewLimit
     self.reveal = reveal
+    self.older = older
     self.detail = detail
     self.streams = streams
     self.pending = pending
@@ -209,7 +228,7 @@ struct TranscriptView: View {
       ScrollView {
         TranscriptContent(
           detail: detail, streams: rowStreams, pending: pending, pendingStatus: pendingStatus,
-          folds: folds, previewLimit: previewLimit, card: card,
+          folds: folds, previewLimit: previewLimit, older: older, card: card,
           lineOpened: { group, place in show(group, at: place, proxy: proxy) }
         )
         .background {
@@ -374,6 +393,7 @@ struct TranscriptContent: View {
   var pendingStatus: String? = nil
   let folds: TranscriptFolds
   var previewLimit: Int? = nil
+  var older: OlderHistory? = nil
   var card: CardTranscript? = nil
   /// A line in the card's form was opened: its group, and where it is in the view with what it shows.
   var lineOpened: (String, OpenedLine) -> Void = { _, _ in }
@@ -411,6 +431,12 @@ struct TranscriptContent: View {
   /// With the card each row brings the space under it, which goes with the row as it folds.
   private static func spacing(_ card: CardTranscript?) -> CGFloat { card == nil ? LLA.Space.l : 0 }
 
+  /// Whether the transcript says there are no messages. Not for a thread whose history is elsewhere: the
+  /// notice above the transcript says where.
+  static func saysEmpty(_ detail: ThreadDetail, pending: PendingSend?) -> Bool {
+    detail.items.isEmpty && pending == nil && detail.history == .local
+  }
+
   /// Each turn's work folds into a line, an ended turn's open steps settle, and its note goes with it.
   private func window(_ unfolded: Set<String>) -> DenseTranscript.Window {
     DenseTranscript.window(
@@ -422,7 +448,7 @@ struct TranscriptContent: View {
 
   @ViewBuilder private func rows(_ unfolded: Set<String>) -> some View {
     let under = card == nil ? 0 : LLA.Space.l
-    if detail.items.isEmpty && pending == nil {
+    if Self.saysEmpty(detail, pending: pending) {
       Text("No messages yet. Say something below.").llaMuted()
     }
     let window = window(unfolded)
@@ -432,6 +458,10 @@ struct TranscriptContent: View {
         .frame(maxWidth: .infinity, minHeight: LLA.Metrics.row)
         .accessibilityLabel("Show earlier, \(window.hidden) more")
         .accessibilityIdentifier("show-earlier")
+        .padding(.bottom, under)
+    } else if let older {
+      let first = window.entries.first?.id
+      OlderHistoryRow(older: older, first: first) { folds.showOlderPage(keeping: first) }
         .padding(.bottom, under)
     }
     let runs = DenseTranscript.runs(window.entries).map(Run.init)
@@ -536,6 +566,42 @@ struct TranscriptContent: View {
         .stepIndent(1)
         .id(entry.id)
     }
+  }
+}
+
+/// The top of the rows while older pages remain on the Mac: coming into view asks for the next one, and so
+/// does pressing it.
+private struct OlderHistoryRow: View {
+  let older: OlderHistory
+  let first: String?
+  let show: () -> Void
+  @State private var isVisible = false
+
+  /// A page changes `first`, so a transcript still too short to scroll asks for another.
+  private struct Trigger: Equatable {
+    var isVisible: Bool
+    var first: String?
+  }
+
+  /// The row is in view for a moment while the transcript opens at its end, and while a page's rows are
+  /// laid out above the reader's place; neither is the reader reaching the top.
+  private static let rest: Duration = .milliseconds(250)
+
+  var body: some View {
+    Button("Show earlier") { Task { await load() } }
+      .buttonStyle(.llaLink)
+      .disabled(older.isLoading)
+      .frame(maxWidth: .infinity, minHeight: LLA.Metrics.row)
+      .accessibilityIdentifier("show-older-history")
+      .onScrollVisibilityChange(threshold: 0.1) { isVisible = $0 }
+      .task(id: Trigger(isVisible: isVisible, first: first)) {
+        guard isVisible, (try? await Task.sleep(for: Self.rest)) != nil else { return }
+        await load()
+      }
+  }
+
+  private func load() async {
+    if await older.load() { show() }
   }
 }
 

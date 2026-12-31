@@ -86,6 +86,22 @@ public struct ThreadHistoryPage: Codable, Sendable, Equatable {
   }
 }
 
+/// Read a page of a thread's history from its Mac: what the phone's model asks its own transport, which
+/// reads the page as `ThreadHistoryChunk`s and answers with the whole. Never sent to a Mac in this form.
+/// `before` is the last page's `next`, nil for the newest page.
+public enum ThreadHistory: WorkspaceCommand {
+  public struct Params: Codable, Sendable, Equatable {
+    public var threadId: String
+    public var before: Int?
+    public init(threadId: String, before: Int? = nil) {
+      self.threadId = threadId
+      self.before = before
+    }
+  }
+  public typealias Result = ThreadHistoryPage
+  public static let method = Method.threadHistory
+}
+
 /// Read a page of a thread's history from its Mac, a slice at a time, because a page can be larger than
 /// a relay frame. The page holds the newest items whose `sequence` is below `before` (the newest of all
 /// when nil). `chunk` is base64 of the bytes of the page's JSON (a `ThreadHistoryPage`) from `offset`,

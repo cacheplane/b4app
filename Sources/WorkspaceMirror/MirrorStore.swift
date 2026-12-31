@@ -355,7 +355,7 @@ public final class MirrorStore: @unchecked Sendable {
   func peekRows(
     threadId: String, limit: Int, operationId: String?
   ) throws
-    -> (turns: [Turn], items: [DisplayItem], requests: [RuntimeRequest])
+    -> (turns: [Turn], items: [DisplayItem], requests: [RuntimeRequest], history: ThreadHistoryState)
   {
     try locked {
       let requests = try all(
@@ -389,7 +389,7 @@ public final class MirrorStore: @unchecked Sendable {
         turns.append(pending)
         turns.sort { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
       }
-      return (turns, items, requests)
+      return (turns, items, requests, try historyStateLocked(threadId: threadId))
     }
   }
 
@@ -527,11 +527,13 @@ public final class MirrorStore: @unchecked Sendable {
   }
 
   public func items(threadId: String) throws -> [DisplayItem] {
-    try locked {
-      try all(
-        DisplayItem.self, "displayItems",
-        #"SELECT * FROM "displayItems" WHERE "threadId" = ? ORDER BY "sequence""#, [.text(threadId)])
-    }
+    try locked { try itemsLocked(threadId: threadId) }
+  }
+
+  func itemsLocked(threadId: String) throws -> [DisplayItem] {
+    try all(
+      DisplayItem.self, "displayItems",
+      #"SELECT * FROM "displayItems" WHERE "threadId" = ? ORDER BY "sequence""#, [.text(threadId)])
   }
 
   /// The stored item with this native id in the thread, and whether it is final: it belongs to no turn,

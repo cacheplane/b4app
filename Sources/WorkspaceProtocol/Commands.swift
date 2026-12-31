@@ -89,7 +89,8 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   /// `MirrorTransport` can serve `thread.start` through the relay.
   case threadStart = "thread.start"
   case turnLookup = "turn.lookup"
-  /// Relayed from the hub only, as `turn.lookup` is.
+  /// Relayed from the hub only, as `turn.lookup` is (`ThreadHistoryChunk`). The phone's model asks its own
+  /// transport for a whole page by the same name (`ThreadHistory`).
   case threadHistory = "thread.history"
   // The account this Mac is signed in as (sign-in plan, Task 10). They need no account to be routed;
   // those that act on the signed-in one answer `signed_out` without it.
@@ -544,10 +545,15 @@ public enum ThreadRead: WorkspaceCommand {
     public var requests: [RuntimeRequest]
     /// The thread's open background tasks and those that ended within the last 24 hours.
     public var backgroundTasks: [BackgroundTask]
+    /// Where the transcript is: `items` holds only what was heard live unless it is `local`. Always
+    /// `local` on the Mac. Encoded only when it is something else, so the Mac's wire is unchanged; absent
+    /// decodes as `local`.
+    public var history: ThreadHistoryState
     public init(
       thread: ConversationThread, turns: [Turn], items: [DisplayItem], requests: [RuntimeRequest],
-      backgroundTasks: [BackgroundTask] = []
+      backgroundTasks: [BackgroundTask] = [], history: ThreadHistoryState = .local
     ) {
+      self.history = history
       self.thread = thread
       self.turns = turns
       self.items = items
@@ -555,7 +561,9 @@ public enum ThreadRead: WorkspaceCommand {
       self.backgroundTasks = backgroundTasks
     }
 
-    private enum CodingKeys: String, CodingKey { case thread, turns, items, requests, backgroundTasks }
+    private enum CodingKeys: String, CodingKey {
+      case thread, turns, items, requests, backgroundTasks, history
+    }
 
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -564,6 +572,17 @@ public enum ThreadRead: WorkspaceCommand {
       items = try c.decode([DisplayItem].self, forKey: .items)
       requests = try c.decode([RuntimeRequest].self, forKey: .requests)
       backgroundTasks = try c.decodeIfPresent([BackgroundTask].self, forKey: .backgroundTasks) ?? []
+      history = try c.decodeIfPresent(ThreadHistoryState.self, forKey: .history) ?? .local
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: CodingKeys.self)
+      try c.encode(thread, forKey: .thread)
+      try c.encode(turns, forKey: .turns)
+      try c.encode(items, forKey: .items)
+      try c.encode(requests, forKey: .requests)
+      try c.encode(backgroundTasks, forKey: .backgroundTasks)
+      if history != .local { try c.encode(history, forKey: .history) }
     }
   }
   public static let method = Method.threadRead

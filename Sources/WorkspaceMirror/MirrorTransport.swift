@@ -42,6 +42,9 @@ import WorkspaceSync
 ///   catch-up starts (after a gap, or a mismatch), the item's live text is cleared as a gap clears it,
 ///   the item is no longer muted, and the whole catch-up is passed on.
 ///
+/// `thread.history` reads a page of a thread's history from its Mac, chunk by chunk, and answers with the
+/// whole (`MirrorRelay.historyPage`). `thread.read` never asks the Mac: it says where the history is.
+///
 /// A started thread whose row has not reached the mirror is answered by a placeholder held in memory:
 /// the thread from the Mac's reply, with what its relayed events said. Until the first read, its events
 /// are held (up to 256), and its streamed text is handed over with the next delta. The synced row
@@ -130,7 +133,7 @@ public final class MirrorTransport: LocalThreadTransport {
     .turnSend: .turnSend, .turnInterrupt: .turnInterrupt, .requestRespond: .requestRespond,
     .threadStart: .threadStart, .turnLookup: .turnLookup, .environmentCreate: .environmentCreate,
     .environmentUpdate: .environmentUpdate, .environmentDelete: .environmentDelete,
-    .backgroundTaskStop: .backgroundTaskStop,
+    .backgroundTaskStop: .backgroundTaskStop, .threadHistory: .threadHistory,
   ]
 
   /// The methods the mirror answers; every other one is refused.
@@ -247,7 +250,11 @@ public final class MirrorTransport: LocalThreadTransport {
       return
     }
     if let relay, let command = try? parseCommand(line), let method = Self.relayed[command.method] {
-      try await relayCommand(command, method: method, relay: relay)
+      if method == .threadHistory {
+        try await relayHistory(command, relay: relay)
+      } else {
+        try await relayCommand(command, method: method, relay: relay)
+      }
       return
     }
     let wrote = try state.withLock { state in
@@ -633,12 +640,13 @@ public final class MirrorTransport: LocalThreadTransport {
     var turns: [Turn]
     var items: [DisplayItem]
     var requests: [RuntimeRequest]
+    let history: ThreadHistoryState
     if let peek {
-      (turns, items, requests) = try store.peekRows(
+      (turns, items, requests, history) = try store.peekRows(
         threadId: thread.id, limit: peek.itemLimit, operationId: peek.pendingOperationId)
     } else {
       turns = try store.turns(threadId: thread.id)
-      items = try store.items(threadId: thread.id)
+      (items, history) = try store.transcript(threadId: thread.id)
       requests = try store.requests(threadId: thread.id)
     }
     // A day of ended tasks, as the Mac's `thread.read` answers.
@@ -649,6 +657,7 @@ public final class MirrorTransport: LocalThreadTransport {
       var result = ThreadRead.Result(
         thread: thread, turns: turns, items: items, requests: requests.filter { $0.state == .pending })
       result.backgroundTasks = tasks
+      result.history = history
       return result
     }
     let finished = Set(turns.filter { $0.status == .terminal }.map(\.id))
@@ -700,6 +709,7 @@ public final class MirrorTransport: LocalThreadTransport {
       thread: thread, turns: turns, items: items,
       requests: requests.filter { $0.state == .pending && !overlay.resolved.contains($0.id) })
     result.backgroundTasks = tasks
+    result.history = history
     return result
   }
 
@@ -790,6 +800,21 @@ public final class MirrorTransport: LocalThreadTransport {
     case .success(let value): try answer(.success(requestId, result: value))
     case .failure(let error): try answer(.failure(requestId, error: error))
     }
+  }
+
+  /// Answers `thread.history` with a page read from the Mac. Nothing of it is kept here.
+  private func relayHistory(_ command: ParsedCommand, relay: MirrorRelay) async throws {
+    let requestId = command.envelope.requestId
+    try state.withLock { if $0.closed { throw Self.closedError } }
+    let response: ResponseEnvelope
+    do {
+      let params = try command.params(for: ThreadHistory.self)
+      let page = try await relay.historyPage(threadId: params.threadId, before: params.before)
+      response = .success(requestId, result: try JSONValue(encoding: page))
+    } catch {
+      response = .failure(requestId, error: WorkspaceError.from(error))
+    }
+    try answer(response)
   }
 
   /// Answers `backgroundTask.stop` with the Mac's reply. Under one hold of the lock, so the events go out
