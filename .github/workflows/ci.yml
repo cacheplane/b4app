@@ -152,7 +152,9 @@ jobs:
   # suites pass (D-244). PRs and merge groups only restore main's output.
   # Scripts/restore_mtimes.py sets each file's time from its content first: a checkout gives every
   # file the checkout's time, which would make a restored build rebuild everything.
-  # The SwiftPM key carries a version (`v2`): bump it when a restored build links stale objects. Adding
+  # The SwiftPM key carries a version (`v2`): bump it when a restored build links stale objects. The
+  # cases below fit one cause, targets that did not depend on every module they reached; Package.swift
+  # now adds those, and the target dependency check fails without them (D-425). Look there first. Adding
   # parameters to `Turn`'s initialiser (D-259) left test objects from main's build naming the old
   # symbol, since their own sources had not changed, and the test bundle failed to link. `v3`: giving
   # `SignOutReason.Kind` more than one case (D-280) changed its size, and test objects from main's build
@@ -204,6 +206,9 @@ jobs:
       - &format-lint
         name: Format lint
         run: swift format lint --strict --recursive Sources Tests Apps Package.swift
+      - &target-dependencies
+        name: Target dependencies (a restored build recompiles all that a change reaches)
+        run: python3 Scripts/check_target_dependencies.py
       - &postgres-cache
         name: Cache the pinned PostgreSQL archive
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -509,6 +514,7 @@ jobs:
       - *file-times
       - *restore-swift
       - *format-lint
+      - *target-dependencies
       - *postgres-cache
       - *fetch-postgres
       - name: Check queue membership and Linux jobs before Swift build
