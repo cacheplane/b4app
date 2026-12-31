@@ -371,12 +371,38 @@ impl StoredChange {
     }
 }
 
-/// One page of the feed. `next` is the cursor for the following request: the last returned
-/// `hubSeq`, or the requested `after` when the page is empty.
+/// Whether one thread's transcript (its `displayItems` rows) is served to devices. A thread with
+/// no entry is served.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowEntry {
+    pub thread_id: String,
+    pub served: bool,
+    /// Whether the hub holds a transcript for the thread, so that a withheld one is not shown as
+    /// a thread without messages.
+    pub has_transcript: bool,
+}
+
+/// One page of the feed. `next` is the cursor for the following request. It can be past the last
+/// returned `hubSeq`, and past the requested `after` when `changes` is empty, because changes left
+/// out of the page are passed too. `window` lists the threads whose transcript began or stopped
+/// being served between the two cursors, with their state now; the field is absent when there are
+/// none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Page {
     pub changes: Vec<StoredChange>,
     pub next: i64,
+    pub more: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub window: Vec<WindowEntry>,
+}
+
+/// One page of a thread's transcript: its `displayItems` rows as synthetic inserts, the same as a
+/// [`Snapshot`]'s, by `sequence` and then `id`. When `more` is true, the next page is the one after
+/// the last change's `sequence` and row id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TranscriptPage {
+    pub changes: Vec<StoredChange>,
     pub more: bool,
 }
 
@@ -393,12 +419,15 @@ pub struct SnapshotClock {
 
 /// The user's synced state as of one instant, for a reader whose cursor is older than the
 /// retained feed. `changes` are synthetic inserts (`hubSeq` 0) in dependency order; `next` is
-/// the cursor to pull from afterwards.
+/// the cursor to pull from afterwards. `window` lists the threads whose transcript is withheld,
+/// and so is not in `changes`; the field is absent when there are none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub changes: Vec<StoredChange>,
     pub clocks: Vec<SnapshotClock>,
     pub next: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub window: Vec<WindowEntry>,
 }
 
 /// The length of `value` serialised as JSON, without building the string.

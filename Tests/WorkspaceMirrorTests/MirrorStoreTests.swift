@@ -57,6 +57,166 @@ func change(
     #expect(try hasMessages() != true)
   }
 
+  // MARK: - The hub's window
+
+  private func withheld(_ id: String = "thread-1", hasTranscript: Bool = true) -> WindowEntry {
+    WindowEntry(threadId: id, served: false, hasTranscript: hasTranscript)
+  }
+  private func available(_ id: String = "thread-1") -> WindowEntry {
+    WindowEntry(threadId: id, served: true, hasTranscript: true)
+  }
+
+  @Test func withdrawnRemovesTheTranscriptAndWritesNoOutbox() throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(try fixtureAsStored())
+    // One item this build cannot read: it is no longer counted once its row is gone.
+    var unreadable = itemJSON(threadId: "thread-1", sequence: 99).objectValue ?? [:]
+    unreadable["role"] = "from-the-future"
+    _ = try store.apply([change("displayItems", "x", "insert", value: .object(unreadable))])
+    #expect(try store.undecodableRowCount() == 1)
+    let turns = try store.turns(threadId: "thread-1")
+
+    try store.applyWindow([withheld()])
+
+    #expect(try store.items(threadId: "thread-1").isEmpty)
+    #expect(try store.rowCount("displayItems") == 0 && store.undecodableRowCount() == 0)
+    #expect(store.outboxCount == 0)
+    #expect(try store.turns(threadId: "thread-1") == turns && !turns.isEmpty)
+    let thread = try #require(try store.thread(id: "thread-1"))
+    #expect(thread.userDeletedAt == nil)
+    #expect(try store.historyState(threadId: "thread-1") == .onMac)
+    #expect(try store.owedTranscripts().isEmpty)
+  }
+
+  @Test func availableMarksTheFetchOwed() throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(try fixtureAsStored())
+    try store.applyWindow([withheld()])
+    try store.applyWindow([available()])
+    #expect(try store.historyState(threadId: "thread-1") == .loading)
+    #expect(try store.owedTranscripts() == ["thread-1"])
+    // Withdrawn again before it was fetched: nothing is owed.
+    try store.applyWindow([withheld()])
+    #expect(try store.historyState(threadId: "thread-1") == .onMac)
+    #expect(try store.owedTranscripts().isEmpty)
+  }
+
+  /// The phone may never have been told that the thread was withheld, so it is fetched all the same.
+  @Test func anAvailableThreadIsOwedWithoutAStoredWithdrawal() throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(try fixtureAsStored())
+    try store.applyWindow([available()])
+    #expect(try store.owedTranscripts() == ["thread-1"])
+    try store.beginTranscript(threadId: "thread-1")
+    #expect(try store.items(threadId: "thread-1").isEmpty)
+    try store.finishTranscript(threadId: "thread-1")
+    #expect(try store.historyState(threadId: "thread-1") == .local)
+    #expect(try store.owedTranscripts().isEmpty && store.outboxCount == 0)
+  }
+
+  @Test func noStateMeansLocal() throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(try fixtureAsStored())
+    #expect(try store.historyState(threadId: "thread-1") == .local)
+    #expect(try store.historyState(threadId: "missing") == .local)
+  }
+
+  @Test func aWithheldThreadWithNoTurnsStillHasMessages() throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(fixtureAsStored().filter { ["connections", "threads"].contains($0.table) })
+    _ = try store.apply([change("displayItems", "x", "insert", value: itemJSON(threadId: "thread-1"))])
+    func hasMessages() throws -> Bool? {
+      try store.threads(includeArchived: true, connectionId: nil, query: nil).first?.activity?
+        .hasMessagesWithoutTurn
+    }
+    try store.applyWindow([withheld()])
+    #expect(try store.rowCount("displayItems") == 0)
+    #expect(try hasMessages() == true)
+    try store.applyWindow([available()])
+    #expect(try hasMessages() == true)
+    try store.applyWindow([withheld(hasTranscript: false)])
+    #expect(try hasMessages() == false)
+  }
+
+  /// The thread's row came in one push and its first item in a later one: the hub says so again.
+  @Test func aWithheldThreadThatGetsItsFirstItemIsOnTheMac() throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(fixtureAsStored().filter { ["connections", "threads"].contains($0.table) })
+    #expect(try store.turns(threadId: "thread-1").isEmpty)
+    try store.applyWindow([withheld(hasTranscript: false)])
+    #expect(try store.historyState(threadId: "thread-1") == .local)
+
+    try store.applyWindow([withheld()])
+    #expect(try store.historyState(threadId: "thread-1") == .onMac)
+    let thread = try #require(try store.thread(id: "thread-1"))
+    #expect(thread.activity?.hasMessagesWithoutTurn == true)
+    #expect(try store.owedTranscripts().isEmpty && store.outboxCount == 0)
+
+    try store.applyWindow([withheld(hasTranscript: false)])
+    #expect(try store.historyState(threadId: "thread-1") == .local)
+  }
+
+  /// An entry for a thread the mirror does not hold leaves nothing, and a row goes with its thread, so a
+  /// thread that arrives later under that id is not taken for a withheld one.
+  @Test func aWindowEntryForAThreadNotHeldLeavesNothing() throws {
+    let store = try MirrorStore.inMemory()
+    let fixture = try fixtureAsStored()
+    _ = try store.apply([fixture[0]])
+    try store.applyWindow([withheld(), available("missing")])
+    #expect(try store.owedTranscripts().isEmpty)
+    _ = try store.apply([fixture[1]])
+    #expect(try store.historyState(threadId: "thread-1") == .local)
+
+    try store.applyWindow([available()])
+    _ = try store.apply([change("threads", "thread-1", "delete")])
+    #expect(try store.owedTranscripts().isEmpty)
+    _ = try store.apply([
+      change("threads", "thread-1", "insert", value: fixture[1].value)
+    ])
+    #expect(try store.historyState(threadId: "thread-1") == .local)
+  }
+
+  @Test func aSnapshotReplacesTheWindow() throws {
+    let store = try MirrorStore.inMemory()
+    let fixture = try fixtureAsStored()
+    var second = try #require(fixture[1].value?.objectValue)
+    second["id"] = "thread-2"
+    second["nativeThreadId"] = "native-2"
+    let other = change("threads", "thread-2", "insert", value: .object(second))
+    _ = try store.apply(fixture + [other])
+    try store.applyWindow([available(), available("thread-2")])
+
+    _ = try store.applySnapshot(
+      SnapshotResponse(
+        changes: Array(fixture.prefix(2)) + [other], clocks: [], next: 20,
+        window: [withheld("thread-2"), withheld("missing")]))
+
+    #expect(try store.historyState(threadId: "thread-1") == .local)
+    #expect(try store.historyState(threadId: "thread-2") == .onMac)
+    #expect(try store.historyState(threadId: "missing") == .local)
+    // The snapshot holds every served transcript, so the fetches owed before it are dropped.
+    #expect(try store.owedTranscripts().isEmpty)
+    try store.forgetAccount()
+    #expect(try store.historyState(threadId: "thread-2") == .local)
+  }
+
+  /// A page may name a turn the feed has not brought yet: the item is kept without it, and the feed's own
+  /// change sets it.
+  @Test func aTranscriptItemWaitsForItsTurnWithoutBeingLost() throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(Array(try fixtureAsStored().prefix(2)))
+    var item = try #require(itemJSON(threadId: "thread-1").objectValue)
+    item["turnId"] = "turn-9"
+    let page = [change("displayItems", "x", "insert", value: .object(item))]
+    #expect(try store.applyTranscript(page, threadId: "thread-1") == nil)
+    try store.applyWindow([available()])
+    #expect(try store.applyTranscript(page, threadId: "thread-1")?.skipped == 0)
+    #expect(try store.items(threadId: "thread-1").map(\.turnId) == [nil])
+    try store.applyWindow([withheld()])
+    #expect(try store.applyTranscript(page, threadId: "thread-1") == nil)
+    #expect(try store.items(threadId: "thread-1").isEmpty)
+  }
+
   @Test func protocolMirrorReceivesOnlyPublicPresentation() throws {
     let store = try MirrorStore.inMemory()
     let wire = try fixtureAsStored(name: "agent-protocol")

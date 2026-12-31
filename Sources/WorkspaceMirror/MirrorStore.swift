@@ -264,11 +264,13 @@ public final class MirrorStore: @unchecked Sendable {
   /// as 0), `runningTasks` (tasks that are running or stopping) and `failedTasks` (failed, or lost as vanished
   /// or runtimeExited, ended after the thread's `tasksSeenAt` or the thread has none; a null `endedAt`
   /// never compares greater, as in the Mac's query), and `planRows`, the running turn's plan and the last one
-  /// before it, as the Mac's query gives them. Callers append a WHERE clause on `t`.
+  /// before it, as the Mac's query gives them. A thread whose transcript the hub holds and the phone does
+  /// not (`threadWindow`) has messages too. Callers append a WHERE clause on `t`.
   static let threadWithActivity = """
     SELECT t.*, d."name" AS "ownerDeviceName", json_object(
-      'hasMessagesWithoutTurn', json(CASE WHEN lt."id" IS NULL AND EXISTS (
+      'hasMessagesWithoutTurn', json(CASE WHEN lt."id" IS NULL AND (EXISTS (
         SELECT 1 FROM "displayItems" WHERE "threadId" = t."id" AND "role" IN ('user', 'assistant'))
+        OR EXISTS (SELECT 1 FROM "threadWindow" WHERE "threadId" = t."id" AND "hasTranscript" = 1))
         THEN 'true' ELSE 'false' END),
       'latestTurnId', lt."id",
       'latestTurnStatus', lt."status",
@@ -353,7 +355,7 @@ public final class MirrorStore: @unchecked Sendable {
   func peekRows(
     threadId: String, limit: Int, operationId: String?
   ) throws
-    -> (turns: [Turn], items: [DisplayItem], requests: [RuntimeRequest])
+    -> (turns: [Turn], items: [DisplayItem], requests: [RuntimeRequest], history: ThreadHistoryState)
   {
     try locked {
       let requests = try all(
@@ -387,7 +389,7 @@ public final class MirrorStore: @unchecked Sendable {
         turns.append(pending)
         turns.sort { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
       }
-      return (turns, items, requests)
+      return (turns, items, requests, try historyStateLocked(threadId: threadId))
     }
   }
 
@@ -525,11 +527,13 @@ public final class MirrorStore: @unchecked Sendable {
   }
 
   public func items(threadId: String) throws -> [DisplayItem] {
-    try locked {
-      try all(
-        DisplayItem.self, "displayItems",
-        #"SELECT * FROM "displayItems" WHERE "threadId" = ? ORDER BY "sequence""#, [.text(threadId)])
-    }
+    try locked { try itemsLocked(threadId: threadId) }
+  }
+
+  func itemsLocked(threadId: String) throws -> [DisplayItem] {
+    try all(
+      DisplayItem.self, "displayItems",
+      #"SELECT * FROM "displayItems" WHERE "threadId" = ? ORDER BY "sequence""#, [.text(threadId)])
   }
 
   /// The stored item with this native id in the thread, and whether it is final: it belongs to no turn,
@@ -741,6 +745,7 @@ public final class MirrorStore: @unchecked Sendable {
     }
     try exec(#"DELETE FROM "undecodableRows""#)
     try exec(#"DELETE FROM "columnClocks""#)
+    try exec(#"DELETE FROM "threadWindow""#)
   }
 
   // MARK: - Rows

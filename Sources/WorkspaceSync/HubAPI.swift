@@ -20,6 +20,9 @@ public protocol HubAPI: Sendable {
   func pull(after: Int, limit: Int, wait: Int) async throws -> PullResponse
   /// `GET /v1/snapshot`: the user's state, for a reader whose cursor the hub has pruned past.
   func snapshot() async throws -> SnapshotResponse
+  /// `GET /v1/threads/{id}/transcript`: the page of the thread's items after `after`, or the first. A
+  /// thread that is not served is `transcript_withheld` (403); a missing or deleted one is `not_found`.
+  func transcript(threadId: String, after: (sequence: Int, id: String)?) async throws -> TranscriptPage
   /// `GET /v1/devices`: this user's devices, oldest enrolled first, revoked ones included.
   func devices() async throws -> [DeviceInfo]
   func pairedPhone(pairingId: String) async throws -> String?
@@ -95,6 +98,10 @@ public protocol HubAPI: Sendable {
 }
 
 extension HubAPI {
+  public func transcript(threadId: String, after: (sequence: Int, id: String)?) async throws -> TranscriptPage
+  {
+    throw HubError.unsupported("transcript")
+  }
   public func pairedPhone(pairingId: String) async throws -> String? {
     throw HubError.unsupported("pairedPhone")
   }

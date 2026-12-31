@@ -1,5 +1,7 @@
+import CryptoKit
 import Foundation
 import NIOTransport
+import Synchronization
 import Testing
 import WorkspaceClient
 import WorkspacePlatform
@@ -28,7 +30,8 @@ private struct RelayHarness {
   var db: WorkspaceDatabase { coordinator.database }
 
   static func start(
-    extraEnvironment: [String: String] = [:], adapterFactory: SessionService.AdapterFactory? = nil
+    extraEnvironment: [String: String] = [:], adapterFactory: SessionService.AdapterFactory? = nil,
+    now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
   ) async throws -> RelayHarness {
     let base = NSTemporaryDirectory() + "b4r-\(UUID().uuidString.prefix(8))"
     try FileManager.default.createDirectory(atPath: base, withIntermediateDirectories: true)
@@ -49,7 +52,7 @@ private struct RelayHarness {
     let executor = RelayExecutor(
       sessions: coordinator.sessions, environments: coordinator.environments,
       backgroundTasks: coordinator.scope.backgroundTasks, database: coordinator.database,
-      diagnostics: coordinator.diagnostics)
+      diagnostics: coordinator.diagnostics, now: now)
     return RelayHarness(
       coordinator: coordinator, client: client, events: EventCollector(await client.events()),
       executor: executor, base: base)
@@ -93,6 +96,13 @@ private struct RelayHarness {
     await client.close()
     await coordinator.close()
   }
+}
+
+/// A clock that moves only when the test says so.
+private final class TestClock: Sendable {
+  private let instant = Mutex(ContinuousClock.now)
+  var now: ContinuousClock.Instant { instant.withLock { $0 } }
+  func advance(_ duration: Duration) { instant.withLock { $0 += duration } }
 }
 
 /// What `SeamAdapter` does differently from the runtime it wraps, set by the test as it goes.
@@ -1132,6 +1142,269 @@ private func failure(
     #expect(await log.answered == [request.nativeRequestId])
     #expect(try h.db.runtimeRequest(id: request.id)?.state == .resolved)
     try await h.waitForFinish(turn)
+  }
+
+  // MARK: - thread.history
+
+  /// Stores one item per payload on a new thread, in order, and returns the thread with them.
+  private func history(
+    _ h: RelayHarness, _ payloads: [JSONValue]
+  ) async throws -> (thread: String, items: [DisplayItem]) {
+    let thread = try await h.newThread(try await h.addCodex(), in: try h.folder("work")).id
+    for (index, payload) in payloads.enumerated() {
+      _ = try h.db.insertDisplayItem(
+        DisplayItem(
+          id: "\(thread)-\(index)", threadId: thread, role: .assistant, type: "agentMessage",
+          payload: payload, sequence: index, provenance: .live))
+    }
+    return (thread, try h.db.displayItems(threadId: thread))
+  }
+
+  private func chunk(
+    _ h: RelayHarness, _ thread: String, before: Int? = nil, offset: Int = 0, digest: String? = nil
+  ) async throws -> (result: ThreadHistoryChunk.Result, bytes: Data) {
+    let reply = try await run(
+      h.executor, .threadHistory,
+      ThreadHistoryChunk.Params(threadId: thread, before: before, offset: offset, digest: digest))
+    let answer = try result(reply, as: ThreadHistoryChunk.Result.self)
+    #expect(answer.offset == offset)
+    return (answer, try #require(Data(base64Encoded: answer.chunk)))
+  }
+
+  /// Every chunk of one page, joined and decoded. `between` runs after each chunk.
+  private func page(
+    _ h: RelayHarness, _ thread: String, before: Int? = nil, between: () throws -> Void = {}
+  ) async throws -> ThreadHistoryPage {
+    let first = try await chunk(h, thread, before: before)
+    let (total, digest) = (first.result.total, first.result.digest)
+    var bytes = first.bytes
+    try between()
+    while bytes.count < total {
+      let next = try await chunk(h, thread, before: before, offset: bytes.count, digest: digest)
+      try #require(next.result.total == total && next.result.digest == digest)
+      try #require(!next.bytes.isEmpty && next.bytes.count <= ThreadHistoryChunk.chunkBytes)
+      bytes += next.bytes
+      try between()
+    }
+    #expect(bytes.count == total)
+    #expect(SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() == digest)
+    return try JSONCoding.decoder.decode(ThreadHistoryPage.self, from: bytes)
+  }
+
+  @Test func historyReturnsTheNewestPageFirst() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let (thread, items) = try await history(h, (0..<10).map { ["text": .string("item \($0)")] })
+    let first = try await chunk(h, thread)
+    #expect(first.result.total == first.bytes.count)
+    let page = try JSONCoding.decoder.decode(ThreadHistoryPage.self, from: first.bytes)
+    #expect(page.items == items && items.count == 10)
+    #expect(page.next == nil)
+  }
+
+  @Test func historyPagesByBytes() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let text = String(repeating: "x", count: 60_000)
+    let (thread, items) = try await history(h, (0..<8).map { ["text": .string("\($0)" + text)] })
+    let newest = try await page(h, thread)
+    #expect(newest.items == Array(items.suffix(3)))
+    #expect(newest.next == items[5].sequence)
+    let middle = try await page(h, thread, before: newest.next)
+    #expect(middle.items == Array(items[2..<5]))
+    #expect(middle.next == items[2].sequence)
+    let oldest = try await page(h, thread, before: middle.next)
+    #expect(oldest.items == Array(items[0..<2]))
+    #expect(oldest.next == nil)
+    // Below the first item there is nothing: an empty last page, not an error.
+    #expect(try await page(h, thread, before: 0) == ThreadHistoryPage(items: [], next: nil))
+  }
+
+  /// Many small items: the page is cut by bytes wherever the database reads happen to end.
+  @Test func historyReachesTheStartOfALongThreadWithNoItemTwice() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let text = String(repeating: "y", count: 2_000)
+    let (thread, items) = try await history(h, (0..<200).map { ["text": .string("\($0)" + text)] })
+    var read: [DisplayItem] = []
+    var before: Int?
+    var pages = 0
+    repeat {
+      let next = try await page(h, thread, before: before)
+      read = next.items + read
+      before = next.next
+      pages += 1
+    } while before != nil && pages < 10
+    #expect(pages == 3)
+    #expect(read == items)
+  }
+
+  @Test func anItemLargerThanAChunkArrivesWhole() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let (thread, items) = try await history(
+      h, [["text": "older"], ["output": .string(String(repeating: "z", count: 600 * 1024))]])
+    let newest = try await page(h, thread)
+    #expect(newest.items == [items[1]])
+    #expect(newest.next == items[1].sequence)
+    #expect(try await page(h, thread, before: newest.next).items == [items[0]])
+  }
+
+  @Test func anItemOverTheSyncLimitIsTruncatedAsSyncTruncatesIt() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let payload: JSONValue = ["output": .string(String(repeating: "z", count: 2 * 1024 * 1024))]
+    let (thread, _) = try await history(h, [payload])
+    let sent = try #require(try await page(h, thread).items.first)
+    #expect(sent.payload == SyncFilter.truncated(payload))
+    #expect(sent.payload["truncated"] == true)
+  }
+
+  @Test func aPageThatChangesMidReadReportsANewDigest() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let text = String(repeating: "x", count: 150_000)
+    let (thread, items) = try await history(h, [["text": .string(text)]])
+    let first = try await chunk(h, thread)
+    #expect(first.result.total > ThreadHistoryChunk.chunkBytes)
+    // The same length, so only the digest can tell.
+    let sameLength = String(repeating: "y", count: 150_000)
+    _ = try h.db.updateDisplayItem(id: items[0].id) { $0.payload = ["text": .string(sameLength)] }
+    let second = try await chunk(h, thread, offset: first.bytes.count)
+    #expect(second.result.total == first.result.total)
+    #expect(second.result.digest != first.result.digest)
+    _ = try h.db.updateDisplayItem(id: items[0].id) { $0.payload = ["text": .string(text + " and more")] }
+    let third = try await chunk(h, thread, offset: first.bytes.count)
+    #expect(third.result.total == first.result.total + " and more".utf8.count)
+    #expect(![first.result.digest, second.result.digest].contains(third.result.digest))
+  }
+
+  @Test func aReadWithItsDigestCompletesWhileTheLastItemKeepsChanging() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    var text = String(repeating: "x", count: 400_000)
+    let (thread, items) = try await history(h, [["text": .string(text)]])
+    var changes = 0
+    let read = try await page(h, thread) {
+      text += " more"
+      changes += 1
+      let grown = text
+      _ = try h.db.updateDisplayItem(id: items[0].id) { $0.payload = ["text": .string(grown)] }
+    }
+    #expect(changes == 4)
+    #expect(read == ThreadHistoryPage(items: items))
+    #expect(try await page(h, thread).items.first?.payload == ["text": .string(text)])
+  }
+
+  @Test func aPageIsHeldForAMinuteAfterItWasLastServed() async throws {
+    let clock = TestClock()
+    let h = try await RelayHarness.start(now: { clock.now })
+    defer { Task { await h.close() } }
+    let (thread, items) = try await history(h, [["text": "one"]])
+    let first = try await chunk(h, thread).result
+    _ = try h.db.updateDisplayItem(id: items[0].id) { $0.payload = ["text": "two"] }
+    // Each answer holds it for another minute.
+    for _ in 0..<2 {
+      clock.advance(.seconds(59))
+      #expect(try await chunk(h, thread, digest: first.digest).result == first)
+    }
+    clock.advance(.seconds(60))
+    let fresh = try await chunk(h, thread, digest: first.digest).result
+    #expect(fresh.digest != first.digest)
+    #expect(await h.executor.historyPages.count == 1)
+  }
+
+  @Test func atMostFourPagesAreHeld() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let (thread, items) = try await history(h, [["text": "0"]])
+    var served: [ThreadHistoryChunk.Result] = []
+    func change(_ version: Int) async throws {
+      _ = try h.db.updateDisplayItem(id: items[0].id) { $0.payload = ["text": .string("\(version)")] }
+      served.append(try await chunk(h, thread).result)
+      #expect(await h.executor.historyPages.count == min(served.count, 4))
+    }
+    for version in 0..<4 { try await change(version) }
+    // Served again, the oldest outlives the second when a fifth arrives.
+    #expect(try await chunk(h, thread, digest: served[0].digest).result == served[0])
+    try await change(4)
+    #expect(try await chunk(h, thread, digest: served[0].digest).result == served[0])
+    #expect(try await chunk(h, thread, digest: served[1].digest).result == served[4])
+    #expect(await h.executor.historyPages.count == 4)
+  }
+
+  @Test func unchangedRowsGiveIdenticalBytes() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let (thread, _) = try await history(
+      h, (0..<5).map { ["text": .string("\($0)"), "b": 1, "a": ["z": true, "y": .null], "status": "done"] })
+    let once = try await chunk(h, thread)
+    #expect(once.result.digest.count == 64)
+    // Without a digest each call encodes the page afresh: the same digest, total and bytes.
+    for _ in 0..<5 { #expect(try await chunk(h, thread).result == once.result) }
+    #expect(await h.executor.historyPages.count == 1)
+  }
+
+  /// The link's encoder writes `/` as `\/`, so the base64 of these bytes, about a third `/`, is longer on
+  /// the wire than its own length. A full chunk of them still fits in a host's frame.
+  @Test func aFullChunkFitsInAHostFrame() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let (thread, _) = try await history(
+      h, [["text": .string(String(repeating: "\u{FFFFF}", count: 100_000))]])
+    let reply = try await run(
+      h.executor, .threadHistory, ThreadHistoryChunk.Params(threadId: thread, before: nil, offset: 0))
+    let answer = try result(reply, as: ThreadHistoryChunk.Result.self)
+    #expect(Data(base64Encoded: answer.chunk)?.count == ThreadHistoryChunk.chunkBytes)
+    #expect(answer.chunk.filter { $0 == "/" }.count > answer.chunk.count / 4)
+    #expect(try JSONEncoder().encode(reply).count < RelayLimits.hostFrameMax)
+  }
+
+  @Test func anOffsetPastTheEndIsInvalid() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let (thread, _) = try await history(h, [["text": "one"]])
+    let first = try await chunk(h, thread).result
+    let total = first.total
+    for offset in [total, total + 1, 1 << 40, -1] {
+      let refused = try #require(
+        failure(
+          try await run(
+            h.executor, .threadHistory,
+            ThreadHistoryChunk.Params(threadId: thread, before: nil, offset: offset))))
+      #expect(refused.code == ErrorCode.protocolInvalid.rawValue)
+      #expect(
+        refused.details == [
+          "reason": "offset_out_of_range", "total": .number(Double(total)), "digest": .string(first.digest),
+        ])
+    }
+    #expect(try await chunk(h, thread, offset: total - 1).bytes == Data("}".utf8))
+  }
+
+  @Test func anUnknownThreadIsNotFound() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    func code(_ thread: String) async throws -> String? {
+      failure(
+        try await run(
+          h.executor, .threadHistory, ThreadHistoryChunk.Params(threadId: thread, before: nil, offset: 0)))?
+        .code
+    }
+    #expect(try await code("t-none") == ErrorCode.notFound.rawValue)
+    // One the owner deleted is gone to the phone too.
+    let (thread, _) = try await history(h, [["text": "one"]])
+    _ = try h.db.markThreadDeleted(id: thread, at: Timestamp.now())
+    #expect(try await code(thread) == ErrorCode.notFound.rawValue)
+  }
+
+  @Test func theLocalSocketRefusesIt() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let error = await #expect(throws: WorkspaceError.self) {
+      _ = try await h.client.request(
+        ThreadHistoryChunk.self, ThreadHistoryChunk.Params(threadId: "t", before: nil, offset: 0))
+    }
+    #expect(error?.code == .unsupportedCapability)
   }
 
   // MARK: - turn.lookup

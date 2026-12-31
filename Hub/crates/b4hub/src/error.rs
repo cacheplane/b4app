@@ -260,6 +260,16 @@ impl ApiError {
         error.retrying_after(STORAGE_CEILING_RETRY)
     }
 
+    /// The thread's transcript is outside the account's window, so the hub does not serve it. The
+    /// feed says so too, and says when that changes.
+    pub fn transcript_withheld() -> ApiError {
+        ApiError::request(
+            StatusCode::FORBIDDEN,
+            "transcript_withheld",
+            "this thread's transcript is outside the history the hub serves",
+        )
+    }
+
     /// Adds the wait before trying again, as `details.retryAfterMs` and `Retry-After`.
     fn retrying_after(mut self, retry_after: Duration) -> ApiError {
         let millis = u64::try_from(retry_after.as_millis())
@@ -363,6 +373,8 @@ impl From<b4hub_db::Error> for ApiError {
             }
             b4hub_db::Error::InvalidProtocolFloor => ApiError::not_ready(),
             b4hub_db::Error::InvalidCode => ApiError::invalid_code(),
+            b4hub_db::Error::ThreadNotFound => ApiError::not_found(),
+            b4hub_db::Error::TranscriptWithheld => ApiError::transcript_withheld(),
             b4hub_db::Error::ResyncRequired => ApiError::resync_required(),
             b4hub_db::Error::CeremonyExpired => ApiError::ceremony_expired(),
             b4hub_db::Error::IdentityTaken => ApiError::credential_rejected(),

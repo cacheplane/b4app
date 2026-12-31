@@ -15,7 +15,7 @@ import WorkspaceProtocol
   @Test func relayFixtureRoundTrips() throws {
     let data = try Data(contentsOf: fixtureURL("relay.json"))
     let elements = try JSONCoding.decoder.decode([JSONValue].self, from: data)
-    #expect(elements.count == 23)
+    #expect(elements.count == 24)
     for element in elements {
       let elementData = try JSONCoding.encoder.encode(element)
       let message = try JSONCoding.decoder.decode(RelayMessage.self, from: elementData)
@@ -131,6 +131,7 @@ import WorkspaceProtocol
       RelayMethod.allCases.map(\.rawValue)
         == [
           "turn.send", "turn.interrupt", "request.respond", "thread.start", "turn.lookup",
+          "thread.history",
           "environment.create",
           "environment.update", "environment.delete", "backgroundTask.stop",
         ])

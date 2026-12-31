@@ -30,7 +30,8 @@ extension MirrorStore {
   /// `columnClocks` (the outbox, the link, and the `deviceSeq` high-water mark stay), applies the
   /// snapshot's rows, takes its clocks as the column clocks, sets the cursor to `next`, and applies
   /// the outbox's pending edits on top by the same clock rule, so unsent edits still show unless the
-  /// snapshot holds a newer write. One transaction.
+  /// snapshot holds a newer write. Its window replaces the stored one, and any fetch owed is dropped: the
+  /// snapshot holds every transcript that is served. One transaction.
   @discardableResult
   public func applySnapshot(_ snapshot: SnapshotResponse) throws -> AppliedBatch {
     try locked {
@@ -58,6 +59,7 @@ extension MirrorStore {
             op: $0.op, column: $0.column, value: $0.value, hlc: $0.hlc)
         }
         try applyChanges(pending, into: &state)
+        for entry in snapshot.window where !entry.served { try storeWindow(entry) }
         try run(
           #"UPDATE "syncState" SET "cursor" = ?, "snapshotOwed" = 0 WHERE "id" = 1"#,
           [.integer(Int64(snapshot.next))])

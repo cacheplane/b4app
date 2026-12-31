@@ -792,6 +792,20 @@ public final class WorkspaceDatabase: Sendable {
     }
   }
 
+  /// The `limit` items with the greatest `sequence` below `before` (the newest when nil), oldest first.
+  public func displayItems(threadId: String, before: Int?, limit: Int) throws -> [DisplayItem] {
+    try read {
+      try all(
+        $0, DisplayItem.self,
+        """
+        SELECT * FROM "displayItems"
+        WHERE "threadId" = $1 AND ($2::bigint IS NULL OR "sequence" < $2::bigint)
+        ORDER BY "sequence" DESC LIMIT $3::bigint
+        """, [threadId, before.map { String($0) }, String(limit)]
+      ).reversed()
+    }
+  }
+
   /// One turn's items, in display order. The turn's thread narrows the scan through the
   /// `("threadId", "sequence")` key; only the turn's own rows are returned.
   public func displayItems(turnId: String) throws -> [DisplayItem] {

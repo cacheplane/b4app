@@ -75,6 +75,76 @@ public enum TurnLookup: WorkspaceCommand {
   public static let method = Method.turnLookup
 }
 
+/// Part of a thread's history as its Mac holds it: display items oldest first. `next` is the `before`
+/// that asks for the following, older page; nil at the start of the thread.
+public struct ThreadHistoryPage: Codable, Sendable, Equatable {
+  public var items: [DisplayItem]
+  public var next: Int?
+  public init(items: [DisplayItem], next: Int? = nil) {
+    self.items = items
+    self.next = next
+  }
+}
+
+/// Read a page of a thread's history from its Mac: what the phone's model asks its own transport, which
+/// reads the page as `ThreadHistoryChunk`s and answers with the whole. Never sent to a Mac in this form.
+/// `before` is the last page's `next`, nil for the newest page.
+public enum ThreadHistory: WorkspaceCommand {
+  public struct Params: Codable, Sendable, Equatable {
+    public var threadId: String
+    public var before: Int?
+    public init(threadId: String, before: Int? = nil) {
+      self.threadId = threadId
+      self.before = before
+    }
+  }
+  public typealias Result = ThreadHistoryPage
+  public static let method = Method.threadHistory
+}
+
+/// Read a page of a thread's history from its Mac, a slice at a time, because a page can be larger than
+/// a relay frame. The page holds the newest items whose `sequence` is below `before` (the newest of all
+/// when nil). `chunk` is base64 of the bytes of the page's JSON (a `ThreadHistoryPage`) from `offset`,
+/// `total` is the length of them all, and `digest` names them. The first request of a page has no `digest`;
+/// each later one sends the digest it was given, and the Mac answers from the same bytes while it holds
+/// them, whatever the thread does meanwhile. An answer with another digest is from another version of the
+/// page: its chunks do not join the earlier ones, and the read starts again at offset 0. Read-only, and
+/// only relayed.
+public enum ThreadHistoryChunk: WorkspaceCommand {
+  public struct Params: Codable, Sendable, Equatable {
+    public var threadId: String
+    public var before: Int?
+    public var offset: Int
+    /// The `digest` of the page being read; nil on its first request.
+    public var digest: String?
+    public init(threadId: String, before: Int?, offset: Int, digest: String? = nil) {
+      self.threadId = threadId
+      self.before = before
+      self.offset = offset
+      self.digest = digest
+    }
+  }
+  public struct Result: Codable, Sendable, Equatable {
+    public var total: Int
+    public var offset: Int
+    public var chunk: String
+    /// Lowercase hex SHA-256 of the whole page's bytes.
+    public var digest: String
+    public init(total: Int, offset: Int, chunk: String, digest: String) {
+      self.digest = digest
+      self.total = total
+      self.offset = offset
+      self.chunk = chunk
+    }
+  }
+  public static let method = Method.threadHistory
+  /// The most page bytes in one reply. As base64, and with the envelope, they fit in the largest frame a
+  /// host may send.
+  public static let chunkBytes = 131_072
+  /// The bytes of items a page holds, unless its one item is larger.
+  public static let pageBytes = 196_608
+}
+
 // MARK: - Presence (M8c)
 
 /// One Mac as the phone sees it, from the hub's `presence` frame. `lastSeenAt` is the last frame the hub

@@ -313,6 +313,86 @@ private actor EventRecorder {
     }
   }
 
+  /// `value` with the hub's `window` entries beside its own keys, decoded as the pull decodes a response.
+  private func withWindow<T: Codable>(_ value: T) throws -> T {
+    guard case .object(var object) = try JSONValue(encoding: value) else {
+      throw WorkspaceError(.internalError, "not an object")
+    }
+    object["window"] = [["threadId": "t1", "served": false, "hasTranscript": true]]
+    return try JSONValue.object(object).decode(T.self)
+  }
+
+  /// What a pulled page or snapshot can change on this Mac, and the change log that would push it back.
+  private struct Applied: Equatable {
+    var thread: ConversationThread?
+    var draft: String?
+    var items: [DisplayItem]
+    var logged: Int
+  }
+
+  /// The hub tells every device which threads' transcripts it withholds from the phone (`window`). This
+  /// Mac holds them all, so a response with those entries applies as the same response without them.
+  @Test(arguments: [false, true]) func windowEntriesChangeNothingOnTheMac(fromSnapshot: Bool) async throws {
+    let clock = phoneClock()
+    let item = DisplayItem(
+      id: "i1", threadId: "t1", role: .assistant, type: "agentMessage", payload: ["text": "Kept"],
+      sequence: 0, provenance: .live)
+    let draft: JSONValue = [
+      "threadId": "t1", "text": "from the phone", "updatedAt": "2026-10-31T12:00:00.000Z",
+    ]
+    func apply(window: Bool) async throws -> Applied {
+      var outcome: Applied?
+      try await PullHarness.with { h in
+        _ = try h.db.insertDisplayItem(item)
+        if fromSnapshot {
+          let snapshot = SnapshotResponse(
+            changes: [
+              StoredChange(
+                hubSeq: 0, deviceId: "dev-mac", deviceSeq: 0, wall: 0, table: "threads", rowId: "t1",
+                op: "insert", value: ["id": "t1", "title": "Phone title"], hlc: clock),
+              StoredChange(
+                hubSeq: 0, deviceId: "dev-phone", deviceSeq: 0, wall: 0, table: "drafts", rowId: "t1",
+                op: "insert", value: draft, hlc: clock),
+            ],
+            clocks: [
+              ColumnClock(table: "threads", rowId: "t1", column: "title", hlc: clock),
+              ColumnClock(table: "drafts", rowId: "t1", column: "text", hlc: clock),
+            ], next: 500)
+          await h.fake.setSnapshot(window ? try withWindow(snapshot) : snapshot)
+          await h.fake.setFailNext(
+            HubError(kind: "request_error", code: "resync_required", message: "Pruned.", status: 410))
+          try await h.waitFor("the snapshot's cursor") { try h.db.hubLink()?.cursor == 500 }
+        } else {
+          let page = PullResponse(
+            changes: [
+              StoredChange(
+                hubSeq: 501, deviceId: "dev-phone", deviceSeq: 1, wall: 1, table: "threads", rowId: "t1",
+                op: "update", column: "title", value: "Phone title", hlc: clock),
+              StoredChange(
+                hubSeq: 502, deviceId: "dev-phone", deviceSeq: 2, wall: 1, table: "drafts", rowId: "t1",
+                op: "insert", value: draft, hlc: clock),
+            ], next: 502, more: false)
+          await h.fake.append((window ? try withWindow(page) : page).changes)
+          try await h.waitFor("the page's cursor") { try h.db.hubLink()?.cursor == 502 }
+        }
+        var thread = try h.db.thread(id: "t1")
+        // Each harness makes its own thread, at its own time.
+        thread?.createdAt = ""
+        thread?.updatedAt = ""
+        thread?.activity = nil
+        outcome = Applied(
+          thread: thread, draft: try h.db.draft(threadId: "t1")?.text,
+          items: try h.db.displayItems(threadId: "t1"), logged: try h.db.changes(after: 0).count)
+      }
+      return try #require(outcome)
+    }
+    let with = try await apply(window: true)
+    #expect(with.thread?.title == "Phone title")
+    #expect(with.draft == "from the phone")
+    #expect(with.items == [item])
+    #expect(try await apply(window: false) == with)
+  }
+
   @Test func newlyEnrolledMacIsNotMistakenForAPhoneDuringALongPoll() async throws {
     try await PullHarness.with { h in
       // Enrollment can finish while the first Mac's long poll is outstanding.

@@ -440,14 +440,62 @@ public struct PushResponse: Codable, Sendable, Equatable {
   }
 }
 
+/// Whether the hub serves a thread's transcript (its `displayItems`) to this account's devices, and
+/// whether it holds any of one. Everything else of a thread is always served.
+public struct WindowEntry: Codable, Sendable, Equatable {
+  public var threadId: String
+  public var served: Bool
+  public var hasTranscript: Bool
+
+  public init(threadId: String, served: Bool, hasTranscript: Bool) {
+    self.threadId = threadId
+    self.served = served
+    self.hasTranscript = hasTranscript
+  }
+}
+
 public struct PullResponse: Codable, Sendable, Equatable {
   public var changes: [StoredChange]
   public var next: Int
   public var more: Bool
+  /// The threads whose transcript began or stopped being served in this page's range, as they are now.
+  /// The hub omits the key when there are none, and so does the encoder.
+  public var window: [WindowEntry]
 
-  public init(changes: [StoredChange], next: Int, more: Bool) {
+  public init(changes: [StoredChange], next: Int, more: Bool, window: [WindowEntry] = []) {
     self.changes = changes
     self.next = next
+    self.more = more
+    self.window = window
+  }
+
+  private enum CodingKeys: String, CodingKey { case changes, next, more, window }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    changes = try container.decode([StoredChange].self, forKey: .changes)
+    next = try container.decode(Int.self, forKey: .next)
+    more = try container.decode(Bool.self, forKey: .more)
+    window = try container.decodeIfPresent([WindowEntry].self, forKey: .window) ?? []
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(changes, forKey: .changes)
+    try container.encode(next, forKey: .next)
+    try container.encode(more, forKey: .more)
+    if !window.isEmpty { try container.encode(window, forKey: .window) }
+  }
+}
+
+/// `GET /v1/threads/{id}/transcript`: a page of one thread's items as synthetic inserts, by `sequence`
+/// and then id. It is the thread as it was when it was read and names no position in the feed.
+public struct TranscriptPage: Codable, Sendable {
+  public var changes: [StoredChange]
+  public var more: Bool
+
+  public init(changes: [StoredChange], more: Bool) {
+    self.changes = changes
     self.more = more
   }
 }
@@ -474,11 +522,32 @@ public struct SnapshotResponse: Codable, Sendable, Equatable {
   public var changes: [StoredChange]
   public var clocks: [ColumnClock]
   public var next: Int
+  /// Every thread whose transcript the snapshot leaves out. Absent when there are none, as in a pull.
+  public var window: [WindowEntry]
 
-  public init(changes: [StoredChange], clocks: [ColumnClock], next: Int) {
+  public init(changes: [StoredChange], clocks: [ColumnClock], next: Int, window: [WindowEntry] = []) {
     self.changes = changes
     self.clocks = clocks
     self.next = next
+    self.window = window
+  }
+
+  private enum CodingKeys: String, CodingKey { case changes, clocks, next, window }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    changes = try container.decode([StoredChange].self, forKey: .changes)
+    clocks = try container.decode([ColumnClock].self, forKey: .clocks)
+    next = try container.decode(Int.self, forKey: .next)
+    window = try container.decodeIfPresent([WindowEntry].self, forKey: .window) ?? []
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(changes, forKey: .changes)
+    try container.encode(clocks, forKey: .clocks)
+    try container.encode(next, forKey: .next)
+    if !window.isEmpty { try container.encode(window, forKey: .window) }
   }
 }
 

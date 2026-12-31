@@ -40,7 +40,7 @@ use sqlx::{Acquire, FromRow, Postgres, Transaction};
 
 use crate::devices::{AuthedDevice, Platform};
 use crate::push::{self, Notification, Refresh, Withdrawal};
-use crate::{entitlements, usage, Db, Error, Result};
+use crate::{entitlements, usage, window, Db, Error, Result};
 
 /// What happened to one change that was new to the hub.
 enum Applied {
@@ -468,9 +468,10 @@ pub async fn push_for_protocol(
     let mut rejected = Vec::new();
     let (mut applied, mut skipped, mut lost, mut duplicates) = (0usize, 0usize, 0usize, 0usize);
     // Turns and runtime requests this push changed, and threads, for the notification and
-    // withdrawal decisions below.
+    // withdrawal decisions below; and, with the display items, for the recent window.
     let mut touched: Vec<(Kind, String)> = Vec::new();
     let mut threads: Vec<String> = Vec::new();
+    let mut items: Vec<String> = Vec::new();
     let mut archive_changed = false;
     for original in batch {
         // Payload-size/clock policy still sees the actual upload, before private-field projection.
@@ -535,6 +536,8 @@ pub async fn push_for_protocol(
                     }
                 } else if change.table == "threads" && !threads.contains(&change.row_id) {
                     threads.push(change.row_id.clone());
+                } else if change.table == "displayItems" {
+                    items.push(change.row_id.clone());
                 }
             }
             Ok(Applied::Lost) => {
@@ -564,6 +567,10 @@ pub async fn push_for_protocol(
             .await?
         }
     };
+    let active = active_threads(&mut tx, auth.org_id, &touched, &threads, &items).await?;
+    window::refresh_activity(&mut tx, auth.org_id, &active).await?;
+    let now_seconds = i64::try_from(now / 1000).unwrap_or(i64::MAX);
+    window::decide(&mut tx, auth.org_id, auth.user_id, now_seconds).await?;
     // Which applied rows notify whom, and which notifications they end, is decided here, in the
     // same transaction, so the ledger commits with the rows and a retried batch cannot notify or
     // withdraw twice.
@@ -594,6 +601,54 @@ pub async fn push_for_protocol(
     })
 }
 
+/// The threads whose last activity a push may have to record, without repeats: the `threads` rows
+/// it changed, and the thread of every turn and runtime request in `touched` and of every display
+/// item in `items`. Those are read from the rows, which a delete keeps, because an update or a
+/// delete does not name its row's thread. An item is not activity, but the `window_item` trigger
+/// makes its thread's row without one when there is none yet.
+async fn active_threads(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    touched: &[(Kind, String)],
+    threads: &[String],
+    items: &[String],
+) -> Result<Vec<String>> {
+    let ids = |of: Kind| -> Vec<&str> {
+        touched
+            .iter()
+            .filter(|(kind, _)| *kind == of)
+            .map(|(_, id)| id.as_str())
+            .collect()
+    };
+    let (turns, requests) = (ids(Kind::Turn), ids(Kind::Request));
+    let mut active = threads.to_vec();
+    if turns.is_empty() && requests.is_empty() && items.is_empty() {
+        return Ok(active);
+    }
+    let parents: Vec<String> = sqlx::query_scalar(
+        "SELECT \"threadId\" FROM \"turns\" \
+         WHERE org_id = $1 AND \"id\" = ANY($2) AND \"threadId\" IS NOT NULL \
+         UNION \
+         SELECT \"threadId\" FROM \"runtimeRequests\" \
+         WHERE org_id = $1 AND \"id\" = ANY($3) AND \"threadId\" IS NOT NULL \
+         UNION \
+         SELECT \"threadId\" FROM \"displayItems\" \
+         WHERE org_id = $1 AND \"id\" = ANY($4) AND \"threadId\" IS NOT NULL",
+    )
+    .bind(org_id)
+    .bind(turns)
+    .bind(requests)
+    .bind(items)
+    .fetch_all(&mut **tx)
+    .await?;
+    for parent in parents {
+        if !active.contains(&parent) {
+            active.push(parent);
+        }
+    }
+    Ok(active)
+}
+
 /// Pulls up to `limit` (clamped to 1 to the page maximum) of `auth`'s user's changes with
 /// `hub_seq > after`, oldest first. The page also stops before the row that would take the sum of
 /// the `value` sizes past [`MAX_PAGE_BYTES`], but always holds the first row; `more` is true
@@ -606,6 +661,12 @@ pub async fn push_for_protocol(
 /// `hubSeq` the org has, other users' included: nothing of this user's lies between, because
 /// pushes commit in `hubSeq` order, so a reader that is idle while the org is busy is not left
 /// behind a horizon that other users' pruned changes moved.
+///
+/// Changes to `displayItems` of a thread whose transcript is withheld now (`thread_window`) are
+/// left out, after the cut is made: such a page can hold fewer changes than it could, or none,
+/// and `next` still passes them. `window` lists the user's threads whose state changed after
+/// `after` and by `next`, so the state arrives in order with the changes around it, and `next`
+/// at the end of the feed is no less than the org's newest change of state.
 ///
 /// A cursor below the org's horizon (the feed was pruned past it) is [`Error::ResyncRequired`].
 /// The horizon and the rows are read in one snapshot, so a prune cannot slip between them and
@@ -656,11 +717,16 @@ pub async fn pull_within_for_protocol(
         Vec::new()
     } else {
         sqlx::query_as(
-            "SELECT hub_seq, device_id, device_seq, wall, \"table\" AS table_name, row_id, op, \
-                    \"column\" AS column_name, value, hlc \
-             FROM changes \
-             WHERE org_id = $1 AND user_id = $2 AND hub_seq = ANY($3) \
-             ORDER BY hub_seq",
+            "SELECT c.hub_seq, c.device_id, c.device_seq, c.wall, c.\"table\" AS table_name, \
+                    c.row_id, c.op, c.\"column\" AS column_name, c.value, c.hlc \
+             FROM changes c \
+             LEFT JOIN \"displayItems\" d ON c.\"table\" = 'displayItems' \
+                  AND d.org_id = c.org_id AND d.user_id = c.user_id AND d.\"id\" = c.row_id \
+             LEFT JOIN thread_window w ON w.org_id = d.org_id AND w.user_id = d.user_id \
+                  AND w.thread_id = d.\"threadId\" \
+             WHERE c.org_id = $1 AND c.user_id = $2 AND c.hub_seq = ANY($3) \
+                   AND w.served IS NOT FALSE \
+             ORDER BY c.hub_seq",
         )
         .bind(auth.org_id)
         .bind(auth.user_id)
@@ -672,11 +738,14 @@ pub async fn pull_within_for_protocol(
         .into_iter()
         .map(Row::into_stored)
         .collect::<Result<Vec<_>>>()?;
-    let next = match changes.last() {
-        Some(last) if cut.more => last.hub_seq,
+    // From the cut, not from `changes`: what was left out is passed too.
+    let next = match cut.hub_seqs.last() {
+        Some(last) if cut.more => *last,
         _ => {
             let newest: i64 = sqlx::query_scalar(
-                "SELECT COALESCE(max(hub_seq), 0) FROM changes WHERE org_id = $1",
+                "SELECT GREATEST( \
+                     COALESCE((SELECT max(hub_seq) FROM changes WHERE org_id = $1), 0), \
+                     COALESCE((SELECT max(changed_seq) FROM thread_window WHERE org_id = $1), 0))",
             )
             .bind(auth.org_id)
             .fetch_one(&mut *tx)
@@ -684,11 +753,13 @@ pub async fn pull_within_for_protocol(
             newest.max(after)
         }
     };
+    let window = window::changed_between(&mut tx, auth.org_id, auth.user_id, after, next).await?;
     tx.commit().await?;
     Ok(Page {
         changes,
         next,
         more: cut.more,
+        window,
     })
 }
 

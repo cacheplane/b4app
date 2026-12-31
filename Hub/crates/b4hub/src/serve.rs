@@ -28,6 +28,7 @@ use crate::request_log;
 use crate::routes::changes::CeilingLog;
 use crate::routes::{
     apple, auth, changes, devices, enroll, health, me, pairing, push_token, snapshot, step_up,
+    transcript,
 };
 use crate::signals;
 
@@ -44,7 +45,8 @@ const HOLD_RELEASE_MAX: Duration = Duration::from_secs(1);
 /// capped at an eighth of the wait.
 const RELEASE_RESERVE_MAX: Duration = Duration::from_secs(1);
 
-/// How often `serve` prunes every org's change log and recounts its users' stored bytes.
+/// How often `serve` prunes every org's change log, recounts its users' stored bytes and recomputes
+/// its recent windows.
 pub const PRUNE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Everything a handler needs. Cheap to clone.
@@ -180,6 +182,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/self", delete(me::end_session))
         .route("/v1/devices", get(devices::list))
         .route("/v1/snapshot", get(snapshot::get))
+        .route("/v1/threads/{id}/transcript", get(transcript::get))
         .route("/v1/devices/revoke", post(devices::revoke_other))
         .route("/v1/devices/self", delete(devices::revoke_self))
         .route("/v1/auth/config", get(auth::config))
@@ -358,6 +361,15 @@ pub async fn os_signal() {
     }
 }
 
+/// The wall clock in seconds since the epoch.
+pub(crate) fn unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
 /// Prunes every org's change log of what is older than `retention`, immediately and then every
 /// `interval`, until `shutdown`. Each org is pruned in its own transaction (which takes that
 /// org's push lock for just that long), a failure is logged and the next org still runs, and
@@ -366,6 +378,8 @@ pub async fn os_signal() {
 ///
 /// After its prune, failed or not, each org's stored bytes are recounted from the rows
 /// (`b4hub_db::usage::recount`) on the same terms, and every number that had drifted is logged.
+/// Its threads' windows are then recomputed and decided again (`b4hub_db::window::recompute`), on
+/// the same terms.
 ///
 /// Each pass also deletes expired sign-in ceremonies and handoffs, and prunes dead instances and the claims no live instance holds
 /// (`b4hub_db::instances::prune`, with the instances' liveness window `alive_within`).
@@ -418,6 +432,27 @@ pub async fn prune_loop(
                         // Such as an account deleted while it was counted; the next pass retries.
                         Err(error) => {
                             tracing::error!(org = %slug, %error, "recounting stored bytes failed");
+                        }
+                    }
+                    let recomputed = tokio::select! {
+                        recomputed = b4hub_db::window::recompute(&db, org_id, unix_seconds()) => recomputed,
+                        _ = stopping.wait_for(|down| *down) => return,
+                    };
+                    match recomputed {
+                        Ok(recomputed) => {
+                            for drift in recomputed.drift {
+                                tracing::warn!(
+                                    org = %slug,
+                                    user = %drift.user_id,
+                                    thread = %drift.thread_id,
+                                    recorded = drift.recorded_bytes,
+                                    actual = drift.actual_bytes,
+                                    "corrected a thread's transcript bytes"
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            tracing::error!(org = %slug, %error, "recomputing the recent window failed");
                         }
                     }
                 }

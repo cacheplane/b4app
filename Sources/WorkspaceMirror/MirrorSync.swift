@@ -19,6 +19,10 @@ import os
 /// - `resync_required` (the cursor fell behind the hub's retention) fetches the hub's snapshot and
 ///   replaces the mirror with it, keeping unsent edits. A mirror that was just rebuilt starts the same
 ///   way (`startFromSnapshot`) rather than pulling the whole feed from 0.
+/// - A page's `window` says whose transcripts the hub stopped or began serving (`MirrorStore.applyWindow`).
+///   Those owed are fetched one a turn, after the page is applied and before the next pull is asked for,
+///   never beside one, and no pull waits for news while any is owed. A transcript is the thread as it was when it was read and carries no feed position, so this order
+///   is what keeps the newest row: the next pull brings again whatever changed after the cursor.
 /// - `suspend()` (the app is going to the background) parks the loop between turns, where it holds no
 ///   store work, and keeps it there, with no pulls, pushes, or store access, until `resume()`. iOS kills
 ///   a suspended app that holds a lock on a file in a shared (App Group) container, so the app waits for
@@ -39,6 +43,10 @@ public actor MirrorSync {
   private let maxBackoff: Duration
   private var loop: Task<Void, Never>?
   private var pulling: Task<PullResponse, any Error>?
+  private var fetching: Task<TranscriptPage, any Error>?
+  /// The owed threads whose fetch failed since the last failure was reported, and the first error. They are
+  /// passed over until every other owed thread was tried.
+  private var failedFetches: (threadIds: Set<String>, first: any Error)?
   private var stopped = false
   private var nudged = false
   /// Set by `suspend()`, cleared by `resume()`: the loop parks at the top of its next turn.
@@ -148,18 +156,20 @@ public actor MirrorSync {
     finishRefreshes(through: refreshGeneration, caughtUp: false)
     loop?.cancel()
     pulling?.cancel()
+    fetching?.cancel()
     backingOff?.cancel()
     wake()
   }
 
   /// Parks the loop between turns and returns once it is parked, holding no store work: a long-poll in
-  /// flight is cancelled, a backoff is cut short, and a push or apply in progress finishes first. Until
-  /// `resume()` the loop makes no request and touches no store. Returns at once when the loop is already
-  /// parked, is not running (it parks at its first turn), or has stopped; a `resume()` or `stop()` while
-  /// it waits also lets it return.
+  /// flight is cancelled (so is a transcript's fetch, which stays owed), a backoff is cut short, and a push
+  /// or apply in progress finishes first. Until `resume()` the loop makes no request and touches no store.
+  /// Returns at once when the loop is already parked, is not running (it parks at its first turn), or has
+  /// stopped; a `resume()` or `stop()` while it waits also lets it return.
   public func suspend() async {
     suspended = true
     pulling?.cancel()
+    fetching?.cancel()
     backingOff?.cancel()
     guard loop != nil, !stopped, !ended, parked == nil else { return }
     await withCheckedContinuation { idleWaiters.append($0) }
@@ -225,18 +235,22 @@ public actor MirrorSync {
         try checkpoint()
         let page = try await pull()
         moreToPull = page.more
-        let batch = try store.apply(page.changes)
+        var batch = try store.apply(page.changes)
+        try store.applyWindow(page.window)
+        batch.follow(page.window)
         try store.setCursor(page.next)
         await record(error: nil)
-        backoff = initialBackoff
         resyncsInARow = 0
         if batch.undecodableRows > 0 {
           Self.logger.warning(
             "mirror batch through \(page.next, privacy: .public) holds \(batch.undecodableRows, privacy: .public) rows this build cannot read"
           )
         }
-        if !page.changes.isEmpty { await onBatch(batch) }
+        if !page.changes.isEmpty || !page.window.isEmpty { await onBatch(batch) }
         if !page.more { finishRefreshes(through: refreshThrough, caughtUp: true) }
+        try await fetchTranscript()
+        // Only now, so a fetch that keeps failing between good pulls still backs off.
+        if failedFetches == nil { backoff = initialBackoff }
       } catch is Suspending {
         continue
       } catch let error as HubError where error.status == 401 {
@@ -266,12 +280,94 @@ public actor MirrorSync {
     if unauthorized { await onUnauthorized?() }
   }
 
-  /// The pull for this turn. A nudge or recovery from a failure checks now, without waiting for news.
+  /// Fetches one of the transcripts owed, if any. A thread the hub stopped serving since is owed nothing
+  /// more, nor is one it does not have, which keeps no state. A thread that fails otherwise stays owed and
+  /// does not hold up the others, which the next turns fetch first; once all were tried, the first such
+  /// error is thrown. Stopping, suspending and a refused token end the turn at once.
+  private func fetchTranscript() async throws {
+    let owed = try store.owedTranscripts()
+    let untried = owed.first { failedFetches?.threadIds.contains($0) != true }
+    if let threadId = untried ?? owed.first {
+      do {
+        try await fetchTranscript(threadId, owed: owed.count)
+      } catch let error as HubError where error.code == "transcript_withheld" {
+        try store.applyWindow([WindowEntry(threadId: threadId, served: false, hasTranscript: true)])
+        await onBatch(AppliedBatch(touchedThreadIds: [threadId]))
+      } catch let error as HubError where error.code == "not_found" {
+        try store.finishTranscript(threadId: threadId)
+        await onBatch(AppliedBatch(touchedThreadIds: [threadId]))
+      } catch let error as HubError where error.status == 401 {
+        throw error
+      } catch {
+        if error is Suspending || error is CancellationError || stopped { throw error }
+        failedFetches = (
+          (failedFetches?.threadIds ?? []).union([threadId]), failedFetches?.first ?? error
+        )
+      }
+    }
+    guard let failed = failedFetches else { return }
+    let left = try store.owedTranscripts()
+    guard left.allSatisfy(failed.threadIds.contains) else { return }
+    failedFetches = nil
+    if !left.isEmpty { throw failed.first }
+  }
+
+  /// Replaces the thread's transcript with the hub's, page by page, then reports the thread once: an open
+  /// one is read again whole, which costs less than an event for each item. `owed` is how many threads are
+  /// owed one, for the log.
+  private func fetchTranscript(_ threadId: String, owed: Int) async throws {
+    try store.beginTranscript(threadId: threadId)
+    var fetched = AppliedBatch(touchedThreadIds: [threadId])
+    var position: (sequence: Int, id: String)?
+    while true {
+      try checkpoint()
+      let page = try await transcript(threadId, after: position)
+      // Withdrawn while the page was on its way.
+      guard let batch = try store.applyTranscript(page.changes, threadId: threadId) else { return }
+      if batch.skipped > 0 || batch.undecodableRows > 0 {
+        Self.logger.warning(
+          "a transcript page, with \(owed, privacy: .public) threads owed one, holds \(batch.skipped, privacy: .public) rows not applied and \(batch.undecodableRows, privacy: .public) this build cannot read"
+        )
+      }
+      fetched.skipped += batch.skipped
+      fetched.undecodableRows += batch.undecodableRows
+      guard page.more else { break }
+      guard let last = page.changes.last else {
+        throw WorkspaceError(.internalError, "The hub sent an empty page of a transcript that goes on.")
+      }
+      // The hub counts an item with no sequence as at 0.
+      let sequence = last.value?["sequence"]?.numberValue.flatMap { Int(exactly: $0) }
+      position = (sequence ?? 0, last.rowId)
+    }
+    try store.finishTranscript(threadId: threadId)
+    await onBatch(fetched)
+  }
+
+  /// One page, in a task that `suspend()` can cancel. The debt is stored, so a cut fetch only ends the turn.
+  private func transcript(
+    _ threadId: String, after position: (sequence: Int, id: String)?
+  ) async throws -> TranscriptPage {
+    guard !stopped else { throw CancellationError() }
+    let api = api
+    let task = Task { try await api.transcript(threadId: threadId, after: position) }
+    fetching = task
+    defer { fetching = nil }
+    do {
+      return try await task.value
+    } catch is CancellationError where !stopped {
+      throw Suspending()
+    }
+  }
+
+  /// The pull for this turn. A nudge, recovery from a failure or a transcript still owed (from before the
+  /// app last stopped) checks now, without waiting for news.
   private func pull() async throws -> PullResponse {
     // Stopped while pushing: no long-poll starts that nothing would cancel.
     guard !stopped else { throw CancellationError() }
     let cursor = store.cursor
-    let wait = nudged || lastError != nil || moreToPull || !refreshWaiters.isEmpty ? 0 : Self.waitSeconds
+    let owed = try !store.owedTranscripts().isEmpty
+    let wait =
+      nudged || lastError != nil || moreToPull || owed || !refreshWaiters.isEmpty ? 0 : Self.waitSeconds
     let api = api
     let task = Task { try await api.pull(after: cursor, limit: Self.pageLimit, wait: wait) }
     pulling = task

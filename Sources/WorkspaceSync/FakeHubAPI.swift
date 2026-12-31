@@ -100,6 +100,25 @@ public actor FakeHubAPI: HubAPI {
   private var platform = "macos"
   private var acceptedSeqs: Set<Int> = []
   private var snapshotOverride: SnapshotResponse?
+  /// Window entries with the feed position each was stamped with.
+  private var windowChanges: [(hubSeq: Int, entry: WindowEntry)] = []
+  private var transcripts: [String: [TranscriptPage]] = [:]
+  private var failTranscript: HubError?
+  private var onTranscript: (@Sendable (Int) async -> Void)?
+  /// A `transcript` call: the thread, and the position asked for (nil for the start).
+  public struct TranscriptCall: Sendable, Equatable {
+    public var threadId: String
+    public var sequence: Int?
+    public var id: String?
+
+    public init(threadId: String, sequence: Int?, id: String?) {
+      self.threadId = threadId
+      self.sequence = sequence
+      self.id = id
+    }
+  }
+  /// Every `transcript` call, answered or not, oldest first.
+  public private(set) var transcriptCalls: [TranscriptCall] = []
   private var devicesOverride: [DeviceInfo]?
   /// Long polls parked in `pull`, woken by anything that can change their answer.
   private var pullWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
@@ -138,6 +157,25 @@ public actor FakeHubAPI: HubAPI {
 
   /// What `snapshot()` answers. Without it the fake answers an empty snapshot at the feed's tip.
   public func setSnapshot(_ snapshot: SnapshotResponse?) { snapshotOverride = snapshot }
+
+  /// Stamps `entries` at the feed's tip, so the pull that passes it reports them. The fake filters
+  /// nothing by them.
+  public func changeWindow(_ entries: [WindowEntry]) {
+    let hubSeq = tip + 1
+    windowChanges += entries.map { (hubSeq, $0) }
+    wakePulls()
+  }
+
+  /// The pages `transcript` answers for a thread, whatever their `more` says: the one after a page is
+  /// found by the last item of that page. A thread without any is `not_found`.
+  public func setTranscript(_ pages: [TranscriptPage], threadId: String) { transcripts[threadId] = pages }
+
+  /// Fail the next `transcript` only, whatever other calls run first.
+  public func setFailNextTranscript(_ error: HubError?) { failTranscript = error }
+
+  /// Runs in each `transcript` call before it answers, with the number of the call, from 1: what happens
+  /// at the hub or on the device while a page is on its way.
+  public func setOnTranscript(_ body: (@Sendable (Int) async -> Void)?) { onTranscript = body }
 
   /// What `devices()` answers. Without it the fake lists the enrolled device alone.
   public func setDevices(_ devices: [DeviceInfo]?) { devicesOverride = devices }
@@ -256,7 +294,7 @@ public actor FakeHubAPI: HubAPI {
       acceptedSeqs.insert(change.deviceSeq)
       stored.append(
         StoredChange(
-          hubSeq: (stored.last?.hubSeq ?? 0) + 1, deviceId: deviceId, deviceSeq: change.deviceSeq,
+          hubSeq: tip + 1, deviceId: deviceId, deviceSeq: change.deviceSeq,
           wall: change.wall, table: change.table, rowId: change.rowId, op: change.op, column: change.column,
           value: change.value, hlc: change.hlc))
     }
@@ -267,7 +305,28 @@ public actor FakeHubAPI: HubAPI {
 
   public func snapshot() async throws -> SnapshotResponse {
     try authorize()
-    return snapshotOverride ?? SnapshotResponse(changes: [], clocks: [], next: stored.last?.hubSeq ?? 0)
+    return snapshotOverride ?? SnapshotResponse(changes: [], clocks: [], next: tip)
+  }
+
+  public func transcript(threadId: String, after: (sequence: Int, id: String)?) async throws -> TranscriptPage
+  {
+    transcriptCalls.append(TranscriptCall(threadId: threadId, sequence: after?.sequence, id: after?.id))
+    await onTranscript?(transcriptCalls.count)
+    // As a cancelled request does.
+    try Task.checkCancellation()
+    if let failure = failTranscript {
+      failTranscript = nil
+      throw failure
+    }
+    try authorize()
+    let pages = transcripts[threadId] ?? []
+    let index = after.map { after in
+      pages.firstIndex { $0.changes.last?.rowId == after.id }.map { $0 + 1 } ?? pages.count
+    }
+    guard let page = pages.dropFirst(index ?? 0).first else {
+      throw Self.error("not_found", "not found", status: 404)
+    }
+    return page
   }
 
   public func devices() async throws -> [DeviceInfo] {
@@ -312,10 +371,13 @@ public actor FakeHubAPI: HubAPI {
     let deadline = ContinuousClock.now + .seconds(max(wait, 0))
     while true {
       let newer = stored.filter { $0.hubSeq > after }
-      if !newer.isEmpty || ContinuousClock.now >= deadline {
+      let moved = windowChanges.filter { $0.hubSeq > after }
+      if !newer.isEmpty || !moved.isEmpty || ContinuousClock.now >= deadline {
         let page = Array(newer.prefix(max(1, min(limit, 1000))))
+        let more = newer.count > page.count
+        let next = more ? page.last?.hubSeq ?? after : max(after, tip)
         return PullResponse(
-          changes: page, next: page.last?.hubSeq ?? after, more: newer.count > page.count)
+          changes: page, next: next, more: more, window: moved.filter { $0.hubSeq <= next }.map(\.entry))
       }
       try await park(until: deadline)
       try consumePullFailure()
@@ -573,6 +635,9 @@ public actor FakeHubAPI: HubAPI {
   }
 
   // MARK: - Helpers
+
+  /// The last position of the feed.
+  private var tip: Int { max(stored.last?.hubSeq ?? 0, windowChanges.last?.hubSeq ?? 0) }
 
   /// Signs the fake in as the scripted session's account, on the session's device (the one the hub
   /// chose: a hub reuses a requested `deviceId` or candidate only when it is the user's) with `spec`'s
