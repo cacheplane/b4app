@@ -136,7 +136,7 @@ async fn a_lock_not_granted_in_time_fails_the_migration_whole(pool: PgPool) {
         "{error}"
     );
     let status = b4hub_db::migrate::status(&admin).await.unwrap();
-    assert_eq!((status.applied.last(), status.pending), (Some(&26), 1));
+    assert_eq!((status.applied.last(), status.pending), (Some(&26), 2));
 
     // Once the reader is gone, running it again is all it takes.
     reader.rollback().await.unwrap();

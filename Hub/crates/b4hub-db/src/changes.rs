@@ -40,7 +40,7 @@ use sqlx::{Acquire, FromRow, Postgres, Transaction};
 
 use crate::devices::{AuthedDevice, Platform};
 use crate::push::{self, Notification, Refresh, Withdrawal};
-use crate::{entitlements, usage, Db, Error, Result};
+use crate::{entitlements, usage, window, Db, Error, Result};
 
 /// What happened to one change that was new to the hub.
 enum Applied {
@@ -564,6 +564,8 @@ pub async fn push_for_protocol(
             .await?
         }
     };
+    let active = active_threads(&mut tx, auth.org_id, &touched, &threads).await?;
+    window::refresh_activity(&mut tx, auth.org_id, &active).await?;
     // Which applied rows notify whom, and which notifications they end, is decided here, in the
     // same transaction, so the ledger commits with the rows and a retried batch cannot notify or
     // withdraw twice.
@@ -592,6 +594,47 @@ pub async fn push_for_protocol(
         refreshes,
         withdrawals,
     })
+}
+
+/// The threads whose last activity a push may have moved, without repeats: the `threads` rows it
+/// changed, and the thread of every turn and runtime request in `touched`. Those are read from the
+/// rows, which a delete keeps, because an update or a delete does not name its row's thread.
+async fn active_threads(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    touched: &[(Kind, String)],
+    threads: &[String],
+) -> Result<Vec<String>> {
+    let ids = |of: Kind| -> Vec<&str> {
+        touched
+            .iter()
+            .filter(|(kind, _)| *kind == of)
+            .map(|(_, id)| id.as_str())
+            .collect()
+    };
+    let (turns, requests) = (ids(Kind::Turn), ids(Kind::Request));
+    let mut active = threads.to_vec();
+    if turns.is_empty() && requests.is_empty() {
+        return Ok(active);
+    }
+    let parents: Vec<String> = sqlx::query_scalar(
+        "SELECT \"threadId\" FROM \"turns\" \
+         WHERE org_id = $1 AND \"id\" = ANY($2) AND \"threadId\" IS NOT NULL \
+         UNION \
+         SELECT \"threadId\" FROM \"runtimeRequests\" \
+         WHERE org_id = $1 AND \"id\" = ANY($3) AND \"threadId\" IS NOT NULL",
+    )
+    .bind(org_id)
+    .bind(turns)
+    .bind(requests)
+    .fetch_all(&mut **tx)
+    .await?;
+    for parent in parents {
+        if !active.contains(&parent) {
+            active.push(parent);
+        }
+    }
+    Ok(active)
 }
 
 /// Pulls up to `limit` (clamped to 1 to the page maximum) of `auth`'s user's changes with

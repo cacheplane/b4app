@@ -930,7 +930,7 @@ async fn remove_last_identity_refused(pool: PgPool) {
 
 /// Every table with an `org_id` column. A new one fails `delete_user_removes_every_tenant_row`
 /// until it is listed here and `delete_user` clears it.
-const ORG_TABLES: [&str; 26] = [
+const ORG_TABLES: [&str; 27] = [
     "auth_handoffs",
     "backgroundTasks",
     "changes",
@@ -951,6 +951,7 @@ const ORG_TABLES: [&str; 26] = [
     "push_tokens",
     "runtimeRequests",
     "step_up_grants",
+    "thread_window",
     "threads",
     "turns",
     "user_identities",
@@ -1186,18 +1187,24 @@ async fn delete_user_removes_every_tenant_row(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn previous_release_org_delete_still_succeeds(pool: PgPool) {
-    // The 23 tables the previous release knew, then users and orgs, with rows in both new tables.
+    // The 23 tables the previous release knew, then users and orgs, with rows in every table added
+    // since.
     let (admin, app) = common::migrated(&pool).await;
     let device = common::enrolled(&admin, &app, "ada").await;
     common::push_fixture(&app, &device).await;
     common::assign_user_ceiling(&admin, &device, 1).await;
-    for table in ["user_usage", "entitlement_assignments"] {
+    for table in ["user_usage", "entitlement_assignments", "thread_window"] {
         assert_eq!(common::count_rows_any_tenant(&admin, table).await, 1);
     }
     common::delete_org_as_previous_release(&app, device.org_id)
         .await
         .unwrap();
-    for table in ["user_usage", "entitlement_assignments", "orgs"] {
+    for table in [
+        "user_usage",
+        "entitlement_assignments",
+        "thread_window",
+        "orgs",
+    ] {
         assert_eq!(
             common::count_rows_any_tenant(&admin, table).await,
             0,
