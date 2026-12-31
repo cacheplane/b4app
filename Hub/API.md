@@ -73,7 +73,7 @@ in whole seconds.
 | 401 | `unauthorized` | request | The bearer token is missing, malformed, unknown, or belongs to a revoked device. |
 | 401 | `invalid_code` | request | The enrollment code is wrong, expired, or already used (the three are indistinguishable); at `POST /v1/me/step-up/code`, also a pairing code or another user's code. `POST /v1/pairing-codes/check` answers it for the same codes `POST /v1/enroll` would. |
 | 401 | `credential_rejected` | request | A sign-in credential failed verification: a malformed WebAuthn response, a wrong origin or relying party, a bad signature, a passkey no account has, a user handle that is not the passkey's, a counter that went backwards, or a new passkey that already belongs to an account; any failed Apple check (see *Sign in with Apple*); a link's handoff at `POST /v1/auth/handoff`, or one presented by another account's device. Deliberately vague, except that a passkey sign-in whose credential no account has says `details.reason: "unknown_credential"` (see `POST /v1/auth/passkey/finish`). |
-| 403 | `account_suspended` | request | Any authenticated route, the relay upgrade, or `POST /v1/enroll` with a token to merge: the token is valid, but its user or org is suspended. Keep the token and retry with backoff; do not sign out. See *A suspended account*. |
+| 403 | `account_suspended` | request | Any authenticated route, the relay upgrade, or `POST /v1/enroll` with a token to merge: the token is valid, but its user or org is suspended. Keep the token and retry with backoff; do not sign out. On the link it can also be a `reply`'s `error`, just before the close with code 4004 (see *Commands*). See *A suspended account*. |
 | 403 | `forbidden` | request | The device is authenticated but may not do this: `POST /v1/devices/self/push-token` from a device that is not `ios`. |
 | 403 | `signup_closed` | request | A sign-up (a passkey `attestation`, or an Apple ID no account has) while the hub's sign-up policy is `closed`. |
 | 403 | `step_up_required` | request | A change that needs a step-up (`POST /v1/me/passkeys/begin`, `POST /v1/me/apple`, `DELETE /v1/me/identities/{id}`, `DELETE /v1/me`) without a live grant in `B4-Step-Up`: none, unknown, expired, already used, or earned by another device or user (indistinguishable). `details.methods` lists the kinds of sign-in method the account can step up with, `passkey` before `apple`. See *Step-up*. |
@@ -1878,6 +1878,7 @@ its params, its result, or a token.
 | `device_offline` | step 5; `details: { deviceId, deviceName, lastSeenAt? }` |
 | `relay_timeout` | step 6, or step 5 when the Mac's queue stays full for 5 seconds |
 | `internal_error` | the hub could not read the database to route the command |
+| `account_suspended` | the caller's account was suspended while its link was open. The link closes with code 4004, which may come first. A `watch` sent then has no answer but the close |
 
 ### Watching and live events
 

@@ -4,17 +4,17 @@ The operator command line ([D-429](../decisions/D-429-hub-operator-cli.md)) is c
 
 ### What ran
 
-From `Hub/`, on the code at `2444e332`, against a local PostgreSQL started by `Hub/scripts/test-db.sh`:
+From `Hub/`, on the code at `2637bdfc`, against a local PostgreSQL started by `Hub/scripts/test-db.sh`:
 
 | Command | Result |
 | --- | --- |
-| `cargo test --workspace --locked` | 887 passed, 0 failed, 0 ignored |
+| `cargo test --workspace --locked` | 891 passed, 0 failed, 0 ignored |
 | `cargo fmt --all -- --check` | Clean |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Clean |
 
 - **Apple is a fake in these tests.** No test contacts Apple.
 - **No Swift test was run for this work,** which changes no app code. That the apps retry close code 4004 was read in `RelayLink.swift`, which stops only on 4000, 4001 and 4002. It was not exercised.
-- **One flake, cause not established.** During the build, one full run of the `b4hub` crate failed three `request_log` unit tests. They passed on the rerun with the same code, and in the run above. This work does not touch that code.
+- **One flake, found and fixed.** During the build, one full run of the `b4hub` crate failed three `request_log` unit tests. Two tests in that module ran the logging middleware without installing the test subscriber, so they could reach a log callsite first and leave it switched off for the others. The code predates this work. Every test there now installs the subscriber first; only test code changed. The `b4hub` unit tests, run repeatedly, failed in 9 of 500 runs before the change, always these tests, and in none of 500 after it. `cargo test -p b4hub --lib --locked` also passed 30 times of 30.
 
 ### Not run
 

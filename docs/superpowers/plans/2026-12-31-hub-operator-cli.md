@@ -24,7 +24,7 @@
 - JSON output uses camelCase keys and is one document on stdout. Errors go to stderr.
 - Entitlement keys: `history.servedDays`, `history.servedBytes` (constants `HISTORY_SERVED_DAYS`, `HISTORY_SERVED_BYTES` in `b4hub_core::entitlements`).
 - Commit after each task with a plain subject line and the trailer `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>`. Never push.
-- Docs rules (Task 10): one decision per file `docs/decisions/D-428-hub-operator-cli.md`; a gate record `docs/verification/2026-12-31-hub-operator-cli.md`; never edit `docs/decisions.md` or `docs/verification.md`; `Scripts/docs-index.sh --check` must pass; do not reformat `docs/roadmaps/*.md`.
+- Docs rules (Task 10): one decision per file `docs/decisions/D-429-hub-operator-cli.md`; a gate record `docs/verification/2026-12-31-hub-operator-cli.md`; never edit `docs/decisions.md` or `docs/verification.md`; `Scripts/docs-index.sh --check` must pass; do not reformat `docs/roadmaps/*.md`.
 
 ## Review Focus
 
@@ -149,7 +149,7 @@
   - `Cli` gains `#[arg(long, global = true)] pub operator: Option<String>`.
   - `pub struct Operator(String)`; `pub fn operator(flag: Option<&str>, settings: &Settings) -> Result<Operator, CliError>`: the flag, else `B4HUB_OPERATOR`; trimmed; `CliError::OperatorRequired` (exit status 2, message `name the operator with --operator <name> or B4HUB_OPERATOR`) when missing, empty or longer than 64 characters.
   - `pub(crate) async fn record_action(db: &Db, operator: &Operator, action: &str, subject: &Subject, detail: serde_json::Value) -> Result<(), CliError>`; a failed write becomes `CliError::NotRecorded { action }` (exit status 1, message `the change was made but could not be recorded: <action>`).
-  - `run_entitlements(action, db, operator: Option<&Operator>)`: `assign`, `remove`, `defaults set`, `defaults clear` require it (resolved before any change) and record actions named `entitlements.assign`, `entitlements.remove`, `entitlements.defaults.set`, `entitlements.defaults.clear` with detail `{key, value?, expiresDays?, note?}`. Read commands ignore it.
+  - `run_entitlements(action, db, operator: Option<&Operator>)`: `assign`, `remove`, `defaults set`, `defaults clear` require it (resolved before any change) and record actions named `entitlements.assign`, `entitlements.remove`, `entitlements.defaults.set`, `entitlements.defaults.clear` with detail `{key, value?, expiresInDays?, note?}`. Read commands ignore it.
   - `Command::Operator { action: OperatorAction }`, `OperatorAction::Log { org: Option<String>, user: Option<String>, limit: usize /* default 50 */ }`; `pub async fn run_operator(action, db) -> Result<Report, CliError>`. Text: one line per action, `"<at>  <operator>  <action>  <org>[/<username>]  <detail as compact JSON>"`; JSON: `{"actions": [...]}`. `--user` without `--org` is a usage error.
 
 - [ ] **Step 1: Write failing tests** in `operator_cli.rs`:
@@ -283,7 +283,7 @@
 
 **Files:**
 - Modify: `Infra/README.md` (new runbook 15 "Accounts: find, suspend, sign out, delete"; runbook 14: operator name on changes, the measurement guard replaces the runbook-only warning, `--json`), `Hub/API.md` (confirm Task 2's section is complete), `docs/schema.md` (confirm), `docs/milestones.md`
-- Create: `docs/decisions/D-428-hub-operator-cli.md`, `docs/verification/2026-12-31-hub-operator-cli.md`
+- Create: `docs/decisions/D-429-hub-operator-cli.md`, `docs/verification/2026-12-31-hub-operator-cli.md`
 
 **Requirements:**
 - Runbook 15 follows the style of runbook 14: every command runs in the admin task's `hub` container; `export B4HUB_OPERATOR=<your name>` first; one worked sequence each for find → show, suspend → resume, sign-out, device revoke, delete (with what it does at Apple and that it cannot be undone), and reading `operator log`. State what a suspended person sees (the hub answers 403 `account_suspended`; the apps have no dedicated screen for it yet) and that suspension keeps all data.

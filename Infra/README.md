@@ -949,7 +949,7 @@ With `history.servedDays` or `history.servedBytes` set for an account, the hub s
 **The first recompute fills the sizes, and a history limit is refused until it has.** The migration leaves `thread_window` empty. Each new instance fills it when it starts, one organisation at a time, holding that organisation's push lock while it reads its transcripts. Until then the hub does not know the threads' sizes and dates, so a limit would be applied wrongly. The commands check this (migration 0029), for a number given to `history.servedDays` or `history.servedBytes`:
 
 - `entitlements assign` answers `` org <slug> has not been measured: run `b4hub window recompute --org <slug>` first ``.
-- `entitlements defaults set` answers `` <n> orgs have not been measured: run `b4hub window recompute` first `` while any organisation is unmeasured.
+- `entitlements defaults set` answers `` <n> orgs have not been measured: run `b4hub window recompute` first `` while any organisation is unmeasured (`1 org has not been measured` for one).
 
 Both exit 1 and change nothing. `unlimited` and `storage.retainedBytes` are never refused this way. Every organisation that exists when 0029 is applied starts unmeasured, even if it was recomputed before. A recompute that completes marks it measured, whether you ran it or an instance did in its own pass. An organisation created later starts measured.
 
@@ -1044,7 +1044,11 @@ b4hub accounts show --org <slug> --user <username>       # suspended: since <tim
 b4hub accounts resume --org <slug> --user <username>
 ```
 
-**Without `--user`, both act on the whole organisation.** An account is suspended while its user or its org is. Resuming a user in a suspended org leaves the account suspended, and resuming an org leaves suspended the users who were suspended on their own. The command says so on a second line (`org <slug> is still suspended`, or `<n> users in org <slug> are still suspended`). Suspending again changes nothing, and the first reason stays.
+**Without `--user`, both act on the whole organisation.** An account is suspended while its user or its org is. Resuming a user in a suspended org leaves the account suspended, and resuming an org leaves suspended the users who were suspended on their own. The command says so on a second line (`org <slug> is still suspended`, or `<n> users in org <slug> are still suspended`, `1 user in org <slug> is still suspended` for one). Suspending a whole org prints `suspended org <slug> (<n> users)`, or `(1 user)`. Suspending again changes nothing, and the first reason stays.
+
+**Before you rely on a suspension, confirm that every serving task runs an image that includes migration 0029.** A task on an older image does not know about suspensions and serves a suspended account in full. That can happen while a deploy is still rolling out, or after ECS rolls one back by itself ([runbook 5](#5-deploy-a-given-digest-or-roll-back), which also shows how to read the running image).
+
+With `--json`, both print `changed`, `org`, `username` (null for a whole org) and `suspended`, which after a resume says whether the account, or the org, still is. For a user they add `orgSuspended`. For a whole org `suspend` adds `users`, how many it has, and `resume` adds `usersStillSuspended`. A value is null when it could not be read once the change was made; the text then leaves it out, and a warning goes to stderr.
 
 - A suspension keeps all data. Nothing is deleted, nobody is signed out, and every token works again after the resume.
 - While it lasts, the hub answers every authenticated request `403 account_suspended` (`Hub/API.md`, *A suspended account*). That includes deleting the account from the app; an operator still can.
@@ -1056,7 +1060,7 @@ b4hub accounts resume --org <slug> --user <username>
 **Sign an account out everywhere.**
 
 ```sh
-b4hub accounts sign-out --org <slug> --user <username>   # signed <org>/<username> out of <n> sessions
+b4hub accounts sign-out --org <slug> --user <username>   # signed <org>/<username> out of <n> sessions (1 session)
 ```
 
 It ends every session, and the account's open links close. The devices stay registered and can sign in again. An unused pairing or enrollment code minted earlier still works until it expires. To keep a person out, suspend the account.
@@ -1080,11 +1084,11 @@ b4hub accounts delete --org <slug> --user <username> --confirm <username>
 
 `--confirm` must repeat the username, or nothing happens (`--confirm must repeat the username`). The command does what deleting the account in the app does:
 
-1. It revokes the account's Apple sign-in tokens at Apple. If a token cannot be opened, or Apple cannot be reached or refuses, it stops with `could not delete <org>/<username>: <cause>` and exit status 1, and deletes nothing. With several tokens, some may already be revoked by then. If Apple was the cause, run it again later.
+1. It revokes the account's Apple sign-in tokens at Apple. If a token cannot be opened, or Apple cannot be reached or refuses, it stops with `could not delete <org>/<username>: <cause>` and exit status 1, and deletes nothing. When a stored token cannot be opened, none of the tokens found with it is revoked. When Apple refuses one, those before it may already be revoked; run the command again later.
 2. It deletes the user, their sign-in methods and devices, their personal org and everything the hub stores for it, and prints `deleted <org>/<username>`.
 
-- **Only the owner of a personal org can be deleted.** For an account in a shared org, which includes every one made with `b4hub seed`, it answers `the account belongs to a shared org` and changes nothing. Suspend it instead.
-- It needs `B4HUB_SECRET_KEY` for any account, and the `B4HUB_APPLE_*` settings for one that holds an Apple token. The admin task has them while `INCLUDE_SIGNIN_SECRETS=1`. Without the Apple settings such an account is not deleted, and the cause reads `Sign in with Apple is not configured on this hub`, even if only this shell lacks them.
+- **Only the owner of a personal org can be deleted.** For an account in a shared org, which includes every one made with `b4hub seed`, it answers `could not delete <org>/<username>: the account belongs to a shared org` and changes nothing. Suspend it instead.
+- It needs `B4HUB_SECRET_KEY` for any account, and the `B4HUB_APPLE_*` settings for one that holds an Apple token. The admin task has them while `INCLUDE_SIGNIN_SECRETS=1`. With none of the Apple settings such an account is not deleted, and the line ends with `Sign in with Apple is not configured on this hub`, even if only this shell lacks them. With some of them but not all, `accounts delete` stops for every account with a configuration error (exit status 2).
 - A suspended account can be deleted.
 - It has not been run against Apple's real service.
 
