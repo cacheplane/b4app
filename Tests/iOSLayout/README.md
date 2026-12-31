@@ -38,6 +38,8 @@ The fixture app logs when its main thread stalls for more than a quarter of a se
 
 Tests launch the app with `launchQuietly()` (`UITests/Waits.swift`), never `launch()`: otherwise Xcode has the app write a copy of every log line to stderr on the thread that answers XCTest, which made each look at the screen slower (D-423). The result bundle's app output is nearly empty for it; the lines are in the Simulator's log. `test_ios_layout_simulator.py` checks it.
 
+Tests tap Back with `tapBack` (`UITests/Waits.swift`): just after a thread opens, iOS can give the tap to its keyboard's window, and the app never hears it. `tapBack` taps again only if the app's window heard nothing (`fixture.touches-heard`).
+
 The script fails when xcodebuild fails or when the run executed no test. To run one journey:
 
 ```sh

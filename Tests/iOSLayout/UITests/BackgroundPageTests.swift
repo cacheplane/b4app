@@ -77,7 +77,7 @@ final class BackgroundPageTests: XCTestCase {
   @MainActor private func tapBack(_ app: XCUIApplication) {
     // The bar on screen: the page's, or the thread's under it; never a hidden outer bar.
     let bar = pageTitle(app).exists ? app.navigationBars["Background"] : app.navigationBars[first.1]
-    bar.buttons["BackButton"].firstMatch.tap()
+    WorkspaceLayoutTests.tapBack(app, bar.buttons["BackButton"].firstMatch)
   }
 
   /// Back from the page lands on thread-1, not the list or another tab.
@@ -560,7 +560,7 @@ final class BackgroundPageTests: XCTestCase {
   ) {
     let bar = app.navigationBars[title]
     XCTAssertTrue(bar.appears(within: 30), "\(title) is not in front, \(when)", line: line)
-    bar.buttons["BackButton"].firstMatch.tap()
+    WorkspaceLayoutTests.tapBack(app, bar.buttons["BackButton"].firstMatch, line: line)
     assertTheList(app, when, line: line)
   }
 

@@ -234,12 +234,16 @@ nonisolated enum MainStack {
 /// Logs when a touch reaches the window, lifts and is cancelled (a context menu or a scroll taking it),
 /// and never takes a touch from the views.
 private final class TouchLog: UIGestureRecognizer {
+  /// How many touches the app's window has heard.
+  static var heard = 0
+
   private func note(_ what: String, _ touches: Set<UITouch>) {
     let point = touches.first?.location(in: nil) ?? .zero
     NSLog("LAYOUT-TRACE touch %@ x=%.0f y=%.0f", what, point.x, point.y)
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    Self.heard += 1
     note("down", touches)
     watchRecognisers(above: touches.first?.view)
   }
@@ -323,6 +327,15 @@ private final class TouchLog: UIGestureRecognizer {
     guard let changed else { return }
     after = String(format: "%.3f", (ContinuousClock.now - changed) / .seconds(1))
   }
+}
+
+/// Says how many touches the app's window has heard when a test reads its value (`tapBack`).
+struct TouchesHeardMark: UIViewRepresentable {
+  func makeUIView(context: Context) -> CardMotionMark.Mark {
+    CardMotionMark.Mark("fixture.touches-heard") { String(TouchLog.heard) }
+  }
+
+  func updateUIView(_ view: CardMotionMark.Mark, context: Context) {}
 }
 
 /// Puts the touch log on the window it is drawn in.

@@ -111,7 +111,7 @@ final class ThreadListLayoutTests: XCTestCase {
   }
 
   @MainActor private func back(_ app: XCUIApplication) {
-    app.navigationBars.buttons.element(boundBy: 0).tap()
+    tapBack(app)
     XCTAssertTrue(tile(app, "needYou").appears(within: 30), "Back returns to the list")
   }
 
@@ -125,7 +125,7 @@ final class ThreadListLayoutTests: XCTestCase {
   @MainActor private func isOn(_ tile: XCUIElement) -> Bool { tile.value as? String == "1" }
 
   /// Taps `element`, which opens the thread called `title`, and waits until it has slid over the list,
-  /// which is then no longer on the screen: before that a tap on Back never reaches the app.
+  /// which is then no longer on the screen.
   @MainActor private func open(_ app: XCUIApplication, _ element: XCUIElement, _ title: String) {
     element.tap()
     XCTAssertTrue(app.navigationBars.staticTexts[title].appears(within: 30), "\(title) did not open")
