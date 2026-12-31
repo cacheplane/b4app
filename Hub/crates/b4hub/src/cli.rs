@@ -1,5 +1,5 @@
 //! Command line, environment settings, and the commands (`serve`, `migrate`, `seed`, `enroll`,
-//! `prune`, `maintenance`, `accounts`, `entitlements`, `usage`, `window`, `operator`).
+//! `prune`, `maintenance`, `accounts`, `devices`, `entitlements`, `usage`, `window`, `operator`).
 //!
 //! A missing or malformed setting is a [`ConfigError`] that names the setting and never echoes
 //! its value (the database URLs carry passwords); `main` prints it on one line and exits 2.
@@ -20,7 +20,7 @@ use url::Url;
 
 use b4hub_db::orgs::{self, OrgChoice};
 use b4hub_db::settings::Maintenance;
-use b4hub_db::{devices, Db};
+use b4hub_db::Db;
 
 use crate::config::{self, Config};
 use crate::instances::InstancesState;
@@ -29,12 +29,14 @@ use crate::push::{ApnsConfig, ApnsSender, PushError, PushSender, SpoolSender};
 use crate::serve::{self, AppState};
 
 mod accounts;
+mod devices;
 mod entitlements;
 mod operator;
 mod report;
 mod window;
 
 pub use accounts::{run_accounts, AccountsAction};
+pub use devices::{run_devices, DevicesAction};
 pub use entitlements::{run_entitlements, run_usage, EntitlementsAction, UsageAction};
 pub use operator::{operator, run_operator, Operator, OperatorAction};
 pub use report::Report;
@@ -61,7 +63,7 @@ pub struct Cli {
     /// ignore it.
     #[arg(long, global = true)]
     pub json: bool,
-    /// Your name, recorded with each change to what accounts are allowed; at most 64 characters.
+    /// Your name, recorded with each change to an account or a limit; at most 64 characters.
     /// Defaults to B4HUB_OPERATOR. Other commands ignore it.
     #[arg(long, global = true, value_name = "name")]
     pub operator: Option<String>,
@@ -97,11 +99,16 @@ pub enum Command {
         #[command(subcommand)]
         action: MaintenanceAction,
     },
-    /// List accounts, find the one a person means, and show what the hub holds for it (connects with
-    /// DATABASE_ADMIN_URL).
+    /// List accounts, find the one a person means, show what the hub holds for it, and sign it out
+    /// (connects with DATABASE_ADMIN_URL).
     Accounts {
         #[command(subcommand)]
         action: AccountsAction,
+    },
+    /// List a user's devices and revoke one (connects with DATABASE_ADMIN_URL).
+    Devices {
+        #[command(subcommand)]
+        action: DevicesAction,
     },
     /// Read and change what accounts are allowed (connects with DATABASE_ADMIN_URL).
     Entitlements {
@@ -619,6 +626,11 @@ pub async fn run(cli: Cli, settings: &Settings) -> Result<(), CliError> {
             let operator = operator(cli.operator.as_deref(), settings).ok();
             print(run_accounts(action, &db, operator.as_ref()).await, json)
         }
+        Command::Devices { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            let operator = operator(cli.operator.as_deref(), settings).ok();
+            print(run_devices(action, &db, operator.as_ref()).await, json)
+        }
         Command::Entitlements { action } => {
             let db = Db::connect(&settings.admin_url()?).await?;
             // Only the commands that change something need one, and they refuse without it.
@@ -918,7 +930,7 @@ pub async fn issue_enrollment_code(
     let user_id = orgs::find_user(db, org_id, username)
         .await?
         .ok_or_else(|| ConfigError::new("--user", "no such user in that org"))?;
-    Ok(devices::create_enrollment_code(db, org_id, user_id, ENROLLMENT_TTL).await?)
+    Ok(b4hub_db::devices::create_enrollment_code(db, org_id, user_id, ENROLLMENT_TTL).await?)
 }
 
 #[cfg(test)]

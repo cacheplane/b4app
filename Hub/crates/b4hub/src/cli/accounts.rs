@@ -2,17 +2,18 @@
 //! hub holds for it. No output carries a credential, only that a way to sign in exists.
 
 use b4hub_db::accounts::{self, IdentitySummary, Principal, Suspension};
-use b4hub_db::devices::{self, DeviceSummary};
 use b4hub_db::directory::{self, Account};
-use b4hub_db::{entitlements, usage, Db};
+use b4hub_db::{devices, entitlements, usage, Db};
 use clap::builder::RangedU64ValueParser;
 use clap::Subcommand;
 use serde_json::{json, Value};
 
+use super::devices::{describe_device, device_json, recheck_links};
 use super::entitlements::{
-    account, describe_value, find_org, on_one_line, unknown_user, value_json, AccountArgs,
+    account, describe_value, find_org, on_one_line, recorded_subject, unknown_user, value_json,
+    AccountArgs,
 };
-use super::operator::Operator;
+use super::operator::{record_action, Operator};
 use super::{parse_non_empty, parse_slug, CliError, Report};
 
 /// The most accounts `find` prints.
@@ -39,14 +40,16 @@ pub enum AccountsAction {
     },
     /// Print an account: its sign-in methods, devices, usage, entitlements, and any suspension.
     Show(AccountArgs),
+    /// End every session of an account. Its devices stay enrolled and can sign in again.
+    SignOut(AccountArgs),
 }
 
-/// Runs an `accounts` command and returns what it prints. The commands that only read ignore the
-/// `operator`.
+/// Runs an `accounts` command and returns what it prints. The commands that change something need
+/// an `operator` and record the change under that name; the others ignore it.
 pub async fn run_accounts(
     action: AccountsAction,
     db: &Db,
-    _operator: Option<&Operator>,
+    operator: Option<&Operator>,
 ) -> Result<Report, CliError> {
     match action {
         AccountsAction::List { org, limit } => {
@@ -62,7 +65,33 @@ pub async fn run_accounts(
             Ok(accounts_report(accounts, FIND_LIMIT))
         }
         AccountsAction::Show(args) => show(db, &args).await,
+        AccountsAction::SignOut(args) => {
+            let operator = operator.ok_or(CliError::OperatorRequired)?;
+            sign_out(db, operator, &args).await
+        }
     }
+}
+
+async fn sign_out(db: &Db, operator: &Operator, args: &AccountArgs) -> Result<Report, CliError> {
+    let (org_id, user_id) = account(db, args).await?;
+    let sessions = devices::end_all_sessions(db, org_id, user_id).await?;
+    // Before the record, so that the user's links close even if that fails.
+    recheck_links(db, org_id, user_id).await;
+    let subject = recorded_subject(org_id, &args.org, Some(user_id), Some(&args.user));
+    let detail = json!({ "sessions": sessions });
+    record_action(db, operator, "accounts.sign-out", &subject, detail).await?;
+    Ok(Report {
+        text: on_one_line(&format!(
+            "signed {}/{} out of {sessions} sessions",
+            args.org, args.user
+        )),
+        json: json!({
+            "changed": sessions > 0,
+            "org": args.org,
+            "username": args.user,
+            "sessions": sessions,
+        }),
+    })
 }
 
 async fn show(db: &Db, args: &AccountArgs) -> Result<Report, CliError> {
@@ -254,29 +283,5 @@ fn identity_json(identity: &IdentitySummary) -> Value {
         "appleEmail": apple_email(identity),
         "createdAt": identity.created_at,
         "lastUsedAt": identity.last_used_at,
-    })
-}
-
-fn describe_device(device: &DeviceSummary) -> String {
-    let revoked = match device.revoked_at {
-        Some(_) => "  revoked",
-        None => "",
-    };
-    format!(
-        "{}  {}  {}  last seen {}{revoked}",
-        device.id,
-        device.name,
-        device.platform,
-        device.last_seen_at.as_deref().unwrap_or("never")
-    )
-}
-
-fn device_json(device: &DeviceSummary) -> Value {
-    json!({
-        "id": device.id.to_string(),
-        "name": device.name,
-        "platform": device.platform,
-        "lastSeenAt": device.last_seen_at,
-        "revokedAt": device.revoked_at,
     })
 }

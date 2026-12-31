@@ -473,7 +473,7 @@ pub(super) async fn subject(
 }
 
 /// The same, as the operator record keeps it.
-fn recorded_subject(
+pub(super) fn recorded_subject(
     org_id: Uuid,
     slug: &str,
     user_id: Option<Uuid>,

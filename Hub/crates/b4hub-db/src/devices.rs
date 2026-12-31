@@ -524,6 +524,25 @@ pub async fn list(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Vec<DeviceSumm
     Ok(devices)
 }
 
+/// Whose the org's device `device_id` is, its name, and whether it is revoked; `None` when the org
+/// has no such device.
+pub async fn owner_of(
+    db: &Db,
+    org_id: Uuid,
+    device_id: Uuid,
+) -> Result<Option<(Uuid, String, bool)>> {
+    let mut tx = db.tenant_tx(org_id).await?;
+    let found = sqlx::query_as(
+        "SELECT user_id, name, revoked_at IS NOT NULL FROM devices WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id)
+    .bind(device_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(found)
+}
+
 /// Revokes the device: deletes its token rows, sets `devices.revoked_at`, and withdraws the pairing
 /// codes it minted that are still unused. Uploaded history is kept. Idempotent.
 pub async fn revoke_self(db: &Db, org_id: Uuid, device_id: Uuid) -> Result<()> {
@@ -617,6 +636,24 @@ pub async fn end_session(db: &Db, token: &str) -> Result<()> {
         .execute(&db.pool)
         .await?;
     Ok(())
+}
+
+/// Ends every session of the user, as [`end_session`] ends one, and returns how many there were.
+/// The devices stay enrolled and unrevoked.
+pub async fn end_all_sessions(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<u64> {
+    // `device_tokens` has no row-level security, but `devices`, which says whose they are, does.
+    let mut tx = db.tenant_tx(org_id).await?;
+    let ended = sqlx::query(
+        "DELETE FROM device_tokens WHERE org_id = $1 AND device_id IN \
+             (SELECT id FROM devices WHERE org_id = $1 AND user_id = $2)",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(ended)
 }
 
 /// Records that the device was just seen. Callers throttle this (the service writes it at most
