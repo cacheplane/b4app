@@ -199,7 +199,7 @@ One new decision record, numbered at pull request time, that:
 
 ## What changes
 
-- **Hub database.** One migration: the per-thread numbers and served state, as tenant tables under forced row-level security with `ON DELETE CASCADE` to the organisation and a place in `ORG_TABLES`; a by-thread index on `displayItems`, which has none; the backfill of the numbers. With no entitlement set the backfill withholds nothing.
+- **Hub database.** One migration: the per-thread numbers and served state, as tenant tables under forced row-level security with `ON DELETE CASCADE` to the organisation and a place in `ORG_TABLES`; a by-thread index on `displayItems`, which has none. The first recompute, when the hub starts, fills the numbers (amended 2026-12-31: a backfill in the migration would hold the tables locked while it measured every transcript). With no entitlement set it withholds nothing.
 - **Hub core and db crates.** The served-set rule; maintaining the numbers; the decision in the push path and the daily pass; filtering in the feed and snapshot; the transcript read.
 - **Hub service.** The transcript endpoint and its error; the relay method and its limits; the operator commands.
 - **Mac.** Answering the relay method; ignoring the hub-written state.

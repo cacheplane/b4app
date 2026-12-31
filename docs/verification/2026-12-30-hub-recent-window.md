@@ -7,7 +7,7 @@ Run the gate on the test hub first, then on production when the owner approves. 
 ### Setup
 
 1. Before the deploy, note `elapsed_ms` on the `POST /v1/changes` lines in the hub log during a streaming reply.
-2. Deploy the hub with migration `0028` in a quiet window ([runbook 14](../../Infra/README.md#14-entitlements-usage-the-storage-ceiling-and-the-recent-window)).
+2. Deploy the hub with migration `0028` in a quiet window ([runbook 14](../../Infra/README.md#14-entitlements-usage-the-storage-ceiling-and-the-recent-window)). The migration measures no transcript; the first recompute fills the sizes. Run `b4hub window recompute` for every organisation and see it exit 0 with no `failed` line before any history entitlement is set.
 3. Update the Mac and the iPhone. Sign both in to a test account that has a pinned thread, several recent ones, and several last active before the limit to be used, one of them imported (no turns). Every thread opens on the phone with the Mac asleep.
 4. `b4hub window show --org <slug> --user <username>` prints both limits as unlimited and `threads withheld 0`.
 
@@ -26,7 +26,8 @@ Run the gate on the test hub first, then on production when the owner approves. 
 
 None has been taken.
 
-- The migration: `SELECT execution_time / 1e9 FROM _sqlx_migrations WHERE version = 28`, in seconds, its waits for locks included.
+- The migration: `SELECT execution_time / 1e9 FROM _sqlx_migrations WHERE version = 28`, in seconds, its waits for locks included. It builds one index on `displayItems` and measures no transcript.
+- The first recompute, which does: the time from the new instance's start to the last `corrected a thread's transcript bytes` line.
 - How long `b4hub window recompute --org <slug>` takes on the largest organisation. Pushes to it wait that long, once per instance on every deploy.
 - The size of `runtimeRequests.payload` and `backgroundTasks.details` against `displayItems` for one account. They are always served; if they are a large share, the window limits less than it seems.
 - Transcript bytes per account, from which to choose the limits. The 30 days and 1 GiB in the design are placeholders.

@@ -1,5 +1,5 @@
 //! Each thread's last activity and transcript size (`thread_window`): what the trigger and the
-//! push path record, the backfill, and which threads are then served, against a real PostgreSQL.
+//! push path record, the first recompute after the migration, and which threads are then served, against a real PostgreSQL.
 //! Run with `source <(./scripts/test-db.sh)` first; `#[sqlx::test]` creates one database per test.
 
 mod common;
@@ -242,8 +242,10 @@ async fn a_write_with_no_tenant_changes_nothing(pool: PgPool) {
     assert_eq!(numbers(&app, &d).await, before);
 }
 
+/// The migration measures nothing. Until the first recompute a thread's size is only what was
+/// written since, and afterwards it is exact and stays so.
 #[sqlx::test(migrations = false)]
-async fn backfill_matches_a_recount(pool: PgPool) {
+async fn the_first_recompute_fills_what_the_migration_left(pool: PgPool) {
     let (admin, app, d) = common::migrated_through_then_pushed(&pool, 27).await;
     // Beside the bare rows already there (a thread marked deleted, with nothing in it): a thread
     // with two turns, two requests and two items, one of each kind but the turns deleted, and a
@@ -290,6 +292,33 @@ async fn backfill_matches_a_recount(pool: PgPool) {
     tx.commit().await.unwrap();
 
     common::migrate_to_latest(&pool).await;
+    assert!(numbers(&app, &d).await.is_empty());
+
+    // Items stored before the migration are deleted, shrunk and moved, on threads with no row and
+    // then on ones with a size of nothing: no size goes below zero.
+    let stored = item_bytes(&admin, "two").await;
+    let quiet = json!("quiet");
+    for change in [
+        delete(1, "displayItems", "one"),
+        update(2, "displayItems", "two", "payload", Some(json!("less"))),
+        update(3, "displayItems", "two", "threadId", Some(quiet)),
+        update(4, "displayItems", "two", "threadId", Some(json!("busy"))),
+        delete(5, "displayItems", "two"),
+        item(6, "one", "busy", json!("text")),
+        item(7, "two", "busy", json!("more text")),
+    ] {
+        push(&app, &d, &[change]).await;
+        for thread in numbers(&app, &d).await {
+            assert!(thread.transcript_bytes >= 0, "{thread:?}");
+        }
+    }
+    assert_eq!(item_bytes(&admin, "two").await, stored);
+    sqlx::query("DELETE FROM thread_window WHERE thread_id = 'quiet'")
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    let recomputed = window::recompute(&app, d.org_id, now()).await.unwrap();
+    assert!(recomputed.transitions.is_empty());
 
     let transcript = item_bytes(&admin, "one").await + item_bytes(&admin, "two").await;
     let expected = |thread: &str, activity: String, bytes| ThreadNumbers {
@@ -305,6 +334,16 @@ async fn backfill_matches_a_recount(pool: PgPool) {
             expected("busy", at(5), transcript),
             expected("quiet", at(4), 0),
         ]
+    );
+    // Nothing is left to correct, and the trigger keeps an exact size exact.
+    push(&app, &d, &[delete(8, "displayItems", "one")]).await;
+    assert_eq!(
+        of(&app, &d, "busy").await.transcript_bytes,
+        item_bytes(&admin, "two").await
+    );
+    assert_eq!(
+        window::recompute(&app, d.org_id, now()).await.unwrap(),
+        Recomputed::default()
     );
     let unforced: Vec<String> = sqlx::query_scalar(
         "SELECT relname::text FROM pg_class WHERE relnamespace = 'public'::regnamespace \

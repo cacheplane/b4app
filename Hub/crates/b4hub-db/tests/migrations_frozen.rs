@@ -122,7 +122,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "0028_thread_window.sql",
-        "78a93f20c44a471f3511b10a7c3f8ef3a1150c8b6c26cee0908d629888501159",
+        "a13e5df8cfc6ea7ac70e5c155fb237132eb02edb4bf9612893eec6c8ccc15bd7",
     ),
 ];
 

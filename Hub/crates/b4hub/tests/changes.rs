@@ -1339,20 +1339,32 @@ async fn maintenance_pass_recomputes_every_orgs_window(pool: PgPool) {
         numbers[0].clone()
     };
     let right = bytes(users[0].1, users[0].2).await;
-    let drifted = sqlx::query("UPDATE thread_window SET transcript_bytes = 7")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(drifted.rows_affected(), 2);
+    // One org's thread has a wrong size, and the other's no row, as after migration 0028.
+    for (statement, org) in [
+        (
+            "UPDATE thread_window SET transcript_bytes = 7 WHERE org_id = $1",
+            users[0].1,
+        ),
+        ("DELETE FROM thread_window WHERE org_id = $1", users[1].1),
+    ] {
+        let changed = sqlx::query(statement)
+            .bind(org)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+    }
 
     let lines = |user: Uuid| logs.lines("user", &user.to_string());
     one_pass(&state, async || {
         users.iter().all(|(_, _, user)| !lines(*user).is_empty())
     })
     .await;
-    for (slug, org, user) in users {
-        let actual = bytes(org, user).await.transcript_bytes;
-        assert_ne!(actual, 7);
+    for ((slug, org, user), recorded) in users.into_iter().zip([7, 0]) {
+        let numbers = bytes(org, user).await;
+        let actual = numbers.transcript_bytes;
+        assert!(actual > 7);
+        assert_eq!(numbers.last_activity, right.last_activity);
         let lines = lines(user);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0]["level"], "WARN");
@@ -1360,7 +1372,7 @@ async fn maintenance_pass_recomputes_every_orgs_window(pool: PgPool) {
         assert_eq!(lines[0]["thread"], right.thread_id);
         assert_eq!(
             (&lines[0]["recorded"], &lines[0]["actual"]),
-            (&json!(7), &json!(actual))
+            (&json!(recorded), &json!(actual))
         );
     }
 }
