@@ -29,7 +29,7 @@ final class CardAnswerLayoutTests: XCTestCase {
       app.launchEnvironment["LAYOUT_CARD_GROWTH"] = "\(growthDuration)"
     }
     if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
-    app.launch()
+    app.launchQuietly()
     XCTAssertTrue(card(app, Self.approve).appears(within: 60), "The approval's card is not shown")
     return app
   }
@@ -211,7 +211,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     continueAfterFailure = false
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": "chip-fit", "LAYOUT_NOTICE": "healthy"]
-    app.launch()
+    app.launchQuietly()
     let fit = app.descendants(matching: .any)["fixture.chip-fit"].firstMatch
     XCTAssertTrue(fit.appears(within: 60))
     wait(within: 60, "Nothing was measured") { (fit.value as? String)?.isEmpty == false }
@@ -758,7 +758,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     app.launchEnvironment = [
       "LAYOUT_SCREEN": "states", "LAYOUT_NOTICE": "healthy", "LAYOUT_OPEN_AT_LAUNCH": id,
     ]
-    app.launch()
+    app.launchQuietly()
     XCTAssertTrue(app.navigationBars.staticTexts[title].appears(within: 60), "No thread opened")
     Thread.sleep(forTimeInterval: 1.5)
     return app

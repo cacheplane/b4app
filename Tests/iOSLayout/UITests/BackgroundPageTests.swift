@@ -26,7 +26,7 @@ final class BackgroundPageTests: XCTestCase {
         "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
       ]
     }
-    app.launch()
+    app.launchQuietly()
     return app
   }
 
@@ -356,7 +356,7 @@ final class BackgroundPageTests: XCTestCase {
       "LAYOUT_OPEN_AT_LAUNCH": first.0, "LAYOUT_OPEN_PAGE_AT_LAUNCH": "1",
     ]
     if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
-    app.launch()
+    app.launchQuietly()
     XCTAssertTrue(pageTitle(app).appears(within: 60), "The launch opens the Background page")
     XCTAssertTrue(element(app, "background-page").appears(within: 10))
     return app

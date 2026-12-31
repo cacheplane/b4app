@@ -243,6 +243,16 @@ class SimulatorWorkflowTests(unittest.TestCase):
         self.assertIn('set -euo pipefail\n          python3 Scripts/wait_layout_boot.py', workflow)
         self.assertIn('timeout-minutes: 120', workflow[job:setup])
 
+    def test_every_layout_test_launches_without_xcodes_copy_of_the_log(self):
+        # `launch()` alone has the fixture app write every log line to stderr as well, on the thread
+        # that answers XCTest (D-423).
+        plain = []
+        for path in sorted((ROOT / 'Tests/iOSLayout/UITests').glob('*.swift')):
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                if '.launch()' in line.split('//')[0]:
+                    plain.append(f'{path.name}:{number}')
+        self.assertEqual(plain, [], 'Use launchQuietly() (Waits.swift)')
+
     def test_the_wrapper_builds_and_tests_in_separate_runs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

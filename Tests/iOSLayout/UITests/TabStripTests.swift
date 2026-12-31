@@ -20,7 +20,7 @@ final class TabStripTests: XCTestCase {
         "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
       ]
     }
-    app.launch()
+    app.launchQuietly()
     return app
   }
 
@@ -69,7 +69,7 @@ final class TabStripTests: XCTestCase {
     app.launchArguments += [
       "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
     ]
-    app.launch()
+    app.launchQuietly()
     defer { app.terminate() }
     let title = app.navigationBars.staticTexts[first.1]
     XCTAssertTrue(title.appears(within: 60))
@@ -100,7 +100,7 @@ final class TabStripTests: XCTestCase {
       "LAYOUT_SCREEN": "tab-alert", "LAYOUT_NOTICE": "healthy", "LAYOUT_TAB_LARGE": "1",
       "LAYOUT_TABS": "thread-11,thread-12", "LAYOUT_TAB_DRAFTS": "multiline",
     ]
-    app.launch()
+    app.launchQuietly()
     XCTAssertTrue(element(app, "fixture.tabs-open").appears(within: 60))
     element(app, "tab-thread-11").tap()
     XCTAssertTrue(element(app, "tab-current").wait(for: \.label, toEqual: "Polish", timeout: 10))
@@ -147,7 +147,7 @@ final class TabStripTests: XCTestCase {
     app.launchEnvironment = [
       "LAYOUT_SCREEN": "tab-alert", "LAYOUT_NOTICE": "healthy", "LAYOUT_OPEN_ALERT": "1",
     ]
-    app.launch()
+    app.launchQuietly()
     XCTAssertTrue(element(app, "fixture.tabs-open").appears(within: 60))
     let alert = element(app, "tab-current")
     XCTAssertTrue(alert.isSelected)
@@ -190,7 +190,7 @@ final class TabStripTests: XCTestCase {
     app.launchEnvironment = [
       "LAYOUT_SCREEN": "tab-alert", "LAYOUT_NOTICE": "healthy", "LAYOUT_TABS": "thread-3,thread-2",
     ]
-    app.launch()
+    app.launchQuietly()
     XCTAssertTrue(element(app, "fixture.tabs-open").appears(within: 60))
     let hide = app.buttons["async-question-hide"]
     XCTAssertTrue(hide.appears(within: 10))
