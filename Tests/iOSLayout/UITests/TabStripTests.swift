@@ -54,7 +54,7 @@ final class TabStripTests: XCTestCase {
   }
 
   @MainActor private func back(_ app: XCUIApplication) {
-    app.navigationBars.buttons.element(boundBy: 0).tap()
+    tapBack(app)
     XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 30), "Back returns to the list")
   }
 

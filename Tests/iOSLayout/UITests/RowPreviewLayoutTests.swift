@@ -321,7 +321,7 @@ final class RowPreviewLayoutTests: XCTestCase {
     Thread.sleep(forTimeInterval: 1.5)
     shot(app, "covered-pressed")
     XCTAssertEqual(mark(app, "answers"), "0")
-    app.navigationBars.buttons.element(boundBy: 0).tap()
+    tapBack(app)
     XCTAssertTrue(card(app).appears(within: 20), "The card did not come back")
     XCTAssertFalse(card(app).label.contains(Self.waiting))
   }

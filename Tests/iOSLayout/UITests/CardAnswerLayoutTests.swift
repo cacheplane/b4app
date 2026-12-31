@@ -648,7 +648,7 @@ final class CardAnswerLayoutTests: XCTestCase {
           app.navigationBars.staticTexts[Self.finished].appears(within: 30), "No growth was owed")
         XCTAssertTrue(
           app.buttons["sidebar-tile-needYou"].disappears(within: 10), "The list is still on screen")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tapBack(app)
         XCTAssertTrue(card(app, Self.approve).appears(within: 30))
       }
       let motion = motion(app, since: mark)
@@ -723,7 +723,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     post("raise-approval")
     Thread.sleep(forTimeInterval: 2)
     XCTAssertEqual(reads(app), covered, "A brief was read under the thread")
-    app.navigationBars.buttons.element(boundBy: 0).tap()
+    tapBack(app)
     let raised = card(app, Self.working)
     XCTAssertTrue(raised.appears(within: 30), "The approval raised meanwhile is a card")
     wait("The list did not catch up") {
@@ -765,7 +765,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     Thread.sleep(forTimeInterval: 2)
     XCTAssertEqual(reads(app), coveredAgain, "A brief was read under the thread, narrowed again")
 
-    app.navigationBars.buttons.element(boundBy: 0).tap()
+    tapBack(app)
     let raised = card(app, Self.working)
     XCTAssertTrue(raised.appears(within: 30), "The approval raised meanwhile is a card")
     wait("The list did not catch up") {
@@ -824,7 +824,7 @@ final class CardAnswerLayoutTests: XCTestCase {
   }
 
   @MainActor private func back(_ app: XCUIApplication) {
-    app.navigationBars.buttons.element(boundBy: 0).tap()
+    tapBack(app)
   }
 
   /// Opens a thread from the list: one whose row is clear of the "New thread" field under it.
@@ -924,7 +924,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     let owed = owedGrowths(app)
     XCTAssertGreaterThanOrEqual(owed, 0, "The growths are not counted")
     let mark = uptime
-    app.navigationBars.buttons.element(boundBy: 0).tap()
+    tapBack(app)
     XCTAssertTrue(card(app, Self.approve).appears(within: 30))
     wait("The card does not say the longer ask") { card(app, Self.approve).label.contains("signed out") }
     let motion = motion(app, since: mark)

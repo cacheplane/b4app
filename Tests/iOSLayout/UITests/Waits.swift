@@ -59,6 +59,31 @@ extension XCUIElement {
   return last
 }
 
+/// Taps Back, `button` or the navigation bar's first one, and again if the app never heard the tap.
+///
+/// The first thread opened after a launch has a text field, so iOS makes its keyboard's window, which covers
+/// the screen, and for a moment that window can be given a touch meant for the app under it. Nothing hears
+/// that touch, and XCTest counts it as sent. The tap is made again only while the app's window has heard
+/// nothing since the first one, looked for over a second, since a busy app can hear a tap late.
+@MainActor func tapBack(
+  _ app: XCUIApplication, _ button: XCUIElement? = nil, file: StaticString = #filePath, line: UInt = #line
+) {
+  let button = button ?? app.navigationBars.buttons.element(boundBy: 0)
+  let heard = app.descendants(matching: .any)["fixture.touches-heard"].firstMatch
+  guard let before = heard.value as? String else {
+    return XCTFail("The app does not say what it has heard", file: file, line: line)
+  }
+  for _ in 0..<5 {
+    // Its middle: while that window is there XCTest can find no point to press, or one at the edge.
+    button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    for _ in 0..<4 {
+      pause(afterLookStartedAt: .now, atLeast: 0.25)
+      if heard.value as? String != before { return }
+    }
+  }
+  XCTFail("The app heard no tap on Back", file: file, line: line)
+}
+
 /// A swipe right that the system's Back takes from the content area: a slow drag from `fromX` to 95%
 /// of the screen's width at height `y`, in points.
 ///

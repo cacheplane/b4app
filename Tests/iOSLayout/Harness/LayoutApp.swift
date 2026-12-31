@@ -577,6 +577,7 @@ struct LayoutApp: App {
         .overlay(alignment: .topTrailing) {
           if screen.hasPrefix("background") { DrawnScreensMark(model: model).frame(width: 1, height: 1) }
         }
+        .overlay(alignment: .topTrailing) { TouchesHeardMark().frame(width: 1, height: 1) }
         .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
         .environment(\._accessibilityReduceMotion, reduceMotion)
