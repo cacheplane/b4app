@@ -834,9 +834,9 @@ What a rolling deploy looks like afterwards. ECS starts the new tasks first; eac
 
 Nothing is down at any point: each device reconnects about once per deploy, as before, and resumes from its cursor. Before D-172 the old task kept its users' claims until SIGTERM, so reconnects were refused for those 16 s and devices were offline 17 to 35 s. A task that crashes instead of draining keeps its users for up to 20 s (four heartbeats), after which the next link of each user is claimed by a live task; until then those devices see `409 relocated` and back off.
 
-### 14. Entitlements, usage and the storage ceiling
+### 14. Entitlements, usage, the storage ceiling and the recent window
 
-The hub counts the bytes it stores for each user and can refuse a Mac's pushes once its user reaches a ceiling ([D-424](../docs/decisions/D-424-hub-entitlements-and-metering.md)). **Until defaults are set, every account is unlimited and nothing is refused.** Setting defaults is an operator action on each hub, recorded in `docs/verification/`; it is never part of a deploy.
+The hub counts the bytes it stores for each user and can refuse a Mac's pushes once its user reaches a ceiling ([D-424](../docs/decisions/D-424-hub-entitlements-and-metering.md)). It can also limit an account's devices to its recent transcripts ([the recent window](#the-recent-window), [D-426](../docs/decisions/D-426-hub-recent-window.md)). **Until an entitlement is set, every account is unlimited and nothing is refused or withheld.** Setting defaults is an operator action on each hub, recorded in `docs/verification/`; it is never part of a deploy.
 
 Every command below runs in the admin task's `hub` container:
 
@@ -868,9 +868,9 @@ b4hub usage show --org <slug> --user <username>
 4. `elapsed_ms` on the `POST /v1/changes` lines in the hub log, before and after the deploy.
 5. How long one `b4hub usage recount --org <slug>` takes on the largest organisation.
 
-**Required before defaults are set or accounts grow:** the recount must skip organisations recounted recently. Today every instance recounts every organisation when it starts, holding each one's push lock while it does, so every deploy makes every organisation's pushes wait once per instance.
+**Required before defaults are set or accounts grow:** the recount must skip organisations recounted recently. Today every instance recounts every organisation when it starts, holding each one's push lock while it does, so every deploy makes every organisation's pushes wait once per instance. The recompute of the recent window follows each recount on the same terms, and the skip must cover it too.
 
-**Set the defaults.** They apply to every account with no assignment of its own or its org's, from its next request. Choose them from `usage top` on that hub, on test first, then on production once the owner approves. The numbers in the design (30 days, 1 GiB served, 25 GiB retained) are placeholders; do not set them unmeasured.
+**Set the defaults.** They apply to every account with no assignment of its own or its org's: `storage.retainedBytes` from its next request, the two history keys when its window is next decided ([below](#the-recent-window)). Choose them from `usage top` on that hub, on test first, then on production once the owner approves. The numbers in the design (30 days, 1 GiB served, 25 GiB retained) are placeholders; do not set them unmeasured.
 
 ```sh
 b4hub entitlements defaults show
@@ -878,7 +878,7 @@ b4hub entitlements defaults set --key storage.retainedBytes --value <bytes>
 b4hub entitlements defaults clear --key storage.retainedBytes
 ```
 
-`show` prints `<key> <value> <source>` for each key, where the source is `default` or, with none set, `fallback`. Only `storage.retainedBytes` is enforced today; `history.servedDays` and `history.servedBytes` are stored and reported to the apps.
+`show` prints `<key> <value> <source>` for each key, where the source is `default` or, with none set, `fallback`. `storage.retainedBytes` is the ceiling; `history.servedDays` and `history.servedBytes` are the recent window. Read [the recent window](#the-recent-window) before you set either.
 
 Never edit the setting (`default_entitlements` in `hub_settings`) by hand. A malformed value is not read as unlimited: it is an error, so `GET /v1/me` and every Mac push answer 500 until it is fixed. `defaults show` fails too, which is how to check. If one key's value is malformed, `defaults set` replaces it and `defaults clear` removes it. If the whole setting is not a JSON object, both refuse and leave it as it is, and no command repairs it: the row has to be corrected in SQL as the owner role.
 
@@ -928,3 +928,52 @@ It prints `corrected <org> <username> from <recorded> to <actual>` for each wron
 - The hub's own recount logs `corrected a user's stored bytes` at `WARN` for each correction, with `org`, `user`, `recorded` and `actual`, and `recounting stored bytes failed` at `ERROR` with `org` and `error`. In these two lines `org` is the slug, not the id. A correction nobody can explain by a migration or hand-written SQL means a write path is miscounting; investigate it. A failure can be an account deleted while it was being counted: that org is skipped until the next pass, so act only if it repeats.
 
 On a Compose host the same commands run through the `migrate` service, as for maintenance mode: `docker compose run --rm migrate usage top`.
+
+#### The recent window
+
+With `history.servedDays` or `history.servedBytes` set for an account, the hub serves its devices the transcripts of its pinned and recent threads only, and withholds the rest (`Hub/API.md`, *The recent window*). It deletes nothing: the threads stay listed, and the phone reads an older one from its Mac. No history entitlement is set on any hub. Set none on production until the owner says so.
+
+**The order.** Deploy the hub, update the Mac and the iPhone, and only then set a history entitlement. Nothing refuses an older build: there is no protocol raise for this. An older iPhone would show "No messages yet" for a withheld thread, and an older Mac cannot answer the phone's request for its history. The deploy alone withholds nothing. Before anyone but the owner has a device signed in to an account with a history entitlement, this has to be decided again (D-426).
+
+**Deploying migration 0028.** What is said of 0027 above holds for it too: a quiet window, test first, 10 seconds at most for each lock, a failure rolls back whole, and an image without it cannot be deployed as a rollback. It locks `threads`, `turns`, `displayItems` and `runtimeRequests` while it measures every transcript. How long that takes on a hosted hub's data has not been measured.
+
+**When a limit takes effect.** Setting, changing or removing an assignment or a default does not move the window by itself, and neither does an expiry. The window is decided in the user's next push, in the daily pass, or at once by:
+
+```sh
+b4hub window recompute --org <slug>          # every org without --org
+```
+
+- It recomputes each thread's numbers from the rows, decides again and prints `corrected <org> <username> <thread id> from <recorded> to <actual>` for each wrong transcript size, `changed <org> <username>: <n> now served, <n> now withheld` for each user with a change, then `<n> changed, <n> corrected`. An org that fails prints `failed <org>: <error>`, the others still run, and the command exits 1.
+- It holds the organisation's push lock while it reads every transcript, as the recount does. The time on a large one has not been measured, so prefer `--org` and a quiet moment.
+- The daily pass does the same after the recount, for every organisation on every instance, also when an instance starts, so on every deploy. It is how a thread leaves the window by age, so one can be served for up to a day past its limit. It logs `corrected a thread's transcript bytes` at `WARN`, with `org` (the slug), `user`, `thread`, `recorded` and `actual`, and `recomputing the recent window failed` at `ERROR`. It does not log which threads changed.
+- Neither wakes a device's open long-poll. A device that is polling sees the change at its next poll, 25 seconds later at most.
+
+**See what an account is served.**
+
+```sh
+b4hub window show --org <slug> --user <username>
+b4hub window show --org <slug> --user <username> --thread <thread id>
+```
+
+Without `--thread` it prints the two limits as `<key> <value> <source>`, then `threads served <n>`, `threads withheld <n>` (deleted threads included) and `bytes served <n> of <limit>`. With `--thread` it prints one of:
+
+| Answer | Meaning |
+| --- | --- |
+| `served` | Devices get its transcript. |
+| `withheld: deleted` | The thread is deleted. |
+| `withheld: outside the days` | It is not pinned and was last active before `history.servedDays`. |
+| `withheld: does not fit the size` | What the threads before it left of `history.servedBytes` is too small for it. |
+| `withheld` | It is withheld, but the rule would serve it now, so there is no reason to give. The second line below always follows. |
+
+The first word is the state devices follow. When it and the rule disagree, because a limit, a pin or the time changed since the last decision, a second line says so: `out of date: now <served, or withheld and why>; the next push or recompute will change it`. When the thread is stored as served, the first line is then just `served`. Threads are named by id only. A thread the window has no row for is an error (`no thread <id> for user ...`).
+
+**The live gate.** Not run on any hub. Run it on the test hub, then on production when the owner approves, before setting a history default there, and fill in [its record](../docs/verification/2026-12-30-hub-recent-window.md), which has the setup and the numbers to take. Use a test account with an updated Mac and iPhone.
+
+1. A phone that holds every transcript, after the account gets a small window, ends holding only the window.
+2. An older thread loads from the Mac, and with the Mac asleep shows the notice that says where its history is.
+3. Sending in an older thread brings its transcript back to the phone.
+4. Pinning an older thread that fits does the same.
+5. Removing the assignment restores every transcript.
+6. `elapsed_ms` on the `POST /v1/changes` lines during a streaming reply is not measurably worse than before the deploy.
+
+The 30 days and 1 GiB in the design are placeholders. Measure on the hub first, then choose.

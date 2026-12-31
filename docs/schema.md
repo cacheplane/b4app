@@ -1,6 +1,6 @@
 # Schema
 
-Written on 2026-12-15 from the migrations up to: coordinator `0019` (registry `0002`), hub `0024`, mirror schema 13; brought up to hub `0025` on 2026-12-16; hub `0027` added on 2026-12-30 (`0026`, pairing receipts and device revisions, is not described here). Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
+Written on 2026-12-15 from the migrations up to: coordinator `0019` (registry `0002`), hub `0024`, mirror schema 13; brought up to hub `0025` on 2026-12-16; hub `0027` and `0028` and mirror schema 15 added on 2026-12-30 (`0026`, pairing receipts and device revisions, is not described here). Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
 
 There are three stores:
 
@@ -228,10 +228,10 @@ Neither table feeds the change log. Exports and pre-migration backups exclude bo
 ### How migrations are applied
 
 - `b4hub migrate` runs sqlx's embedded migrator (`sqlx::migrate!()`, ledger `_sqlx_migrations`) as the owner, then creates or updates the `b4hub_app` role (SCRAM verifier only) and grants it `SELECT, INSERT, UPDATE, DELETE` on all tables and default privileges for later ones, revoking writes on `_sqlx_migrations` and `hub_settings`, and inserts and updates on `entitlement_assignments`. `0018` runs through a guard (`migrate/environment_history.rs`).
-- sqlx stores each applied migration's checksum and refuses a database whose applied migration has changed. D-178: never edit a migration once it is on `main`; `Hub/crates/b4hub-db/tests/migrations_frozen.rs` pins the SHA-256 of every file and fails on a change, a removal, or an unpinned new file. All 27 are pinned.
+- sqlx stores each applied migration's checksum and refuses a database whose applied migration has changed. D-178: never edit a migration once it is on `main`; `Hub/crates/b4hub-db/tests/migrations_frozen.rs` pins the SHA-256 of every file and fails on a change, a removal, or an unpinned new file. All 28 are pinned.
 - Numbers have gaps in history only (branches claimed numbers in parallel; several migrations' comments say so); sqlx applies whatever the ledger lacks, in order.
 - `0018` to `0024` reached production with `hub-v0.6.0` on 2026-12-14 UTC (`docs/verification/2026-12-13-hub-v0-6-0-on-production.md`); `hub-v0.5.2` ended at `0017`. `0025` reached production with `hub-v0.7.0` on 2026-12-16 UTC (`docs/verification/2026-12-16-hub-v0-7-0-on-production.md`).
-- A migration that changes synced rows, including one that only adds a column to a synced table, must end by recomputing `user_usage` for the rows it touched (see "Entitlements and usage" below).
+- A migration that changes synced rows, including one that only adds a column to a synced table, must end by recomputing `user_usage` for the rows it touched (see "Entitlements and usage" below), and `thread_window` for the threads they belong to (see "The recent window").
 
 ### Tenancy and row-level security
 
@@ -276,7 +276,7 @@ The mirrored tables hold the Mac's synced rows, with the Mac's quoted camelCase 
 | `connections` | `id` | `0002` | `environmentId` (`0004` as `projectId`, renamed `0018`), `models` (`0017`), `commands` (`0021`), `peerProfile`, `agentId`, `protocolRetiredAt`, `protocolRetiredReason` (`0024`). No `authMode` or `authHeaderName`: auth stays on the Mac |
 | `threads` | `id` | `0002` | `environmentId`, `readTurnId` (`0003`; renamed `0018`), `userDeletedAt` (`0011`), `model`, `permission` (`0017`), `tasksSeenAt` text null (`0025`; phone-writable, clocked) |
 | `turns` | `id` | `0002` | `openWork` integer null, `origin` text null (`0023`); index `turns_by_thread` (`org_id`, `user_id`, `threadId`) (`0013`) |
-| `displayItems` | `id` | `0002` | none |
+| `displayItems` | `id` | `0002` | index `displayItems_by_thread` (`org_id`, `threadId`) (`0028`) |
 | `runtimeRequests` | `id` | `0002` | index `runtimeRequests_by_thread` (`0013`) |
 | `backgroundTasks` | `id` | `0025` | `threadId`, `turnId`, `displayItemId`, `parentTaskId`, `runtime`, `kind`, `nativeId`, `stopHandle`, `status`, `endReason`, `title`, `details` jsonb, `stopRequestedAt`, `startedAt`, `endedAt`, `updatedAt`; indexes `backgroundTasks_by_user` and `backgroundTasks_by_thread`. Mac-written only; the same migration widens `notifications_sent.kind` to `request`, `turn` or `task` |
 | `drafts` | `threadId` | `0002` | none |
@@ -306,6 +306,22 @@ The hub's defaults are not in a table of their own: they are the `default_entitl
 
 `0027` begins with `SET LOCAL lock_timeout = '10s'`: it locks every mirrored table, and waiting behind a long statement would hold up all sync on that table. A lock not granted in that time fails the migration, which rolls back whole.
 
+#### The recent window
+
+Migration `0028` (D-426).
+
+| Table | Migrations | Columns and keys | What a row is |
+| --- | --- | --- | --- |
+| `thread_window` | `0028` | `org_id` FK `orgs` ON DELETE CASCADE; `user_id` FK `users` ON DELETE CASCADE; `thread_id` text (no FK to `threads`); `last_activity` text not null default `''`; `transcript_bytes` bigint not null default 0; `served` boolean not null default true; `changed_seq` bigint null. PK (`org_id`, `thread_id`); indexes `thread_window_by_user` (`org_id`, `user_id`), `thread_window_withheld` (the same, WHERE NOT `served`) and `thread_window_changed` (`org_id`, `changed_seq`) WHERE `changed_seq IS NOT NULL`. RLS | what decides whether a thread's transcript is served, and the decision. The hub's own: neither synced nor metered. A thread with no row is served |
+
+- `last_activity` is the newest of the thread's `createdAt`, its latest turn's `updatedAt` (greatest `createdAt`, then `id`) and its requests' greatest `updatedAt`, compared as text (`COLLATE "C"`) and never parsed. Deleted turns and requests do not count. The push path writes it (`b4hub-db/src/window.rs`, `refresh_activity`). Empty means unknown, which the rule counts as just inside the days.
+- `transcript_bytes` is `b4hub_row_bytes` summed over the thread's `displayItems` rows that are not deleted. `window_item`, an `AFTER INSERT OR UPDATE ... FOR EACH ROW` trigger on `displayItems` (`b4hub_window_item()`), keeps it in the writing transaction.
+- `served` is what pulls, snapshots and `GET /v1/threads/{id}/transcript` follow. `changed_seq` is the number of its last change, from the sequence behind `changes.hub_seq`, so a pull reports it in order with the feed; it is null for a thread that was never withheld. Both are written only under the org's push lock (`decide`), in each push and in the daily `recompute`.
+
+**The rule for later migrations.** Like the metering trigger, `window_item` does nothing when `b4hub.org_id` is not set. A migration that changes `displayItems` rows or columns must end by recomputing `transcript_bytes` for the threads it touched, and one that changes `threads`, `turns` or `runtimeRequests` rows must end by recomputing `last_activity`, as `0028`'s own backfill does. The daily `recompute`, which every instance also runs when it starts, is the backstop: it corrects both and logs each wrong `transcript_bytes`.
+
+`0028` also begins with `SET LOCAL lock_timeout = '10s'`. It locks `threads`, `turns`, `displayItems` and `runtimeRequests` until its backfill commits.
+
 #### Notifications
 
 | Table | Migrations | Columns and keys | What a row is |
@@ -327,12 +343,12 @@ The hub's defaults are not in a table of their own: they are the `default_entitl
 
 ### How migrations are applied
 
-- `MirrorSchema.migrations` is an ordered list of statement lists keyed by the `PRAGMA user_version` each leaves behind; the current version is the last one, 13 (background tasks, `threads.tasksSeenAt` and `syncState.snapshotOwed`).
+- `MirrorSchema.migrations` is an ordered list of statement lists keyed by the `PRAGMA user_version` each leaves behind; the current version is the last one, 15: 13 added background tasks, `threads.tasksSeenAt` and `syncState.snapshotOwed`, 14 `questionDismissals`, and 15 `threadWindow`.
 - `MirrorStore.prepare` (`MirrorMigrations.swift`) runs the pending versions inside `BEGIN IMMEDIATE` transactions and sets `user_version`: versions up to 11 in one, with foreign keys on (version 7's renames rely on SQLite rewriting foreign keys), then the rest in another with foreign keys off (version 12 rebuilds `connections`), which runs `PRAGMA foreign_key_check` and fails on any bad reference.
 - A file newer than the build, or a migration that fails, raises `needsRebuild(outboxEmpty:)`. A rebuild (only offered when the outbox is empty) deletes the file and starts fresh at the current version, carrying over only the link and the highest `deviceSeq` issued, so the phone keeps its device and never reuses a sequence number; the rows come back from the snapshot.
 - The same D-178 rule applies in spirit: a version's statements are never changed once shipped; a change is a new version. No test pins them by hash.
 
-### Tables (after version 13)
+### Tables (after version 15)
 
 All tables are `STRICT`. Booleans are `INTEGER` 0 or 1 with a CHECK; JSON is `TEXT`. `ownerDeviceId` is the mirror's own column (the device of the row's latest insert), never set by a change.
 
@@ -353,6 +369,8 @@ All tables are `STRICT`. Booleans are `INTEGER` 0 or 1 with a CHECK; JSON is `TE
 | `columnClocks` | 2, 7 | `table`, `rowId`, `column`, `hlc`; PK (`table`, `rowId`, `column`) | same shape as the Mac's |
 | `outbox` | 2, 7 | `deviceSeq` INTEGER PK; `hlc`; `table`; `rowId`; `op` CHECK `insert`/`update` (the phone never deletes); `column` null; `value` null (JSON) | the phone's equivalent of the Mac's `changes`, holding only its own unsent edits |
 | `syncState` | 1, 2, 13 | one row (`id` = 1): `cursor` (the hub feed position), `link` (JSON `MirrorLink`: hub URL, device id and name, `tokenRef`, org, user), `lastDeviceSeq` (high-water mark), `refusedUploads`, `snapshotOwed` (13: set for a file upgraded after it pulled, until `applySnapshot` succeeds) | the Mac keeps this in `hubLink` |
+| `questionDismissals` | 14 | `requestId` PK, `threadId`, `createdAt` | dismissals of Codex questions waiting for the Mac to take them. Local, never synced |
+| `threadWindow` | 15 | `threadId` PK FK `threads` CASCADE; `served`, `hasTranscript` INTEGER not null; `fetchOwed` INTEGER not null default 0 | one row for each thread whose transcript is not all here: withheld by the hub (`served` 0), or served again and still to be fetched (`fetchOwed` 1). No row means the transcript is the mirror's. The row goes when the fetch ends. Written from the hub's `window`, never put in `outbox`; a snapshot replaces it |
 | `undecodableRows` | 1, 7 | `table`, `rowId`; PK both | rows this build cannot decode, for diagnostics |
 
 The Mac-only tables (`localServers`, `settings`, `usageReadings`, `tokenUsage`, `threadDeletes`, `appFolders`, `hubLink`, the `protocol*` tables) have no mirror.
@@ -364,6 +382,8 @@ The Mac-only tables (`localServers`, `settings`, `usageReadings`, `tokenUsage`, 
 **Mac to hub.** The trigger writes every change to the Mac's `changes`. `HubSync` sends unsynced rows in `seq` order through `SyncFilter` (`Sources/Coordinator/HubSync/SyncFilter.swift`), which drops non-synced tables, blanks `authReference`, `localServerId` and `target` on a `connections` insert and never sends updates of them or of `authMode`/`authHeaderName`, hashes a `nativeScope` containing `/` to `scope:<16 hex>`, and truncates payloads over 1 MiB. The hub appends to its `changes` (idempotent on `device_id`, `device_seq`), applies each change to its mirrored table if the parent exists and, for clocked columns, if the clock is greater, and answers `acceptedThrough`; the Mac then marks those rows `synced`.
 
 **Hub to devices.** Both the Mac (`HubPull`) and the phone pull `GET /v1/changes?after=<cursor>` by `hub_seq`; the Mac keeps its cursor in `hubLink.cursor`, the phone in `syncState.cursor`. The Mac applies remote changes with `b4app.replaying = 'on'` (so they are not logged again) under the remote-apply lock, merging clocked columns against `columnClocks`. A cursor below `org_sync_horizons.horizon` gets `410 resync_required` and restores from `GET /v1/snapshot`.
+
+**The recent window.** Pulls and snapshots leave out the `displayItems` of a thread that `thread_window` does not serve, and say so in `window` (`Hub/API.md`, *The recent window*). The phone then deletes its copy, and fetches it from `GET /v1/threads/{id}/transcript` once the thread is served again. The Mac ignores `window`: it holds every transcript. What a phone reads of a withheld thread from the Mac (`thread.history`) is written to no store.
 
 **Phone to hub.** The phone writes its edits to its rows and to `outbox` (only the columns in `SyncColumns.phoneWritable`: on `threads` `title`, `pinned`, `archived`, `readTurnId`, `userDeletedAt`, `model`, `permission`, `tasksSeenAt`; `environments.name`; all of `drafts`; all of `viewSettings`), pushes them with `deviceSeq`, and the hub refuses any other column (`column_not_writable`, `Hub/crates/b4hub-core/src/writable.rs`).
 
