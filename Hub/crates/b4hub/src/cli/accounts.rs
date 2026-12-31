@@ -1,0 +1,275 @@
+//! The `accounts` operator commands: which accounts exist, which one a person means, and what the
+//! hub holds for it. No output carries a credential, only that a way to sign in exists.
+
+use b4hub_db::accounts::{self, IdentitySummary, Principal, Suspension};
+use b4hub_db::devices::{self, DeviceSummary};
+use b4hub_db::directory::{self, Account};
+use b4hub_db::{entitlements, usage, Db};
+use clap::builder::RangedU64ValueParser;
+use clap::Subcommand;
+use serde_json::{json, Value};
+
+use super::entitlements::{
+    account, describe_value, find_org, on_one_line, unknown_user, value_json, AccountArgs,
+};
+use super::operator::Operator;
+use super::{parse_non_empty, parse_slug, CliError, Report};
+
+/// The most accounts `find` prints.
+const FIND_LIMIT: usize = 50;
+
+#[derive(Debug, Subcommand)]
+pub enum AccountsAction {
+    /// Print the accounts, newest first.
+    List {
+        /// Org slug; every org when omitted.
+        #[arg(long, value_parser = parse_slug)]
+        org: Option<String>,
+        /// How many accounts to print.
+        #[arg(long, default_value_t = 50,
+              value_parser = RangedU64ValueParser::<usize>::new().range(1..))]
+        limit: usize,
+    },
+    /// Print the accounts a text identifies, newest first, at most 50.
+    Find {
+        /// Part of an email address, username, display name, org slug or name, or device name, in
+        /// any case; or the whole id of a user, org or device.
+        #[arg(value_parser = parse_non_empty)]
+        text: String,
+    },
+    /// Print an account: its sign-in methods, devices, usage, entitlements, and any suspension.
+    Show(AccountArgs),
+}
+
+/// Runs an `accounts` command and returns what it prints. The commands that only read ignore the
+/// `operator`.
+pub async fn run_accounts(
+    action: AccountsAction,
+    db: &Db,
+    _operator: Option<&Operator>,
+) -> Result<Report, CliError> {
+    match action {
+        AccountsAction::List { org, limit } => {
+            let org_id = match org {
+                Some(slug) => Some(find_org(db, &slug).await?),
+                None => None,
+            };
+            let accounts = directory::list(db, org_id, limit).await?;
+            Ok(Report {
+                text: describe_accounts(&accounts),
+                json: json!({ "accounts": accounts_json(&accounts) }),
+            })
+        }
+        AccountsAction::Find { text } => {
+            // One more than is printed, to know whether there are more.
+            let mut accounts = directory::find(db, &text, FIND_LIMIT + 1).await?;
+            let truncated = accounts.len() > FIND_LIMIT;
+            accounts.truncate(FIND_LIMIT);
+            let mut text = describe_accounts(&accounts);
+            if truncated {
+                text.push_str(&format!("\nshowing the first {FIND_LIMIT}"));
+            }
+            Ok(Report {
+                text,
+                json: json!({ "accounts": accounts_json(&accounts), "truncated": truncated }),
+            })
+        }
+        AccountsAction::Show(args) => show(db, &args).await,
+    }
+}
+
+async fn show(db: &Db, args: &AccountArgs) -> Result<Report, CliError> {
+    let (org_id, user_id) = account(db, args).await?;
+    let who = directory::account(db, org_id, user_id)
+        .await?
+        .ok_or_else(|| unknown_user(&args.org, &args.user))?;
+    let suspension = accounts::suspension(db, org_id, user_id).await?;
+    let identities = accounts::list_identities(db, Principal { org_id, user_id }).await?;
+    let devices = devices::list(db, org_id, user_id).await?;
+    let usage = usage::usage(db, org_id, user_id).await?;
+    let effective = entitlements::effective(db, org_id, user_id).await?;
+
+    let mut lines = vec!["account:".to_string()];
+    lines.extend(
+        [
+            format!("org {} ({})", who.org_slug, who.org_name),
+            format!("username {}", who.username),
+            format!("display name {}", who.display_name),
+            format!("email {}", email(&who).unwrap_or("-")),
+            format!("created {}", who.created_at),
+            format!("user id {user_id}"),
+            format!("org id {org_id}"),
+        ]
+        .map(indented),
+    );
+    lines.push(describe_suspension(suspension.as_ref()));
+    push_section(
+        &mut lines,
+        "sign-in:",
+        identities.iter().map(describe_identity),
+    );
+    push_section(&mut lines, "devices:", devices.iter().map(describe_device));
+    let stored = format!("storedBytes {}", usage.stored_bytes);
+    push_section(&mut lines, "usage:", [stored]);
+    let values = effective
+        .iter()
+        .map(|e| describe_value(e.key, e.allowance, e.source));
+    push_section(&mut lines, "entitlements:", values);
+
+    Ok(Report {
+        text: lines.join("\n"),
+        json: json!({
+            "org": who.org_slug,
+            "orgName": who.org_name,
+            "username": who.username,
+            "displayName": who.display_name,
+            "email": email(&who),
+            "createdAt": who.created_at,
+            "orgId": org_id.to_string(),
+            "userId": user_id.to_string(),
+            "suspended": suspension.is_some(),
+            "suspension": suspension.map(|s| json!({
+                "at": s.at,
+                "reason": s.reason,
+                "byOrg": s.by_org,
+            })),
+            "signIn": identities.iter().map(identity_json).collect::<Vec<_>>(),
+            "devices": devices.iter().map(device_json).collect::<Vec<_>>(),
+            "usage": {
+                "storedBytes": usage.stored_bytes,
+                "recountedAt": usage.recounted_at,
+            },
+            "entitlements": effective
+                .iter()
+                .map(|e| value_json(e.key, e.allowance, e.source))
+                .collect::<Vec<_>>(),
+        }),
+    })
+}
+
+/// The account's own email address, when it has one.
+fn email(account: &Account) -> Option<&str> {
+    Some(account.email.as_str()).filter(|email| !email.is_empty())
+}
+
+fn describe_accounts(accounts: &[Account]) -> String {
+    if accounts.is_empty() {
+        return "no accounts".to_string();
+    }
+    let lines: Vec<String> = accounts.iter().map(describe_account).collect();
+    lines.join("\n")
+}
+
+fn describe_account(account: &Account) -> String {
+    let created = account.created_at.split('T').next().unwrap_or_default();
+    let mut line = format!(
+        "{}/{}  {}  {created}",
+        account.org_slug,
+        account.username,
+        email(account).unwrap_or("-")
+    );
+    if account.suspended {
+        line.push_str("  suspended");
+    }
+    if let Some(matched) = &account.matched {
+        line.push_str(&format!("  matched: {matched}"));
+    }
+    on_one_line(&line)
+}
+
+fn accounts_json(accounts: &[Account]) -> Vec<Value> {
+    accounts
+        .iter()
+        .map(|account| {
+            json!({
+                "org": account.org_slug,
+                "orgName": account.org_name,
+                "username": account.username,
+                "displayName": account.display_name,
+                "email": email(account),
+                "createdAt": account.created_at,
+                "suspended": account.suspended,
+                "matched": account.matched,
+                "orgId": account.org_id.to_string(),
+                "userId": account.user_id.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// A line of a section; a section's heading is the only line that is not indented.
+fn indented(line: String) -> String {
+    format!("  {}", on_one_line(&line))
+}
+
+fn push_section(lines: &mut Vec<String>, heading: &str, entries: impl IntoIterator<Item = String>) {
+    lines.push(heading.to_string());
+    let before = lines.len();
+    lines.extend(entries.into_iter().map(indented));
+    if lines.len() == before {
+        lines.push("  none".to_string());
+    }
+}
+
+fn describe_suspension(suspension: Option<&Suspension>) -> String {
+    let Some(Suspension { at, reason, by_org }) = suspension else {
+        return "suspended: no".to_string();
+    };
+    let cause = if *by_org { " by org" } else { "" };
+    on_one_line(&format!("suspended: since {at} ({reason}){cause}"))
+}
+
+/// The email address of an Apple ID. A passkey's `name` is what its device called it.
+fn apple_email(identity: &IdentitySummary) -> Option<&str> {
+    match identity.kind.as_str() {
+        "apple" => identity.name.as_deref(),
+        _ => None,
+    }
+}
+
+fn describe_identity(identity: &IdentitySummary) -> String {
+    let email = apple_email(identity)
+        .map(|email| format!("  {email}"))
+        .unwrap_or_default();
+    format!(
+        "{}  {}{email}  created {}  last used {}",
+        identity.id,
+        identity.kind,
+        identity.created_at,
+        identity.last_used_at.as_deref().unwrap_or("never")
+    )
+}
+
+fn identity_json(identity: &IdentitySummary) -> Value {
+    json!({
+        "id": identity.id.to_string(),
+        "kind": identity.kind,
+        "appleEmail": apple_email(identity),
+        "createdAt": identity.created_at,
+        "lastUsedAt": identity.last_used_at,
+    })
+}
+
+fn describe_device(device: &DeviceSummary) -> String {
+    let revoked = match device.revoked_at {
+        Some(_) => "  revoked",
+        None => "",
+    };
+    format!(
+        "{}  {}  {}  last seen {}{revoked}",
+        device.id,
+        device.name,
+        device.platform,
+        device.last_seen_at.as_deref().unwrap_or("never")
+    )
+}
+
+fn device_json(device: &DeviceSummary) -> Value {
+    json!({
+        "id": device.id.to_string(),
+        "name": device.name,
+        "platform": device.platform,
+        "lastSeenAt": device.last_seen_at,
+        "revokedAt": device.revoked_at,
+    })
+}

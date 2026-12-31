@@ -10,6 +10,7 @@ pub mod accounts;
 pub mod ceremonies;
 pub mod changes;
 pub mod devices;
+pub mod directory;
 pub mod entitlements;
 pub mod instances;
 pub mod migrate;

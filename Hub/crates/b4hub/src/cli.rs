@@ -1,6 +1,5 @@
 //! Command line, environment settings, and the commands (`serve`, `migrate`, `seed`, `enroll`,
-//! `prune`, `maintenance`, `entitlements`, `usage`,
-//! `window`, `operator`).
+//! `prune`, `maintenance`, `accounts`, `entitlements`, `usage`, `window`, `operator`).
 //!
 //! A missing or malformed setting is a [`ConfigError`] that names the setting and never echoes
 //! its value (the database URLs carry passwords); `main` prints it on one line and exits 2.
@@ -29,11 +28,13 @@ use crate::maintenance;
 use crate::push::{ApnsConfig, ApnsSender, PushError, PushSender, SpoolSender};
 use crate::serve::{self, AppState};
 
+mod accounts;
 mod entitlements;
 mod operator;
 mod report;
 mod window;
 
+pub use accounts::{run_accounts, AccountsAction};
 pub use entitlements::{run_entitlements, run_usage, EntitlementsAction, UsageAction};
 pub use operator::{operator, run_operator, Operator, OperatorAction};
 pub use report::Report;
@@ -95,6 +96,12 @@ pub enum Command {
     Maintenance {
         #[command(subcommand)]
         action: MaintenanceAction,
+    },
+    /// List accounts, find the one a person means, and show what the hub holds for it (connects with
+    /// DATABASE_ADMIN_URL).
+    Accounts {
+        #[command(subcommand)]
+        action: AccountsAction,
     },
     /// Read and change what accounts are allowed (connects with DATABASE_ADMIN_URL).
     Entitlements {
@@ -606,6 +613,11 @@ pub async fn run(cli: Cli, settings: &Settings) -> Result<(), CliError> {
         Command::Protocol { action } => {
             let db = Db::connect(&settings.admin_url()?).await?;
             print(run_protocol(action, &db).await, json)
+        }
+        Command::Accounts { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            let operator = operator(cli.operator.as_deref(), settings).ok();
+            print(run_accounts(action, &db, operator.as_ref()).await, json)
         }
         Command::Entitlements { action } => {
             let db = Db::connect(&settings.admin_url()?).await?;

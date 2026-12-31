@@ -443,10 +443,13 @@ pub(super) async fn find_org(db: &Db, slug: &str) -> Result<Uuid, CliError> {
 }
 
 async fn find_user(db: &Db, org_id: Uuid, slug: &str, username: &str) -> Result<Uuid, CliError> {
-    let reason = || format!("no user {username} in org {slug}");
-    Ok(orgs::find_user(db, org_id, username)
+    orgs::find_user(db, org_id, username)
         .await?
-        .ok_or_else(|| ConfigError::new("--user", reason()))?)
+        .ok_or_else(|| unknown_user(slug, username))
+}
+
+pub(super) fn unknown_user(slug: &str, username: &str) -> CliError {
+    ConfigError::new("--user", format!("no user {username} in org {slug}")).into()
 }
 
 pub(super) async fn account(db: &Db, args: &AccountArgs) -> Result<(Uuid, Uuid), CliError> {
