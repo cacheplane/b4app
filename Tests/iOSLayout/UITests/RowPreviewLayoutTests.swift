@@ -259,11 +259,12 @@ final class RowPreviewLayoutTests: XCTestCase {
 
   /// An answer pressed while the list holds its cards', another card having just come. A touch waits until
   /// the app is still, so the finger is on Deny before the card comes, and lifts within the second. When it
-  /// lifts is a loaded Mac's to say, but the card comes back as it does, which the harness writes down: only
-  /// a try that shows it within the second is judged, and each one after it is timed by the last.
+  /// lifts is a loaded Mac's to say, but the harness writes it down, as it does when the new card was drawn:
+  /// only a try that shows it soon after that is judged, and each one after it is timed by the last. When the
+  /// row's own card came back says nothing of it: a press just before the new card is sent, and drawn after.
   @MainActor func testAnAnswerPressedAsTheListChangesIsNotSent() throws {
     var late: [String] = []
-    var wait = 1.6
+    var wait = 1.3
     for _ in 0..<5 {
       let app = launch()
       hideCard(app)
@@ -275,25 +276,26 @@ final class RowPreviewLayoutTests: XCTestCase {
       }
       deny.press(forDuration: 1.5)
       var cameAt: Double?
-      var pressedAt: Double?
+      var liftedAt: Double?
       self.wait("A card did not come") {
-        let log = mark(app, "card-button-log")
-        cameAt = drawn("thread-5", in: log, after: began)
-        pressedAt = drawn("thread-1", in: log, after: began)
-        return cameAt != nil && pressedAt != nil
+        cameAt = drawn("thread-5", in: mark(app, "card-button-log"), after: began)
+        liftedAt = Double(mark(app, "touch-lifted")).map { $0 / 1000 }.flatMap { $0 > began ? $0 : nil }
+        return cameAt != nil && liftedAt != nil
       }
-      guard let came = cameAt, let pressed = pressedAt else { return }
-      guard came < pressed, pressed < came + 0.9 else {
-        late.append("\(pressed - came)")
-        wait = max(wait + pressed - came - 0.45, 0)
+      guard let came = cameAt, let lifted = liftedAt else { return }
+      // The hold began a little before the card was drawn, and the press is judged a little after the finger
+      // lifts, so the end of the second is not used.
+      guard came < lifted, lifted < came + 0.6 else {
+        late.append("\(lifted - came)")
+        wait = max(wait + lifted - came - 0.3, 0)
         continue
       }
-      XCTAssertEqual(mark(app, "answers"), "0", "Pressed \(pressed - came) s after the card came")
-      XCTAssertTrue(card(app).exists, "The card did not come back")
+      XCTAssertEqual(mark(app, "answers"), "0", "Pressed \(lifted - came) s after the card came")
+      XCTAssertTrue(card(app).appears(within: 10), "The card did not come back")
       XCTAssertFalse(card(app).label.contains(Self.waiting))
       return
     }
-    throw XCTSkip("No finger lifted within the second the list holds its answers: \(late)")
+    throw XCTSkip("No finger lifted soon after the new card was drawn: \(late)")
   }
 
   /// When a button of the thread's card was first drawn after a time, both on this Mac's clock.

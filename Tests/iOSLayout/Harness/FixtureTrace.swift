@@ -305,6 +305,8 @@ private final class TouchLog: UIGestureRecognizer {
 @MainActor @Observable final class LiftedTouch {
   static let shared = LiftedTouch()
   private(set) var after = ""
+  /// When the last touch lifted, on the clock of the cards' button log. Not observed: a touch draws nothing.
+  @ObservationIgnored private(set) var at: TimeInterval?
   @ObservationIgnored private var isAsked = false
   @ObservationIgnored private var changed: ContinuousClock.Instant?
 
@@ -317,6 +319,7 @@ private final class TouchLog: UIGestureRecognizer {
   }
 
   func lifted() {
+    at = ProcessInfo.processInfo.systemUptime
     guard let changed else { return }
     after = String(format: "%.3f", (ContinuousClock.now - changed) / .seconds(1))
   }
