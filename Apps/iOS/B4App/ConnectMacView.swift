@@ -10,7 +10,7 @@ import WorkspaceUI
 ///
 /// - **Scan the code** (primary, hidden without a camera) opens the scanner; what it reads goes the
 ///   way every pairing link goes (`onScan`).
-/// - **Get the Mac app** copies `https://<site>/app/download` and reads "Copied" for two seconds.
+/// - **Get the Mac app** copies `https://<site>/app` and reads "Copied" for two seconds.
 /// - **Help** opens `https://<site>/app/help/iphone` in an `SFSafariViewController` sheet.
 struct ConnectMacView: View {
   let onScan: () -> Void

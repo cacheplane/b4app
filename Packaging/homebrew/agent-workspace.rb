@@ -9,7 +9,7 @@ cask "agent-workspace" do
   url "https://github.com/cacheplane/b4app/releases/download/mac-v#{version}/Agent-Workspace-#{version}.zip"
   name "Agent Workspace"
   desc "Workspace for Codex, Claude Code, and B4 agent conversations"
-  homepage "https://b4.run/app/download"
+  homepage "https://b4.run/app"
 
   livecheck do
     url :url

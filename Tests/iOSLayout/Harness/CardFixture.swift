@@ -4,6 +4,7 @@ import Synchronization
 import WorkspaceClient
 import WorkspaceProtocol
 import WorkspaceSync
+import notify
 
 @testable import WorkspaceUI
 
@@ -285,6 +286,9 @@ nonisolated final class CountedTransport: LocalThreadTransport {
 
   private func write(_ threadId: String, _ title: String, _ state: String, at time: TimeInterval) {
     log.append("\(Int(time * 1000)) \(threadId) \(state) \(title)")
+    if threadId == "thread-1", title == "Deny", state == "enabled" {
+      notify_post("com.cacheplane.b4app.layout.deny-enabled")
+    }
   }
 }
 
