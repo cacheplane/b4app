@@ -19,6 +19,7 @@ The owner's reason: restrict access without a paid plan, and never lose data. La
 - **Pinned threads count against the size.** They are exempt from the days, not from the budget. Pinned threads are served first, then recent ones newest first.
 - **A thread is on the phone whole or not at all.** Nothing is cut mid-thread.
 - **No support for older builds.** The only devices in the field are the owner's. Breaking changes are allowed.
+- **No new protocol version.** The window ships on client protocol 2; the hub and the apps are built together.
 - **The hub keeps the list of served threads** (approach A below).
 
 ## Goals
@@ -175,13 +176,14 @@ A new relay method, read-only, added to the allowlist on the hub and the Mac. Th
 
 ### Protocol
 
-This is protocol 3. A phone below it would show "No messages yet" for a withheld transcript, and a Mac below it cannot answer the relay method.
+There is no new protocol version. The owner's direction (2026-12-30): stay on client protocol 2, breaking changes included, because the hub and both apps are built and released together and the only devices in the field are the owner's.
 
-No compatibility path is built. The order on each hosted hub is: deploy the hub, update the apps, raise the protocol floor to 3, and only then set either history entitlement. Until an entitlement is set nothing is withheld, so the deploy by itself changes nothing. The runbook states this order and refuses nothing automatically; it is an operator sequence.
+What that means in practice:
 
-Both hosted hubs are at a minimum of 2 today: the test hub, and production since 2026-12-21 (`docs/verification/2026-12-21-production-hub-protocol.md`, `docs/compatibility.md`). The agent-protocol path that a minimum of 2 turns on is therefore already active on both, and raising to 3 turns on nothing else. Two lines in `docs/milestones.md` still say production is at 1; they are stale and are corrected in this project's docs change. Raising the minimum is irreversible and was done on production with the service drained; the runbook follows that record.
-
-`ClientProtocol::SUPPORTED` is also used as "what a protocol-2 target requires" in relay admission (`b4hub/src/relay/admission.rs`); raising it to 3 needs those two meanings separated.
+- Nothing refuses an app build that predates the window. Such a phone would show "No messages yet" for a withheld transcript, and such a Mac would not answer the history request. Both are accepted for the owner's own devices.
+- The protection is the order of operations, which the runbook states: deploy the hub, update the Mac and the iPhone, and only then set either history entitlement. Until an entitlement is set nothing is withheld, so the deploy by itself changes nothing for any build.
+- The new relay method, the transcript endpoint and the hub-written state are additions to protocol 2. A Mac that does not know the method refuses it through its existing allowlist, and the phone shows that as the history being unavailable, not as an empty thread.
+- Before anyone other than the owner has a device signed in with a history entitlement set, this needs revisiting: at that point an old build is someone else's, and a version raise or a capability check is the way to refuse it. That is outside this project.
 
 ### Operator commands
 
@@ -199,9 +201,9 @@ One new decision record, numbered at pull request time, that:
 
 - **Hub database.** One migration: the per-thread numbers and served state, as tenant tables under forced row-level security with `ON DELETE CASCADE` to the organisation and a place in `ORG_TABLES`; a by-thread index on `displayItems`, which has none; the backfill of the numbers. With no entitlement set the backfill withholds nothing.
 - **Hub core and db crates.** The served-set rule; maintaining the numbers; the decision in the push path and the daily pass; filtering in the feed and snapshot; the transcript read.
-- **Hub service.** The transcript endpoint and its error; the relay method and its limits; protocol 3; the operator commands.
-- **Mac.** Answering the relay method; ignoring the hub-written state; protocol 3.
-- **iPhone.** Removing a withdrawn transcript; fetching an available one and owing it on failure; the three states; loading through the relay; protocol 3.
+- **Hub service.** The transcript endpoint and its error; the relay method and its limits; the operator commands.
+- **Mac.** Answering the relay method; ignoring the hub-written state.
+- **iPhone.** Removing a withdrawn transcript; fetching an available one and owing it on failure; the three states; loading through the relay.
 - **Docs.** `Hub/API.md`, `docs/schema.md`, the runbook in `Infra/README.md`, the decision record, `docs/milestones.md`.
 - **Unchanged.** Metering, the ceiling, sign-in, `/v1/me`, Terraform, the Helm chart and Compose files.
 
