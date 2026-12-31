@@ -1,0 +1,10 @@
+## 2026-12-30: The import journey keeps its typed text
+
+`recentsAndProjects` (`ImportJourneyTests`) once lost the unconfirmed Japanese text in its search field, right after a Command-Return. The fault was in the test; the app is unchanged, and no check or time limit was loosened.
+
+- **Cause:** SwiftUI uses one field editor for the text fields of every window in the process. The suite's other test ran at the same time in a sheet of its own. When that sheet focused its search field it took the editor, which committed the first test's marked text. Holding the first test until the other sheet took the focus gave the same failure at the same check. That the recorded run overlapped in this way is inferred: its log shows both tests running at that moment.
+- **The app:** with one window, marked search text survived scans, previews, messages, selection and provider changes, a review, and another window opening and closing. Text could be lost only if a window in the background focused a field while the owner composed in another. No path in the import sheet does that; other screens were not checked.
+- **Fix:** the suite runs its tests one at a time. A suite that focuses a SwiftUI text field must not run beside it, and none in the discovery batch does.
+- **Its preview:** repeated runs under heavy load also failed on the three seconds a Codex preview has, as `aSessionChosenWhileAnotherIsReadHasItsPreview` had. Both tests now use `PromptPreview`, which starts no process.
+- **Runs:** the suite passed 5 of 5 times alone, and `recentsAndProjects` passed in 5 of 5 runs of the discovery batch, four tests wide on a Mac busy with other work.
+- **Seen and not settled:** in those batches `claudePreviewSurvivesSlowAccountChecks`, `browsingNeverAdoptsAndOwnershipTracksTheCurrentThread`, `knownWriterSurvivesPreviewShutdownTimeout` and `movingOnStopsThePreviewBeingRead` each failed once where a preview was expected in time. Three tests of `SidebarActionsTests` failed in the last three batches, and in the same way on main without this change; the Mac's real pointer resting over their windows is the likely cause, not a proven one.
