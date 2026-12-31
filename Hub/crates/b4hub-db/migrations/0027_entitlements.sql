@@ -61,7 +61,8 @@ DECLARE
     delta bigint;
 BEGIN
     -- No tenant set means a migration or an operator statement: uncounted by rule; such a writer
-    -- recomputes usage itself, and the daily recount is the backstop.
+    -- recomputes usage itself, and the recount, run at every instance start and then daily, is
+    -- the backstop.
     IF NULLIF(current_setting('b4hub.org_id', true), '') IS NULL THEN
         RETURN NULL;
     END IF;
