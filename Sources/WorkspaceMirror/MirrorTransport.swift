@@ -1045,7 +1045,7 @@ public final class MirrorTransport: LocalThreadTransport {
   }
 
   /// The `message.completed` that ends an item's live text in the model, carrying the item as last
-  /// known; nil when the item is not known.
+  /// known and marked `unfinished`, because the item may go on; nil when the item is not known.
   private func cleared(_ native: String, threadId: String, state: State) -> AdapterEvent? {
     let overlay = state.overlays[threadId]
     let known =
@@ -1054,7 +1054,8 @@ public final class MirrorTransport: LocalThreadTransport {
     guard let known, let payload = try? JSONValue(encoding: known) else { return nil }
     return AdapterEvent(
       kind: .messageCompleted, connectionId: overlay?.connectionId ?? "", threadId: threadId,
-      turnId: known.turnId, nativeIds: ["itemId": native], payload: ["displayItem": payload])
+      turnId: known.turnId, nativeIds: ["itemId": native],
+      payload: ["displayItem": payload, "unfinished": true])
   }
 
   /// `payload` with `fields` set; a nil value removes the key.

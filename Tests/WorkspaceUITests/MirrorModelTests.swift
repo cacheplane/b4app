@@ -595,13 +595,21 @@ extension MirrorModelTests {
     /// Answers the next request with items of these sequences; returns its `before`.
     @discardableResult func answer(_ sequences: [Int], next: Int? = nil) async throws -> Int? {
       let request = try await request()
-      let page = ThreadHistoryPage(items: sequences.map(MirrorModelTests.old), next: next)
+      try answer(request.id, sequences, next: next)
+      return request.params.before
+    }
+
+    func answer(_ id: String, _ sequences: [Int], next: Int? = nil) throws {
+      try answer(id, items: sequences.map(MirrorModelTests.old), next: next)
+    }
+
+    func answer(_ id: String, items: [DisplayItem], next: Int?) throws {
+      let page = ThreadHistoryPage(items: items, next: next)
       let bytes = try JSONCoding.encoder.encode(page)
       let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
       let answer = ThreadHistoryChunk.Result(
         total: bytes.count, offset: 0, chunk: bytes.base64EncodedString(), digest: digest)
-      socket.deliver(.reply(id: request.id, result: try JSONValue(encoding: answer)))
-      return request.params.before
+      socket.deliver(.reply(id: id, result: try JSONValue(encoding: answer)))
     }
 
     func refuse(_ code: ErrorCode, _ details: JSONValue? = nil) async throws {
@@ -898,6 +906,201 @@ extension MirrorModelTests {
     try await older.answer([1])
     await next.value
     #expect(older.ids == ["old-1", "old-5", "old-6", "item-9"])
+    await model.disconnect()
+  }
+
+  // MARK: Reading the newest page again
+
+  /// thread-1 open with items 5 and 6 of its history read, and older ones left.
+  private func loadedOlder() async throws -> Older {
+    let older = try await older()
+    await older.model.openThread(id: "thread-1")
+    try await older.answer([5, 6], next: 5)
+    try await waitUntil("loaded") { older.model.remoteHistory == .loaded(more: true) }
+    return older
+  }
+
+  private func dropMac(_ older: Older) async throws {
+    older.presence(online: false)
+    try await waitUntil("offline") { older.model.hostPhase(deviceId: "mac-1") != .connected }
+  }
+
+  /// Reads that ended, so a read nobody asked for would show as a pending request.
+  private func expectNoRead(_ older: Older) async throws {
+    for _ in 0..<50 { await Task.yield() }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(older.model.historyTask == nil)
+  }
+
+  private func turn(_ status: TurnStatus, id: String = "turn-live") -> Turn {
+    Turn(
+      id: id, threadId: "thread-1", operationId: "op-\(id)", status: status,
+      createdAt: "2026-10-01T10:00:00.000Z")
+  }
+
+  private func turnEvent(_ kind: EventKind, _ turn: Turn) throws -> RelayMessage {
+    .event(
+      AdapterEvent(
+        kind: kind, connectionId: "conn-1", threadId: "thread-1", turnId: turn.id,
+        payload: ["turn": try JSONValue(encoding: turn)]))
+  }
+
+  @Test func theNewestPageIsReadAgainWhenTheMacReturns() async throws {
+    let older = try await loadedOlder()
+    let model = older.model
+    older.socket.deliver(try itemEvent(.messageCompleted, agent("live")))
+    try await waitUntil("the live item") { older.ids == ["old-5", "old-6", "item-9"] }
+    try await dropMac(older)
+    older.presence(online: true)
+    #expect(try await older.answer([6, 7, 8], next: 6) == nil)
+    try await waitUntil("the missed items") {
+      older.ids == ["old-5", "old-6", "old-7", "old-8", "item-9"]
+    }
+    // Still loaded, so nothing above the reader's place changed, and older pages go on from where they were.
+    #expect(model.remoteHistory == .loaded(more: true) && model.loadedHistory?.next == 5)
+    // Presence said again is not a return.
+    older.presence(online: true)
+    try await expectNoRead(older)
+    let next = Task { await model.loadOlderHistory() }
+    #expect(try await older.answer([1]) == 5)
+    await next.value
+    #expect(older.ids == ["old-1", "old-5", "old-6", "old-7", "old-8", "item-9"])
+    await model.disconnect()
+  }
+
+  /// The phone's own link dropped (the app was suspended) and is back.
+  @Test func theNewestPageIsReadAgainWhenTheLinkReturns() async throws {
+    let older = try await loadedOlder()
+    let model = older.model
+    let link = { (state: HubLinkStatus.State, hosts: [HostPresence]) in
+      model.apply(try AdapterEvent.hostPresence(hosts: hosts, link: state))
+    }
+    try link(.connecting, [])
+    #expect(model.hostPhase(deviceId: "mac-1") == .unknown && model.historyTask == nil)
+    try link(.connected, [HostPresence(deviceId: "mac-1", name: Self.macName, online: true)])
+    #expect(try await older.answer([6, 7], next: 6) == nil)
+    try await waitUntil("the missed item") { older.ids == ["old-5", "old-6", "old-7"] }
+    try await expectNoRead(older)
+    await model.disconnect()
+  }
+
+  @Test func theNewestPageIsReadAgainWhenATurnEnds() async throws {
+    let older = try await loadedOlder()
+    let model = older.model
+    older.socket.deliver(try turnEvent(.turnStateChanged, turn(.running)))
+    older.socket.deliver(try itemEvent(.messageCompleted, agent("live")))
+    try await waitUntil("the live item") { older.ids == ["old-5", "old-6", "item-9"] }
+    try await expectNoRead(older)
+    older.socket.deliver(try turnEvent(.turnFinished, turn(.terminal)))
+    #expect(try await older.answer([7], next: 7) == nil)
+    try await waitUntil("the missed item") { older.ids == ["old-5", "old-6", "old-7", "item-9"] }
+    // The same end told again, and the read that follows a turn's end, ask for nothing more.
+    older.socket.deliver(try turnEvent(.turnFinished, turn(.terminal)))
+    await model.openThread(id: "thread-1")
+    try await expectNoRead(older)
+    #expect(older.ids == ["old-5", "old-6", "old-7", "item-9"])
+    await model.disconnect()
+  }
+
+  /// More was missed than one page holds: the pages between are read before any is shown.
+  @Test func aGapOfSeveralPagesIsClosed() async throws {
+    let older = try await loadedOlder()
+    try await dropMac(older)
+    older.presence(online: true)
+    #expect(try await older.answer([11, 12], next: 11) == nil)
+    #expect(try await older.answer([9, 10], next: 9) == 11)
+    #expect(older.ids == ["old-5", "old-6"])
+    #expect(try await older.answer([7, 8], next: 7) == 9)
+    try await waitUntil("the missed items") { older.ids == (5...12).map { "old-\($0)" } }
+    #expect(older.model.loadedHistory?.next == 5)
+    try await expectNoRead(older)
+    await older.model.disconnect()
+  }
+
+  /// One read at a time: what happens during one asks for one more after it, however often it happens.
+  @Test func triggersDuringAReadAskForOneMore() async throws {
+    let older = try await loadedOlder()
+    try await dropMac(older)
+    older.presence(online: true)
+    let request = try await older.request()
+    for id in ["turn-a", "turn-b"] {
+      older.socket.deliver(try turnEvent(.turnFinished, turn(.terminal, id: id)))
+    }
+    try await waitUntil("the turns") {
+      older.model.detail?.turns.filter { ["turn-a", "turn-b"].contains($0.id) }.count == 2
+    }
+    try older.answer(request.id, [6, 7], next: 6)
+    #expect(try await older.answer([7, 8], next: 7) == nil)
+    try await waitUntil("the second read") { older.ids == ["old-5", "old-6", "old-7", "old-8"] }
+    try await expectNoRead(older)
+    await older.model.disconnect()
+  }
+
+  /// A read again that fails keeps the pages, says so, and Retry reads the newest page, not an older one.
+  @Test func aFailedReadAgainIsRetriedFromTheNewestPage() async throws {
+    let older = try await loadedOlder()
+    let model = older.model
+    try await dropMac(older)
+    older.presence(online: true)
+    try await older.refuse(.rateLimited)
+    try await waitUntil("the failure") { model.remoteHistory == .unavailable(RelayCopy.historyFailed) }
+    #expect(older.ids == ["old-5", "old-6"])
+    try await expectNoRead(older)
+    let retry = Task { await model.loadOlderHistory() }
+    #expect(try await older.answer([6, 7], next: 6) == nil)
+    await retry.value
+    #expect(older.ids == ["old-5", "old-6", "old-7"] && model.remoteHistory == .loaded(more: true))
+    await model.disconnect()
+  }
+
+  /// An older page asked for during a read again comes after it.
+  @Test func anOlderPageWaitsForAReadAgain() async throws {
+    let older = try await loadedOlder()
+    try await dropMac(older)
+    older.presence(online: true)
+    let request = try await older.request()
+    let next = Task { await older.model.loadOlderHistory() }
+    for _ in 0..<20 { await Task.yield() }
+    try older.answer(request.id, [6, 7], next: 6)
+    #expect(try await older.answer([4], next: 4) == 5)
+    await next.value
+    #expect(older.ids == ["old-4", "old-5", "old-6", "old-7"])
+    await older.model.disconnect()
+  }
+
+  /// A message that had only begun when the link dropped, and ended meanwhile: the Mac's copy is the whole
+  /// one. A completed live item still wins over a page's.
+  @Test(arguments: [false, true])
+  func theMacsCopyEndsAMessageThatWasCutShort(whileStreaming: Bool) async throws {
+    let older = try await loadedOlder()
+    let model = older.model
+    var begun = agent("beg")
+    older.socket.deliver(try itemEvent(.messageStarted, begun))
+    if whileStreaming { older.socket.deliver(delta("begun and")) }
+    let done = DisplayItem(
+      id: "item-10", threadId: "thread-1", nativeItemId: "native-10", role: .assistant,
+      type: "agentMessage", payload: ["text": "live"], sequence: 10, provenance: .live)
+    older.socket.deliver(try itemEvent(.messageCompleted, done))
+    try await waitUntil("the live items") { older.ids == ["old-5", "old-6", "item-9", "item-10"] }
+    if whileStreaming {
+      older.socket.deliver(.streamGap(threadId: "thread-1"))
+      try await waitUntil("the gap") { !model.streams.isStreaming("native-9") }
+    }
+    try await dropMac(older)
+    older.presence(online: true)
+    begun.payload = ["text": "begun and ended"]
+    var stale = done
+    stale.payload = ["text": "stale"]
+    let request = try await older.request()
+    try older.answer(request.id, items: [begun, stale], next: 9)
+    #expect(try await older.answer([7, 8], next: 7) == 9)
+    let texts = {
+      model.detail?.items.suffix(2).map { $0.payload["text"]?.stringValue }
+    }
+    try await waitUntil("the whole message") { texts() == ["begun and ended", "live"] }
+    // Reading the thread again keeps both.
+    await model.openThread(id: "thread-1")
+    #expect(texts() == ["begun and ended", "live"])
     await model.disconnect()
   }
 

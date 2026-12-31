@@ -6,6 +6,9 @@ import WorkspaceProtocol
 /// outside an account's window out of what it serves, and `thread.read` says so (`ThreadHistoryState`).
 /// The model then reads the open thread's pages through the relay, the newest first. They are held here
 /// and in `detail.items`, never stored, and are let go when another thread is selected.
+///
+/// What ends on the Mac while the phone does not hear it is in neither the mirror nor the live events, so
+/// the newest page is read again when the Mac can be reached after it could not, and when a turn ends.
 extension WorkspaceModel {
   /// The open thread's history as read from its Mac.
   public enum RemoteHistory: Equatable, Sendable {
@@ -25,9 +28,18 @@ extension WorkspaceModel {
     var next: Int?
   }
 
-  /// Reads the next older page of the open thread, or the newest when none is read yet. Returns when the
-  /// read has ended; a read already out is waited for, not repeated.
+  /// Reads the next older page of the open thread, or the newest when none is read yet or it is owed
+  /// again. Returns when the read has ended; a read already out is waited for, not repeated, except that an
+  /// older page comes after a read again of the newest, which shows no sign that it is out.
   public func loadOlderHistory() async {
+    let id = selectedThreadId
+    var waited = false
+    while case .loaded = remoteHistory, let reread = historyTask {
+      waited = true
+      await reread.value
+      guard selectedThreadId == id else { return }
+    }
+    if waited, case .unavailable = remoteHistory { return }
     startHistory()
     await historyTask?.value
   }
@@ -37,7 +49,26 @@ extension WorkspaceModel {
     guard read.history != .local, read.thread.id == selectedThreadId, let loadedHistory else {
       return read.items
     }
-    return Self.merged(loadedHistory.items, under: read.items)
+    return shown(loadedHistory.items, under: read.items)
+  }
+
+  /// The pages with the live items over them. An item heard only to begin may have gone on unheard, so the
+  /// Mac's copy of it is the newer one.
+  private func shown(_ pages: [DisplayItem], under live: [DisplayItem]) -> [DisplayItem] {
+    let read = Set(pages.map(\.id))
+    return Self.merged(
+      pages, under: live.filter { !unfinishedItems.contains($0.id) || !read.contains($0.id) })
+  }
+
+  /// Follows whether the end of a live item was heard.
+  func noteUnfinished(_ item: DisplayItem, _ event: AdapterEvent) {
+    guard item.threadId == selectedThreadId else { return }
+    let ended = event.kind == .messageCompleted || event.kind == .toolCompleted
+    if ended, event.payload["unfinished"]?.boolValue != true {
+      unfinishedItems.remove(item.id)
+    } else {
+      unfinishedItems.insert(item.id)
+    }
   }
 
   /// Follows what a read of the open thread, already shown, says about its history. `retrying` also reads
@@ -60,16 +91,35 @@ extension WorkspaceModel {
     historyTask?.cancel()
     historyTask = nil
     loadedHistory = nil
+    newestHistoryOwed = false
     if remoteHistory != .none { remoteHistory = .none }
   }
 
-  /// Presence changed: history that could not be read is read once its Mac comes online.
+  /// Presence changed: once the open thread's Mac can be reached again, by its own return or that of the
+  /// phone's link, history that could not be read is read, and history that was is brought up to date.
   func readHistoryIfMacReturned() {
     guard let detail, detail.thread.id == selectedThreadId, detail.history == .onMac else { return }
     let online = hostPhase(for: detail.thread) == .connected
     let returned = online && !historyMacOnline
     historyMacOnline = online
-    if returned, case .unavailable = remoteHistory { startHistory() }
+    if returned { readNewestHistory() }
+  }
+
+  /// The open thread's turns changed from `before`: when one ended, some of what it did may not have been
+  /// heard.
+  func readHistoryIfATurnEnded(since before: [Turn]) {
+    guard let detail, detail.history == .onMac else { return }
+    let ended = Set(before.lazy.filter { $0.status == .terminal }.map(\.id))
+    if detail.turns.contains(where: { $0.status == .terminal && !ended.contains($0.id) }) {
+      readNewestHistory()
+    }
+  }
+
+  /// Reads the newest page again: now, after the read that is out, or once the Mac can be reached.
+  private func readNewestHistory() {
+    guard let detail, remoteHistory != .none else { return }
+    newestHistoryOwed = true
+    if hostPhase(for: detail.thread) == .connected { startHistory() }
   }
 
   /// Whether the open thread's Mac was read to the start of the thread and held no messages.
@@ -109,44 +159,84 @@ extension WorkspaceModel {
     }
   }
 
+  /// Starts a read of the newest page when none is held or it is owed again, else of the next older one.
+  /// One read is out at a time.
   private func startHistory() {
     guard historyTask == nil, let client, let detail, detail.thread.id == selectedThreadId,
       detail.history == .onMac
     else { return }
-    let before = loadedHistory?.next
-    guard loadedHistory == nil || before != nil else { return }
-    remoteHistory = .loading
+    let again = loadedHistory != nil && newestHistoryOwed
+    let before = again ? nil : loadedHistory?.next
+    guard loadedHistory == nil || again || before != nil else { return }
+    newestHistoryOwed = false
+    // Pages that are shown stay as they are while the newest is read again.
+    if case .loaded = remoteHistory, again {} else { remoteHistory = .loading }
     let thread = detail.thread
-    let online = hostPhase(for: thread) == .connected
-    historyMacOnline = online
+    let newestHeld = again ? loadedHistory?.items.map(\.sequence).max() : nil
+    historyMacOnline = hostPhase(for: thread) == .connected
     historyTask = Task { [weak self] in
       let result: Result<ThreadHistoryPage, any Error>
       do {
         result = .success(
-          try await client.request(
-            ThreadHistory.self, ThreadHistory.Params(threadId: thread.id, before: before),
-            options: RequestOptions(timeout: Self.relayTimeout(for: .threadHistory))))
+          try await Self.readPages(of: thread.id, before: before, downTo: newestHeld, from: client))
       } catch {
         result = .failure(error)
       }
       // Cancelled: `forgetRemoteHistory` has let go of this read, and another may be out by now.
       guard let self, !Task.isCancelled else { return }
       self.historyTask = nil
+      let owedMeanwhile = self.newestHistoryOwed && self.hostPhase(for: thread) == .connected
       switch result {
       case .success(let page):
-        self.loadedHistory = LoadedHistory(
-          items: Self.merged(page.items, under: self.loadedHistory?.items ?? []), next: page.next)
-        self.patchItems(of: thread.id) { Self.merged(page.items, under: $0) }
-        self.remoteHistory = .loaded(more: page.next != nil)
+        self.hold(page, asNewest: before == nil, of: thread.id)
+        self.remoteHistory = .loaded(more: self.loadedHistory?.next != nil)
+        if owedMeanwhile { self.startHistory() }
       case .failure(let error):
+        if again { self.newestHistoryOwed = true }
         self.remoteHistory = .unavailable(
           Self.historyFailure(WorkspaceError.from(error), name: self.macName(of: thread)))
         // The connection was replaced, or the Mac came online, while this read was out: it says nothing
         // about them, and whatever they start was held back by it.
         let replaced = self.client != nil && self.client !== client
-        if replaced || (!online && self.hostPhase(for: thread) == .connected) { self.startHistory() }
+        if replaced || owedMeanwhile { self.startHistory() }
       }
     }
+  }
+
+  /// One page, or with `held`, the newest sequence held, as many as it takes to reach it, as one: pages
+  /// that left a gap would hide that messages are missing.
+  private static func readPages(
+    of threadId: String, before: Int?, downTo held: Int?, from client: WorkspaceClient
+  ) async throws -> ThreadHistoryPage {
+    var whole = ThreadHistoryPage(items: [], next: before)
+    while true {
+      let page = try await client.request(
+        ThreadHistory.self, ThreadHistory.Params(threadId: threadId, before: whole.next),
+        options: RequestOptions(timeout: relayTimeout(for: .threadHistory)))
+      try Task.checkCancellation()
+      if let next = page.next, let last = whole.next, next >= last {
+        throw WorkspaceError(.protocolInvalid, "The Mac's pages do not go back.")
+      }
+      whole = ThreadHistoryPage(items: page.items + whole.items, next: page.next)
+      guard let held, let next = page.next, next > held + 1 else { return whole }
+    }
+  }
+
+  /// Takes a page in and shows it. The newest one says all there is from its first item on; what is held
+  /// before that stays.
+  private func hold(_ page: ThreadHistoryPage, asNewest: Bool, of threadId: String) {
+    let held = loadedHistory?.items ?? []
+    var items = Self.merged(page.items, under: held)
+    var next = page.next
+    if asNewest, !held.isEmpty {
+      let older = page.next.map { first in held.filter { $0.sequence < first } } ?? []
+      items = Self.merged(older, under: page.items)
+      if !older.isEmpty { next = loadedHistory?.next }
+    }
+    loadedHistory = LoadedHistory(items: items, next: next)
+    // What is shown and is not a page's own copy was heard live.
+    let copies = Dictionary(held.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+    patchItems(of: threadId) { shown(items, under: $0.filter { copies[$0.id] != $0 }) }
   }
 
   /// Only a Mac that was not reached is waited for. One that refused, or whose answer could not be read,
