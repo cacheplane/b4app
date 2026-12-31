@@ -1,46 +1,33 @@
-//! Per-owner limits on project heads and retained source objects. Project
-//! prefixes differ even when two projects store the same source digest.
+//! Per-owner limits on project heads and retained source objects. The limits
+//! are Hub entitlements and the totals are kept by the schema's triggers. Two
+//! projects storing the same source digest each count it.
 use super::{database, Locked, Scope};
 use crate::{capture::File, Account, Service};
 use axum::{extract::State, http::StatusCode, Json};
 use b4hub::error::ApiError;
+use b4hub_core::entitlements::{Allowance, PROJECTS_COUNT, PROJECTS_RETAINED_BYTES};
+use b4hub_db::entitlements::effective_in;
 use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
-use uuid::Uuid;
 
-const PROJECTS: i64 = 32;
-const BYTES: i64 = 128 * 1024 * 1024;
-
-async fn retained(
+/// The owner's allowance for `key`, read in the caller's transaction.
+async fn allowance(
     tx: &mut Transaction<'_, Postgres>,
     account: &Account,
-    candidate: Option<Uuid>,
-    files: &[File],
-) -> Result<(i64, i64), ApiError> {
+    key: &'static str,
+) -> Result<Allowance, ApiError> {
     let d = account.device;
-    // Bill an object once across all revisions of a project, including
-    // rollbacks. A pause before the first upload counts as an empty head.
-    sqlx::query_as(
-        "WITH heads AS (
-             SELECT project_id FROM b4projects.projects WHERE org_id=$1 AND owner_id=$2
-             UNION SELECT $3::uuid WHERE $3 IS NOT NULL
-         ), manifests AS (
-             SELECT project_id,files FROM b4projects.revisions WHERE org_id=$1 AND owner_id=$2
-             UNION ALL SELECT $3,$4::jsonb
-         ), objects AS (
-             SELECT project_id,f->>'sha256',max((f->>'size')::integer) AS size
-             FROM manifests, LATERAL jsonb_array_elements(files) f
-             GROUP BY project_id,f->>'sha256'
-         )
-         SELECT (SELECT count(*) FROM heads),COALESCE(sum(size),0) FROM objects",
-    )
-    .bind(d.org_id)
-    .bind(d.user_id)
-    .bind(candidate)
-    .bind(sqlx::types::Json(files))
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(database)
+    effective_in(tx, d.org_id, d.user_id, key)
+        .await
+        .map_err(|_| ApiError::internal())
+}
+
+/// Whether `total` is past the limit. Ending exactly on it is allowed.
+fn exceeds(total: i64, allowance: Allowance) -> bool {
+    match allowance {
+        Allowance::Unlimited => false,
+        Allowance::Limit(limit) => i64::try_from(limit).is_ok_and(|limit| total > limit),
+    }
 }
 
 impl Scope {
@@ -60,9 +47,33 @@ impl Scope {
                 .await
                 .map_err(database)?;
         }
-        let (count, bytes) =
-            retained(&mut lock.tx, &self.account, Some(self.project), files).await?;
-        if count > PROJECTS || bytes > BYTES {
+        // Refuse only what the request adds, so an account over a lowered limit
+        // can still save objects its project already holds. A digest listed
+        // under several paths is stored once.
+        let (count, bytes, new_project, added): (i64, i64, bool, i64) = sqlx::query_as(
+            "SELECT COALESCE(u.project_count,0),COALESCE(u.retained_bytes,0),
+                    NOT EXISTS (SELECT 1 FROM b4projects.projects
+                        WHERE org_id=$1 AND owner_id=$2 AND project_id=$3),
+                    (SELECT COALESCE(sum(size),0)::bigint FROM (
+                        SELECT f->>'sha256' AS sha256,max((f->>'size')::bigint) AS size
+                        FROM jsonb_array_elements($4::jsonb) f GROUP BY f->>'sha256') sent
+                     WHERE NOT EXISTS (SELECT 1 FROM b4projects.objects o
+                        WHERE o.org_id=$1 AND o.owner_id=$2 AND o.project_id=$3
+                          AND o.sha256=sent.sha256))
+             FROM (SELECT) one LEFT JOIN b4projects.usage u ON u.org_id=$1 AND u.owner_id=$2",
+        )
+        .bind(d.org_id)
+        .bind(d.user_id)
+        .bind(self.project)
+        .bind(sqlx::types::Json(files))
+        .fetch_one(&mut *lock.tx)
+        .await
+        .map_err(database)?;
+        let projects = allowance(&mut lock.tx, &self.account, PROJECTS_COUNT).await?;
+        let retained = allowance(&mut lock.tx, &self.account, PROJECTS_RETAINED_BYTES).await?;
+        if (new_project && exceeds(count.saturating_add(1), projects))
+            || (added > 0 && exceeds(bytes.saturating_add(added), retained))
+        {
             return Err(ApiError::request(
                 StatusCode::CONFLICT,
                 "project_quota",
@@ -78,7 +89,19 @@ pub(crate) async fn read(
     account: Account,
 ) -> Result<Json<Value>, ApiError> {
     let (mut tx, _) = account.session(&service.db, false).await?;
-    let (count, bytes) = retained(&mut tx, &account, None, &[]).await?;
+    // An owner who never had a project has no row.
+    let (count, bytes): (i64, i64) = sqlx::query_as(
+        "SELECT project_count,retained_bytes FROM b4projects.usage
+         WHERE org_id=$1 AND owner_id=$2",
+    )
+    .bind(account.device.org_id)
+    .bind(account.device.user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database)?
+    .unwrap_or_default();
+    let projects = allowance(&mut tx, &account, PROJECTS_COUNT).await?;
+    let retained = allowance(&mut tx, &account, PROJECTS_RETAINED_BYTES).await?;
     let (queued, running, pending): (i64, i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE state='queued'),
                 count(*) FILTER (WHERE state IN ('building','submitting','removing','unconfirmed')),
@@ -92,7 +115,8 @@ pub(crate) async fn read(
     .map_err(database)?;
     tx.commit().await.map_err(database)?;
     Ok(Json(json!({
-        "projectCount":count,"projectLimit":PROJECTS,"storedBytes":bytes,"storageLimitBytes":BYTES,
+        "projectCount":count,"projectLimit":projects.to_json(),
+        "storedBytes":bytes,"storageLimitBytes":retained.to_json(),
         "queuedJobs":queued,"inFlightJobs":running,"cleanupPending":pending
     })))
 }

@@ -6,7 +6,8 @@ use axum::{
     routing::put,
     Router,
 };
-use b4hub_db::{devices, orgs, settings, Db};
+use b4hub_core::entitlements::{Allowance, PROJECTS_COUNT, PROJECTS_RETAINED_BYTES};
+use b4hub_db::{devices, entitlements, orgs, settings, Db};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1871,6 +1872,134 @@ async fn hub_account_deletion_removes_sources_and_keeps_private_cleanup_metadata
             .unwrap(),
         0
     );
+}
+
+/// Give the fixture's user, or with `None` its whole organization, a value for `key`.
+async fn assign(f: &Test, user: Option<Uuid>, key: &str, value: Allowance) {
+    entitlements::assign(&f.admin, f.device.org_id, user, key, value, None, None)
+        .await
+        .unwrap();
+}
+
+async fn refused(f: &Test, action: &str, body: &Value) {
+    let denied = f.check(action, body, 409).await;
+    assert!(denied.to_string().contains("project_quota"), "{denied}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn assigned_entitlements_raise_lower_and_remove_project_limits(pool: PgPool) {
+    use Allowance::{Limit, Unlimited};
+    let mut f = Test::new(pool).await;
+    let user = Some(f.device.user_id);
+    let source = payload(0, false, "one");
+    assign(&f, user, PROJECTS_COUNT, Limit(1)).await;
+    f.check("commit", &source, 200).await;
+    f.id = Uuid::new_v4();
+    refused(&f, "commit", &source).await;
+    assert_eq!(f.check("usage", &Value::Null, 200).await["projectLimit"], 1);
+
+    assign(&f, user, PROJECTS_COUNT, Limit(3)).await;
+    f.check("commit", &source, 200).await;
+
+    // Each limit applies alone: room for a project is not room for its bytes.
+    f.id = Uuid::new_v4();
+    assign(&f, user, PROJECTS_RETAINED_BYTES, Limit(1)).await;
+    refused(&f, "commit", &source).await;
+    assign(&f, user, PROJECTS_COUNT, Unlimited).await;
+    assign(&f, user, PROJECTS_RETAINED_BYTES, Unlimited).await;
+    f.check("commit", &source, 200).await;
+    let usage = f.check("usage", &Value::Null, 200).await;
+    assert_eq!(
+        usage,
+        json!({"projectCount":3,"projectLimit":null,"storedBytes":3 * (SHARED + 3),
+        "storageLimitBytes":null,"queuedJobs":0,"inFlightJobs":0,"cleanupPending":0})
+    );
+
+    // An organization's value reaches its other users, but not one with their own.
+    let other = enroll(&f.admin, &f.app, "fixture", "another", "macos").await;
+    assign(&f, None, PROJECTS_COUNT, Limit(1)).await;
+    assign(&f, None, PROJECTS_RETAINED_BYTES, Limit(500)).await;
+    let theirs = f.check_as(&other, "usage", &Value::Null, 200).await;
+    assert_eq!(theirs["projectLimit"], 1);
+    assert_eq!(theirs["storageLimitBytes"], 500);
+    for code in [200, 409] {
+        f.id = Uuid::new_v4();
+        f.check_as(&other, "pause", &pause_request(), code).await;
+    }
+    assert_eq!(f.check("usage", &Value::Null, 200).await, usage);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_limit_beyond_the_signed_range_never_refuses(pool: PgPool) {
+    let f = Test::new(pool).await;
+    // An assignment cannot be this large. The hub's default can.
+    for key in [PROJECTS_COUNT, PROJECTS_RETAINED_BYTES] {
+        entitlements::set_default(&f.admin, key, Some(Allowance::Limit(u64::MAX)))
+            .await
+            .unwrap();
+    }
+    f.check("commit", &payload(0, false, "one"), 200).await;
+    let usage = f.check("usage", &Value::Null, 200).await;
+    assert_eq!(usage["projectLimit"], u64::MAX);
+    assert_eq!(usage["storageLimitBytes"], u64::MAX);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_account_over_a_lowered_limit_can_still_pause_and_resave(pool: PgPool) {
+    let mut f = Test::new(pool).await;
+    let user = Some(f.device.user_id);
+    for _ in 0..2 {
+        f.id = Uuid::new_v4();
+        f.check("commit", &payload(0, false, "one"), 200).await;
+    }
+    for key in [PROJECTS_COUNT, PROJECTS_RETAINED_BYTES] {
+        assign(&f, user, key, Allowance::Limit(1)).await;
+    }
+    f.check("pause", &pause_request(), 200).await;
+    // A new save of the same tree, whose objects the project already holds.
+    let resumed = f
+        .check("commit", &changed(payload(2, false, "one"), ""), 200)
+        .await;
+    assert_eq!(resumed["generation"], 3);
+    let grown = changed(payload(3, false, "second"), "second");
+    refused(&f, "plan", &metadata(&grown)).await;
+    refused(&f, "commit", &grown).await;
+    f.check("release", &handoff(&resumed), 200).await;
+    f.id = Uuid::new_v4();
+    refused(&f, "commit", &payload(0, false, "one")).await;
+    refused(&f, "pause", &pause_request()).await;
+    assert_stored(&f, 2, 2 * (SHARED + 3)).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_request_repeating_one_object_counts_it_once(pool: PgPool) {
+    let f = Test::new(pool).await;
+    let user = Some(f.device.user_id);
+    let mut body = payload(0, false, "repeated");
+    let files = body["files"].as_array_mut().unwrap();
+    let mut copy = files[3].clone();
+    copy["path"] = json!("src/app/agent/z.ts");
+    files.push(copy);
+    let mut tree = Sha256::new();
+    tree.update("b4-project-tree-v1\n");
+    for file in files.iter() {
+        let (path, sha) = (file["path"].as_str(), file["sha256"].as_str());
+        tree.update(format!(
+            "{}\t{}\t{}\t0\n",
+            path.unwrap(),
+            sha.unwrap(),
+            file["size"]
+        ));
+    }
+    body["treeSha256"] = json!(format!("{:x}", tree.finalize()));
+
+    let bytes = SHARED + "repeated".len();
+    let limit = |bytes: usize| Allowance::Limit(bytes as u64);
+    assign(&f, user, PROJECTS_RETAINED_BYTES, limit(bytes - 1)).await;
+    refused(&f, "commit", &body).await;
+    assign(&f, user, PROJECTS_RETAINED_BYTES, limit(bytes)).await;
+    f.check("commit", &body, 200).await;
+    assert_stored(&f, 1, bytes).await;
 }
 
 /// The stored totals. An owner without a row has stored nothing.
