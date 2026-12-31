@@ -126,6 +126,60 @@ async fn find_matches_an_apple_email_and_a_device_name(pool: PgPool) {
     let found = directory::find(&app, "relay2", 50).await.unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!((&*found[0].display_name, &*found[0].email), ("Grace", ""));
+    assert_eq!(
+        found[0].apple_email.as_deref(),
+        Some("relay2@privaterelay.appleid.com")
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_apple_email_is_the_oldest_one_and_apart_from_the_users_own(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = plain(&admin, "acme", "ada").await;
+    plain(&admin, "acme", "bob").await;
+    let principal = Principal {
+        org_id: ada.org_id,
+        user_id: ada.user_id,
+    };
+    // A merge can leave an account with several Apple IDs, and Apple may give no email.
+    for (sub, email, days) in [
+        ("newer", Some("newer@example.com"), 1),
+        ("older", Some("older@example.com"), 2),
+        ("oldest", None, 3),
+    ] {
+        let identity = Identity::Apple {
+            id: new_uuid(),
+            sub: sub.into(),
+            email: email.map(str::to_string),
+            refresh_enc: None,
+        };
+        let id = accounts::add_identity(&app, principal, identity)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE user_identities SET created_at = now() - make_interval(days => $2) \
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(days)
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    }
+
+    let mut listed = directory::list(&app, None, 10).await.unwrap();
+    listed.sort_by(|a, b| a.username.cmp(&b.username));
+    let emails: Vec<_> = listed
+        .iter()
+        .map(|a| (a.email.as_str(), a.apple_email.as_deref()))
+        .collect();
+    assert_eq!(
+        emails,
+        [
+            ("someone@example.com", Some("older@example.com")),
+            ("someone@example.com", None)
+        ]
+    );
 }
 
 #[sqlx::test(migrations = false)]

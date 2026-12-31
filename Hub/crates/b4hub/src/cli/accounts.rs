@@ -54,25 +54,12 @@ pub async fn run_accounts(
                 Some(slug) => Some(find_org(db, &slug).await?),
                 None => None,
             };
-            let accounts = directory::list(db, org_id, limit).await?;
-            Ok(Report {
-                text: describe_accounts(&accounts),
-                json: json!({ "accounts": accounts_json(&accounts) }),
-            })
+            let accounts = directory::list(db, org_id, limit.saturating_add(1)).await?;
+            Ok(accounts_report(accounts, limit))
         }
         AccountsAction::Find { text } => {
-            // One more than is printed, to know whether there are more.
-            let mut accounts = directory::find(db, &text, FIND_LIMIT + 1).await?;
-            let truncated = accounts.len() > FIND_LIMIT;
-            accounts.truncate(FIND_LIMIT);
-            let mut text = describe_accounts(&accounts);
-            if truncated {
-                text.push_str(&format!("\nshowing the first {FIND_LIMIT}"));
-            }
-            Ok(Report {
-                text,
-                json: json!({ "accounts": accounts_json(&accounts), "truncated": truncated }),
-            })
+            let accounts = directory::find(db, &text, FIND_LIMIT + 1).await?;
+            Ok(accounts_report(accounts, FIND_LIMIT))
         }
         AccountsAction::Show(args) => show(db, &args).await,
     }
@@ -110,7 +97,9 @@ async fn show(db: &Db, args: &AccountArgs) -> Result<Report, CliError> {
     );
     push_section(&mut lines, "devices:", devices.iter().map(describe_device));
     let stored = format!("storedBytes {}", usage.stored_bytes);
-    push_section(&mut lines, "usage:", [stored]);
+    let recounted = usage.recounted_at.as_deref().unwrap_or("never");
+    let recounted = format!("recountedAt {recounted}");
+    push_section(&mut lines, "usage:", [stored, recounted]);
     let values = effective
         .iter()
         .map(|e| describe_value(e.key, e.allowance, e.source));
@@ -152,6 +141,21 @@ fn email(account: &Account) -> Option<&str> {
     Some(account.email.as_str()).filter(|email| !email.is_empty())
 }
 
+/// The first `limit` of `accounts`, which were read with a limit of one more, so that one too many
+/// tells the list was cut.
+fn accounts_report(mut accounts: Vec<Account>, limit: usize) -> Report {
+    let truncated = accounts.len() > limit;
+    accounts.truncate(limit);
+    let mut text = describe_accounts(&accounts);
+    if truncated {
+        text.push_str(&format!("\nshowing the first {limit}"));
+    }
+    Report {
+        text,
+        json: json!({ "accounts": accounts_json(&accounts), "truncated": truncated }),
+    }
+}
+
 fn describe_accounts(accounts: &[Account]) -> String {
     if accounts.is_empty() {
         return "no accounts".to_string();
@@ -166,7 +170,9 @@ fn describe_account(account: &Account) -> String {
         "{}/{}  {}  {created}",
         account.org_slug,
         account.username,
-        email(account).unwrap_or("-")
+        email(account)
+            .or(account.apple_email.as_deref())
+            .unwrap_or("-")
     );
     if account.suspended {
         line.push_str("  suspended");
@@ -187,6 +193,7 @@ fn accounts_json(accounts: &[Account]) -> Vec<Value> {
                 "username": account.username,
                 "displayName": account.display_name,
                 "email": email(account),
+                "appleEmail": account.apple_email,
                 "createdAt": account.created_at,
                 "suspended": account.suspended,
                 "matched": account.matched,

@@ -170,6 +170,7 @@ async fn list_prints_one_line_per_account(pool: PgPool) {
             "username": "ada",
             "displayName": "The Name",
             "email": "ada@example.com",
+            "appleEmail": null,
             "createdAt": "2026-10-30T13:04:05.000000Z",
             "suspended": true,
             "matched": null,
@@ -177,7 +178,18 @@ async fn list_prints_one_line_per_account(pool: PgPool) {
             "userId": ada.user_id.to_string(),
         })
     );
-    assert_eq!(text(&admin, &["list", "--limit", "1"]).await, bob_line);
+    // Exactly as many as the limit is not a cut.
+    assert_eq!(report.json["truncated"], false);
+    let all = run(&admin, &["list", "--limit", "2"]).await.unwrap();
+    assert_eq!(all.text, report.text);
+    assert_eq!(all.json["truncated"], false);
+    let cut = run(&admin, &["list", "--limit", "1"]).await.unwrap();
+    assert_eq!(cut.text, format!("{bob_line}\nshowing the first 1"));
+    assert_eq!(cut.json["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(cut.json["truncated"], true);
+    let most = usize::MAX.to_string();
+    let most = run(&admin, &["list", "--limit", &most]).await.unwrap();
+    assert_eq!(most.text, report.text);
     assert_eq!(text(&admin, &["list", "--org", "acme"]).await, ada_line);
 
     let unknown = run(&admin, &["list", "--org", "nope"]).await.unwrap_err();
@@ -204,6 +216,41 @@ async fn an_account_cannot_forge_a_line_and_may_have_no_email(pool: PgPool) {
     let shown = text(&app, &SHOW).await;
     assert!(shown.contains(r"  display name x\nusage: 9"), "{shown}");
     assert!(shown.contains("sign-in:\n  none\ndevices:\n  none\n"));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_self_signed_up_account_is_shown_with_its_apple_email(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let apple = Identity::Apple {
+        id: new_uuid(),
+        sub: "another-apple-sub".into(),
+        email: Some("relay@privaterelay.appleid.com".into()),
+        refresh_enc: None,
+    };
+    accounts::create_personal_with(&app, apple, "Grace", None)
+        .await
+        .unwrap();
+
+    for args in [&["list"][..], &["find", "relay@"]] {
+        let report = run(&app, args).await.unwrap();
+        assert!(
+            report.text.contains("  relay@privaterelay.appleid.com  2"),
+            "{}",
+            report.text
+        );
+        let account = &report.json["accounts"][0];
+        assert_eq!(account["email"], Value::Null);
+        assert_eq!(account["appleEmail"], "relay@privaterelay.appleid.com");
+    }
+
+    // The user's own email is the one printed when there are both.
+    furnished(&admin, &app).await;
+    let both = run(&app, &["list", "--org", "acme"]).await.unwrap();
+    assert_eq!(both.text, "acme/ada  ada@example.com  2026-10-31");
+    assert_eq!(
+        both.json["accounts"][0]["appleEmail"],
+        "relay@privaterelay.appleid.com"
+    );
 }
 
 #[sqlx::test(migrations = false)]
@@ -295,7 +342,18 @@ async fn show_prints_every_section(pool: PgPool) {
     let phone = format!("  {}  Phone  ios  last seen ", made.phone);
     assert!(devices[1].starts_with(&phone), "{shown}");
     assert!(devices[1].ends_with("  revoked"), "{shown}");
-    assert_eq!(section(&shown, "usage:"), ["  storedBytes 42"]);
+    assert_eq!(
+        section(&shown, "usage:"),
+        ["  storedBytes 42", "  recountedAt never"]
+    );
+    sqlx::query("UPDATE user_usage SET recounted_at = '2026-11-02T01:02:03Z'")
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        section(&text(&app, &SHOW).await, "usage:")[1],
+        "  recountedAt 2026-11-02T01:02:03.000000Z"
+    );
     assert!(
         section(&shown, "entitlements:").contains(&"  storage.retainedBytes 7 user"),
         "{shown}"

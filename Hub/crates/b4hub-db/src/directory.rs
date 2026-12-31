@@ -17,6 +17,9 @@ pub struct Account {
     pub display_name: String,
     /// Empty for an account made by signing in, which has none of its own.
     pub email: String,
+    /// The email address Apple gave for the user's Apple ID, often a relay; the oldest one's when
+    /// they have several.
+    pub apple_email: Option<String>,
     /// RFC 3339 in UTC with microseconds.
     pub created_at: String,
     /// The user or their org is suspended.
@@ -93,6 +96,9 @@ async fn read_org(db: &Db, org_id: Uuid, filter: &Filter, limit: usize) -> Resul
     let accounts = sqlx::query_as(
         r#"SELECT o.id AS org_id, o.slug AS org_slug, o.name AS org_name,
                   u.id AS user_id, u.username, u.display_name, COALESCE(u.email, '') AS email,
+                  (SELECT i.apple_email FROM user_identities i
+                   WHERE i.org_id = $1 AND i.user_id = u.id AND i.apple_email IS NOT NULL
+                   ORDER BY i.created_at, i.id LIMIT 1) AS apple_email,
                   to_char(u.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
                       AS created_at,
                   u.suspended_at IS NOT NULL OR o.suspended_at IS NOT NULL AS suspended,
