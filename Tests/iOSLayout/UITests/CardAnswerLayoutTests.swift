@@ -159,8 +159,17 @@ final class CardAnswerLayoutTests: XCTestCase {
     XCTAssertEqual(own.map(\.state), times.flatMap { _ in ["disabled", "enabled"] }, "\(title): \(changes)")
     guard own.count >= 2, own.count.isMultiple(of: 2) else { return }
     let held = times.map { own[$0 + 1].at - own[$0].at }
-    for time in held { XCTAssertGreaterThan(time, 0.9, "\(title) was held for a second: \(changes)") }
+    // The log has whole milliseconds, of two clocks.
+    for time in held { XCTAssertGreaterThan(time, 0.99, "\(title) was held for a second: \(changes)") }
     XCTAssertLessThan(held.last ?? 0, 4, "\(title) came back: \(changes)")
+  }
+
+  /// No card moved while an answer could be pressed, by the frames. The log dates "disabled" from the hold's
+  /// start, so it does not say that a button was disabled late.
+  @MainActor private func assertNoMoveUnderLiveAnswers(_ app: XCUIApplication, after mark: Double) {
+    let motion = motion(app, after: mark)
+    XCTAssertGreaterThan(motion.frames.count, 1, "No card was seen to move")
+    XCTAssertEqual(motion.movesUnderLiveAnswers, [], "Cards moved under live answers")
   }
 
   /// The changes since the first `before`, once `title` can be pressed again after one of them.
@@ -385,17 +394,23 @@ final class CardAnswerLayoutTests: XCTestCase {
     for title in ["Allow once", "Deny"] { assertHeld(title, in: after) }
   }
 
-  /// The sync banner stands above the list, so its appearing moves every card.
-  @MainActor func testTheSyncBannerHoldsTheAnswers() {
+  /// The sync banner stands above the list, so its appearing moves every card. The buttons are laid out
+  /// late, as on a slow Mac: the hold has its second from when it began, not from then.
+  @MainActor func testTheSyncBannerHoldsTheAnswers() throws {
     let app = launch()
     waitForLiveAnswers(app)
     let top = card(app, Self.approve).frame.minY
     let before = changes(app).count
-    post("sync-fails")
+    let mark = uptime
+    post("sync-fails-drawn-late")
     XCTAssertTrue(app.descendants(matching: .any)["sync.banner"].firstMatch.appears(within: 10))
     XCTAssertGreaterThan(card(app, Self.approve).frame.minY, top + 20, "The banner moved no card")
     let after = changes(app, after: before, until: "Deny")
     for title in ["Allow once", "Deny"] { assertHeld(title, in: after) }
+    // Written only when the first button laid out late was disabled then, so in the pass that moved the card.
+    XCTAssertGreaterThan(
+      try time("fixture.card-held-late", in: app), mark, "The buttons were not laid out late, or not disabled"
+    )
   }
 
   /// At an accessibility size a longer title takes another line, which moves the buttons.
@@ -404,11 +419,13 @@ final class CardAnswerLayoutTests: XCTestCase {
     wait("Deny did not come alive") { isEnabled(button(app, "Deny")) }
     let height = card(app, Self.approve).frame.height
     let before = changes(app).count
+    let mark = uptime
     post("rename")
     wait("The title did not take another line") {
       card(app, Self.approve).frame.height > height + 15
     }
     assertHeld("Deny", in: changes(app, after: before, until: "Deny"))
+    assertNoMoveUnderLiveAnswers(app, after: mark)
   }
 
   @MainActor func testANarrowerCardOffersReview() {
@@ -431,6 +448,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     XCTAssertEqual(
       after.filter { $0.title == "Allow once" }.map(\.state), ["gone"], "Allow once went and stayed away")
     assertHeld("Deny", in: after)
+    assertNoMoveUnderLiveAnswers(app, after: mark)
   }
 
   // MARK: A card's height

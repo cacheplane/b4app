@@ -668,7 +668,9 @@ struct LayoutApp: App {
           listen("read-field-actions") { fieldActions = FieldActions.read() }
           listen("read-row-actions") { fieldActions = FieldActions.read(row: "Fix the login bug") }
           listen("run-hide-keyboard") { FieldActions.run("Hide keyboard") }
-          listen("sync-fails") {
+          // The main thread is stuck between the hold's start and the buttons being laid out, as a slow Mac's is.
+          listen("sync-fails-drawn-late") {
+            buttons.drawsLate = ("thread-1", 0.25)
             sync.status = MirrorSyncStatus(lastError: "The Internet connection appears to be offline.")
           }
           listen("rename") { mac.rename("thread-1", to: "Fix the login bug that signs everybody out") }

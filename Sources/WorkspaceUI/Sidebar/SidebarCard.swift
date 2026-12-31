@@ -452,9 +452,9 @@ struct SidebarCard: View {
   /// its way out may have a button of the same name as the one in its place. Nil in the app.
   private func report(from content: CardContent) -> ((String, CGRect, Bool) -> Void)? {
     guard let cardButtonFrames else { return nil }
-    return { [face, id = thread.id] title, frame, enabled in
+    return { [face, hold, id = thread.id] title, frame, enabled in
       guard face.look?.content == content else { return }
-      cardButtonFrames(id, title, frame, enabled)
+      cardButtonFrames(id, title, frame, enabled, hold?.value.changedAt)
     }
   }
 
@@ -646,12 +646,12 @@ private struct ReportsFrame: ViewModifier {
 private struct ForgetsFrames: ViewModifier {
   let titles: [String]
   let threadId: String
-  let report: ((String, String, CGRect, Bool) -> Void)?
+  let report: ((String, String, CGRect, Bool, Date?) -> Void)?
 
   func body(content: Content) -> some View {
     if let report {
       content.onChange(of: titles) { old, new in
-        for title in old where !new.contains(title) { report(threadId, title, .null, false) }
+        for title in old where !new.contains(title) { report(threadId, title, .null, false, nil) }
       }
     } else {
       content

@@ -222,6 +222,8 @@ nonisolated final class CountedTransport: LocalThreadTransport {
     let title: String
     var frame: CGRect
     var enabled: Bool
+    /// Since when it can be pressed, on the clock of the log; nil while it cannot.
+    var aliveAt: TimeInterval?
     var id: String { "\(threadId) \(title)" }
   }
 
@@ -230,7 +232,9 @@ nonisolated final class CountedTransport: LocalThreadTransport {
   var answersLive: Bool { buttons.contains { $0.enabled && !["Open", "Review"].contains($0.title) } }
   /// How many times a button could no longer be pressed.
   @ObservationIgnored private(set) var holds = 0
-  /// One line for each change: milliseconds, the thread's id, the state, and the button's title.
+  /// One line for each change: milliseconds, the thread's id, the state, and the button's title. A button a
+  /// hold disables is disabled from when the hold began: it is laid out later in that pass, on a slow Mac much
+  /// later, and the hold's second does not wait for it.
   private(set) var log: [String] = []
   /// When a button was last laid out more than 20 points lower than before, on the clock of the log: its card
   /// says something longer. That is as the change is drawn, before the card has grown or is on the screen.
@@ -244,7 +248,7 @@ nonisolated final class CountedTransport: LocalThreadTransport {
   /// When the main thread was stuck so in the very pass that began to hold the answers, on the clock of the log.
   private(set) var heldLateAt: TimeInterval?
 
-  func note(threadId: String, title: String, frame: CGRect, enabled: Bool) {
+  func note(threadId: String, title: String, frame: CGRect, enabled: Bool, heldSince: Date?) {
     let index = buttons.firstIndex { $0.threadId == threadId && $0.title == title }
     if let late = drawsLate, late.threadId == threadId {
       drawsLate = nil
@@ -256,21 +260,31 @@ nonisolated final class CountedTransport: LocalThreadTransport {
     guard !frame.isNull else {
       guard let index else { return }
       buttons.remove(at: index)
-      return write(threadId, title, "gone")
+      return write(threadId, title, "gone", at: ProcessInfo.processInfo.systemUptime)
     }
-    if index.map({ buttons[$0].enabled }) != enabled {
-      write(threadId, title, enabled ? "enabled" : "disabled")
+    let last = index.map { buttons[$0] }
+    var aliveAt = last?.aliveAt
+    if last?.enabled != enabled {
+      let now = ProcessInfo.processInfo.systemUptime
+      var at = now
+      // A hold from before the button came alive is over: a press or the link disabled it, just now.
+      if !enabled, let aliveAt, let heldSince {
+        let began = now - Date.now.timeIntervalSince(heldSince)
+        if began > aliveAt { at = began }
+      }
+      write(threadId, title, enabled ? "enabled" : "disabled", at: at)
+      aliveAt = enabled ? now : nil
       if !enabled { holds += 1 }
     }
-    let button = Button(threadId: threadId, title: title, frame: frame, enabled: enabled)
+    let button = Button(threadId: threadId, title: title, frame: frame, enabled: enabled, aliveAt: aliveAt)
     if let bottom = bottoms.updateValue(frame.maxY, forKey: button.id), frame.maxY > bottom + 20 {
       loweredAt = ProcessInfo.processInfo.systemUptime
     }
     if let index { buttons[index] = button } else { buttons.append(button) }
   }
 
-  private func write(_ threadId: String, _ title: String, _ state: String) {
-    log.append("\(Int(ProcessInfo.processInfo.systemUptime * 1000)) \(threadId) \(state) \(title)")
+  private func write(_ threadId: String, _ title: String, _ state: String, at time: TimeInterval) {
+    log.append("\(Int(time * 1000)) \(threadId) \(state) \(title)")
   }
 }
 
@@ -298,7 +312,10 @@ struct CardButtonMarks: View {
       mark("fixture.card-lowered", probe.loweredAt.map { "\(Int($0 * 1000))" } ?? "")
       mark("fixture.card-held-late", probe.heldLateAt.map { "\(Int($0 * 1000))" } ?? "")
       // Counted outside the view's state, so read again every tenth of a second.
-      TimelineView(.periodic(from: .now, by: 0.1)) { _ in mark("fixture.brief-reads", "\(briefs.total)") }
+      TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+        mark("fixture.brief-reads", "\(briefs.total)")
+        mark("fixture.touch-lifted", LiftedTouch.shared.at.map { "\(Int($0 * 1000))" } ?? "")
+      }
       mark("fixture.answers", "\(answers.total)")
       mark("fixture.answered", answers.last)
       mark("fixture.touch-after", LiftedTouch.shared.after)

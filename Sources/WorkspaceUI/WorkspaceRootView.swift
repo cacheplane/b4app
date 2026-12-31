@@ -240,11 +240,16 @@ extension EnvironmentValues {
   /// phone's list, so the list holds its cards' answers when they change (`AnswerHold`).
   @Entry public var workspaceStatusText: String?
 
-  /// Told where each button of the phone's cards is drawn, in the window, and whether it can be pressed;
-  /// `.null` once it is not drawn. A card is one accessibility element, so a layout test finds its buttons
-  /// this way. Nil in the app.
+  /// Told where each button of the phone's cards is drawn, in the window, whether it can be pressed, and
+  /// when the list's last hold of the answers began, which is before the button is drawn; `.null` once it is
+  /// not drawn. A card is one accessibility element, so a layout test finds its buttons this way. Nil in the
+  /// app.
   @Entry public var cardButtonFrames:
-    (@MainActor (_ threadId: String, _ title: String, _ frame: CGRect, _ enabled: Bool) -> Void)?
+    (
+      @MainActor (
+        _ threadId: String, _ title: String, _ frame: CGRect, _ enabled: Bool, _ heldSince: Date?
+      ) -> Void
+    )?
 
   /// Moves a collapsed split view to its detail column (set by `WorkspaceShell`).
   @Entry var showDetail = ShowDetail()
