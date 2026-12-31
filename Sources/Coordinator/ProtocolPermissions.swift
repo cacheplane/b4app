@@ -111,6 +111,16 @@ extension SessionService {
         now: Date())
     }
     guard let command = batch else { return .draft }
+    if let runs = peer as? any ProtocolRunTransport, let run = recovery.run {
+      let request = try AgentProtocol.RunSubmission(thread: native, agent: run.agentID, command: command)
+      let result: AgentProtocol.B4Run
+      do {
+        result = try await runs.submitRun(request)
+        try request.validate(result, root: turn.turnID.rawValue)
+      } catch { return .uncertain(id) }
+      return try await checkStagedProtocolAnswer(
+        fresh.thread, id: id, via: link, expectedRun: result.run.runID)
+    }
     let receipt: AgentProtocolFailureReceipt
     do {
       let frame = try await peer.command(threadID: owner.nativeThreadId, command: command)
@@ -121,7 +131,7 @@ extension SessionService {
 
   /// A lost command reply is reconciled only through the original literal lookup selectors.
   func checkStagedProtocolAnswer(
-    _ current: RecoveredProtocolThread, id: UUID, via link: StagedProtocolLink
+    _ current: RecoveredProtocolThread, id: UUID, via link: StagedProtocolLink, expectedRun: UUID? = nil
   ) async throws -> ProtocolAnswerResult {
     let prepared = current.projection
     let state = prepared.precondition
@@ -132,6 +142,7 @@ extension SessionService {
       submissionID: .init(id), operationThreadID: .init(native), targetRunID: .init(target.run))
     guard let matches = try? await peer.lookupOperation(query), matches.count == 1,
       let match = matches.first, match.run.threadID == native,
+      expectedRun == nil || expectedRun == match.run.runID,
       match.metadata.generation.rawValue == current.replay.generation,
       match.metadata.turnID.rawValue == target.root,
       let lookup = match.metadata.lookup, lookup.submission == .b4(.init(id)),

@@ -13,6 +13,42 @@ import Testing
       id: id, thread: source, generation: generation, agent: "fixture", action: action)
   }
 
+  @Test func runAdmissionRequiresTheExactSubmissionAndGeneration() throws {
+    let outgoing = try request(.start(message: UUID(), text: "hello"))
+    let command = try #require(outgoing.command)
+    let submission = try AgentProtocol.RunSubmission(thread: source, agent: "fixture", command: command)
+    #expect(submission.body["metadata"] == command.params["metadata"])
+    #expect(submission.body["input"] == command.params["input"])
+    #expect(submission.body["agent_id"] == .string("fixture"))
+    #expect(submission.body["thread_id"] == .string(source.uuidString.lowercased()))
+    #expect(submission.body["method"] == nil)
+    let run = AgentProtocol.Value.string(UUID().uuidString.lowercased())
+    let stamp = AgentProtocol.Value.string("2026-11-05T12:00:00Z")
+    var row: AgentProtocol.Value = .object([
+      "run_id": run, "thread_id": .string(source.uuidString.lowercased()), "agent_id": .string("fixture"),
+      "created_at": stamp, "updated_at": stamp, "status": .string("pending"),
+      "metadata": .object([
+        "b4": .object([
+          "v": .integer(1), "generation": .string(generation.uuidString.lowercased()), "turnId": run,
+          "phase": .string("running"), "continuation": .string("none"), "acceptedAt": stamp,
+          "effectsUncertain": .bool(false), "submissionId": .string(id.uuidString.lowercased()),
+          "submissionKind": .string("b4"),
+        ])
+      ]),
+    ])
+    func validate() throws {
+      let result = try JSONDecoder().decode(AgentProtocol.B4Run.self, from: JSONEncoder().encode(row))
+      try submission.validate(result, root: nil)
+    }
+    try validate()
+    for key in ["generation", "submissionId", "turnId"] {
+      let original = row
+      row["metadata"]?["b4"]?[key] = .string(UUID().uuidString.lowercased())
+      #expect(throws: AgentProtocolTransportError.correlationMismatch) { try validate() }
+      row = original
+    }
+  }
+
   @Test func forkLooksUpSourceAndReceivesDestinationWhileInjectionUsesSharedRun() throws {
     let run = try #require(UUID(uuidString: "871e7ea2-7a46-4678-bcac-3a912de1b008"))
     let token = AgentProtocol.Value.string(id.uuidString.lowercased())

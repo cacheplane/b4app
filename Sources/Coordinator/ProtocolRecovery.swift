@@ -69,9 +69,12 @@ extension SessionService {
           AgentProtocol.B4Thread.self, from: JSONEncoder().encode(image)
         ).recovery, current.throughSeq.rawValue >= minimum
       else { throw Self.recoveryRefusal }
-      // Long tools can leave the stream silent for minutes. Avoid rewriting and
-      // republishing the same running image on every liveness check.
-      if let quietImage, let prior = quietImage.recovery, current.turn?.state == .running,
+      // A final frame and EOF can both wake the reader. Reinstalling the very same
+      // pause can invalidate an answer between its capability read and its claim.
+      // An explicit answer always gets a new policy check (no quietImage).
+      if let quietImage, let prior = quietImage.recovery,
+        fence.revision == quietImage.thread.projection.precondition.revision,
+        current.turn?.state == prior.turn?.state,
         current.generation == prior.generation, current.throughSeq == prior.throughSeq,
         current.revision.utf8.elementsEqual(prior.revision.utf8)
       {
@@ -332,6 +335,12 @@ extension SessionService {
         expected = current.projection.precondition
         let replay = current.replay
         let peer = try recoveryTransport(current, link, observing: true)
+        if let conversation, let runs = peer as? any ProtocolRunTransport {
+          defer { conversation.update(nil) }
+          try await observeRuns(
+            conversation, runs: runs, initial: image, observer: token, reconnects: &reconnects)
+          return
+        }
         let stream = try await peer.observe(
           threadID: current.projection.precondition.owner.nativeThreadId, body: replay.body)
         defer {

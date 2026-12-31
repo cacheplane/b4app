@@ -2,6 +2,11 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## Agent Protocol conversations on Run resources (2026-12-31)
+
+- `fixture-tested` · The coordinator starts and observes Runs, interrupts the exact segment and answers permissions with Thread commands and streams unavailable. [Verification](verification/2026-12-31-conversation-runs.md) includes a stream outage and a lost permission acknowledgement against 0.15.19.
+- Signed and remote qualification remain open.
+
 ## Existing beta integration (2026-12-30)
 
 - `implemented` · [One beta](../Preview/hosted/INTEGRATION.md), disabled resource templates, guarded database setup and a single invited account.

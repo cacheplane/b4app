@@ -19,6 +19,14 @@ final class ProtocolConversation: Sendable {
   private let subscription = Mutex(Subscription())
   let progress = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
 
+  // A submit can finish before the observer starts waiting. Keep one wakeup across that gap.
+  let runChanges = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+  func submitted() {
+    runChanges.continuation.yield(())
+    progress.continuation.yield(())
+  }
+
   init(_ transport: @escaping Transport) {
     self.transport = transport
   }
@@ -45,6 +53,7 @@ final class ProtocolConversation: Sendable {
   func close() {
     setImage(nil, closing: true)
     progress.continuation.finish()
+    runChanges.continuation.finish()
   }
 
   /// A lost subscription clears the image during bounded recovery. Give each caller its
@@ -184,7 +193,7 @@ extension SessionService {
     guard let id = UUID(uuidString: operationId) else { throw Self.recoveryRefusal }
     let owner = try await observeProtocolConversation(thread)
     guard let image = owner.image else { throw Self.recoveryRefusal }
-    defer { owner.progress.continuation.yield(()) }
+    defer { owner.submitted() }
     _ = try await stagedProtocolOperation(
       image.thread.projection, id: id, action: .start(message: id, text: text), attempt: .submit,
       via: owner.link)
@@ -241,7 +250,7 @@ extension SessionService {
     } catch let error as WorkspaceError where error == Self.recoveryRefusal {
       throw unavailable
     }
-    defer { owner.progress.continuation.yield(()) }
+    defer { owner.submitted() }
     guard let current = owner.image else { throw unavailable }
     let state = current.thread.projection.precondition
     guard case .b4(let epoch) = state.epoch, let generation = UUID(uuidString: epoch),
@@ -322,7 +331,7 @@ extension SessionService {
     }
     let owner = try await observeProtocolConversation(thread)
     guard let image = owner.image else { throw Self.recoveryRefusal }
-    defer { owner.progress.continuation.yield(()) }
+    defer { owner.submitted() }
     let result = try await answerStagedProtocolRequest(
       image.thread, request: params.requestId, decision: decision, via: owner.link)
     // An accepted batch was published with its receipt. Of an answer that is only kept, or whose receipt
@@ -366,6 +375,11 @@ extension SessionService {
           owner.image?.thread.replay.through == current.thread.replay.through
         else { continue }
         owner.update(image)
+        if current.recovery?.run?.runID != image.recovery?.run?.runID
+          || current.recovery?.run?.phase != image.recovery?.run?.phase
+        {
+          owner.runChanges.continuation.yield(())
+        }
         if let run = image.recovery?.run, run.phase == .settled {
           // Only the result is missing, and nothing says why a lookup of it failed, so there is an end to them.
           let ended = active.id + run.runID.rawValue.uuidString

@@ -23,7 +23,14 @@ protocol ProtocolOperationTransport: Sendable {
   func cancelRun(id: UUID, wait: Bool) async throws
 }
 
-extension AgentProtocolClient: ProtocolOperationTransport {}
+/// The live B4 client has a Run observer and a REST admission path. Legacy staged
+/// transports exercise the command grammar separately. A failed Run never falls back.
+protocol ProtocolRunTransport: ProtocolOperationTransport {
+  func submitRun(_ submission: AgentProtocol.RunSubmission) async throws -> AgentProtocol.B4Run
+  func followRun(_ run: UUID, changed: @Sendable () -> Void) async throws
+}
+
+extension AgentProtocolClient: ProtocolRunTransport {}
 
 enum ProtocolAttempt: Sendable { case submit, check, retry }
 
@@ -368,6 +375,33 @@ extension SessionService {
 
     guard let command = outgoing.command else { throw Self.operationRefusal }
     let sender = try transport(replaying: !current.inserted)
+    if case .start = action, generation != nil, let runs = sender as? any ProtocolRunTransport {
+      let request = try AgentProtocol.RunSubmission(thread: thread, agent: agent, command: command)
+      let result: AgentProtocol.B4Run
+      do {
+        result = try await runs.submitRun(request)
+      } catch let refusal as AgentProtocolRESTFailure
+        where current.inserted && Self.definitiveRefusals.contains(refusal.diagnostic)
+      {
+        return try await commit(
+          ProtocolResolution(.notApplied, refusal: "protocol_" + refusal.diagnostic.rawValue))
+      } catch {
+        return try await commit(Self.unresolved(error))
+      }
+      // POST identifies the Run. Only the original selector can provide its durable receipt.
+      let resolution: ProtocolResolution
+      do {
+        try request.validate(result, root: nil)
+        let matches = try await transport().lookupOperation(outgoing.lookup)
+        guard let ack = try outgoing.reconcile(matches), ack.run == result.run.runID else {
+          throw AgentProtocolTransportError.correlationMismatch
+        }
+        resolution = try Self.resolution(ack)
+      } catch {
+        resolution = ProtocolResolution(.lookupRequired)
+      }
+      return try await accepted(resolution)
+    }
     let resolution: ProtocolResolution
     do {
       let frame = try await sender.command(threadID: owner.nativeThreadId, command: command)
