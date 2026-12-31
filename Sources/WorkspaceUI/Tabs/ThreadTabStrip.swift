@@ -236,15 +236,15 @@
       lhs.model === rhs.model && lhs.label == rhs.label && lhs.active == rhs.active && lhs.glass == rhs.glass
     }
 
-    @State private var lift = TabLift()
+    @State private var lift = MenuLift()
     @Environment(TabStripAttention.self) private var attention
 
     /// The long press's menu.
-    private var menu: [TabMenuItem] {
+    private var menu: [TouchMenuItem] {
       [
-        TabMenuItem(title: "Open", glyph: .openThread) { activate(label.id) },
-        TabMenuItem(title: "Close tab", glyph: .close) { Task { await model.closeTab(label.id) } },
-        TabMenuItem(title: "Close other tabs", glyph: .closeOtherTabs) {
+        TouchMenuItem(title: "Open", glyph: .openThread) { activate(label.id) },
+        TouchMenuItem(title: "Close tab", glyph: .close) { Task { await model.closeTab(label.id) } },
+        TouchMenuItem(title: "Close other tabs", glyph: .closeOtherTabs) {
           Task { await model.closeOtherTabs(keeping: label.id) }
         },
       ]
@@ -270,7 +270,7 @@
         face
           .equatable()
           .modifier(GivesWayToPicture(lift: lift))
-          .background { TabMenuAnchor(face: face, items: menu, lift: lift, menus: attention.menus) }
+          .background { TouchMenuAnchor(face: face, items: menu, lift: lift, menus: attention.menus) }
           .geometryGroup()
           .background {
             if active {
@@ -332,7 +332,7 @@
     /// The strip's area, which knows what lies over it.
     @ObservationIgnored weak var field: TouchWatch.Field?
     /// The tabs' long-press menus.
-    @ObservationIgnored let menus = TabMenus()
+    @ObservationIgnored let menus = TouchMenus()
 
     /// Increase Contrast keeps the strip in focus: nothing there dims.
     func isFocused(_ contrast: ColorSchemeContrast) -> Bool { focus.isFocused || contrast == .increased }

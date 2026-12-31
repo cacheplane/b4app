@@ -90,6 +90,11 @@ struct BackgroundTasksView: View {
   /// (as the list found, `SidebarView`). Nil on the Mac.
   var header: AnyView? = nil
 
+  #if os(iOS)
+    /// The tiles' long-press menus.
+    @State private var menus = TouchMenus()
+  #endif
+
   private struct SeenKey: Equatable {
     var threadId: String?
     var failed: Int
@@ -181,10 +186,18 @@ struct BackgroundTasksView: View {
     _ rows: [WorkspaceProtocol.BackgroundTask], in thread: ConversationThread
   ) -> some View {
     ForEach(rows, id: \.id) { row in
-      BackgroundTaskTile(
-        task: row, canStop: model.canStopBackgroundTasks(in: thread),
-        stop: { Task { await model.stopBackgroundTask(id: row.id) } },
-        showInTranscript: row.displayItemId == nil ? nil : { model.revealInTranscript(row) })
+      tile(row, in: thread)
     }
+  }
+
+  private func tile(_ row: WorkspaceProtocol.BackgroundTask, in thread: ConversationThread) -> some View {
+    var tile = BackgroundTaskTile(
+      task: row, canStop: model.canStopBackgroundTasks(in: thread),
+      stop: { Task { await model.stopBackgroundTask(id: row.id) } },
+      showInTranscript: row.displayItemId == nil ? nil : { model.revealInTranscript(row) })
+    #if os(iOS)
+      tile.menus = menus
+    #endif
+    return tile
   }
 }
