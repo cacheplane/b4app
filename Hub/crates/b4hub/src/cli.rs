@@ -99,8 +99,8 @@ pub enum Command {
         #[command(subcommand)]
         action: MaintenanceAction,
     },
-    /// List accounts, find the one a person means, show what the hub holds for it, and sign it out
-    /// (connects with DATABASE_ADMIN_URL).
+    /// List accounts, find the one a person means, show what the hub holds for it, sign it out,
+    /// and suspend or resume it (connects with DATABASE_ADMIN_URL).
     Accounts {
         #[command(subcommand)]
         action: AccountsAction,

@@ -3,15 +3,16 @@
 
 use b4hub_db::accounts::{self, IdentitySummary, Principal, Suspension};
 use b4hub_db::directory::{self, Account};
-use b4hub_db::{devices, entitlements, usage, Db};
+use b4hub_db::{devices, entitlements, orgs, usage, Db};
 use clap::builder::RangedU64ValueParser;
 use clap::Subcommand;
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 use super::devices::{describe_device, device_json, recheck_links};
 use super::entitlements::{
-    account, describe_value, find_org, on_one_line, recorded_subject, unknown_user, value_json,
-    AccountArgs,
+    account, describe_value, find_org, on_one_line, recorded_subject, subject, unknown_user,
+    value_json, AccountArgs,
 };
 use super::operator::{record_action, Operator};
 use super::{parse_non_empty, parse_slug, CliError, Report};
@@ -42,6 +43,29 @@ pub enum AccountsAction {
     Show(AccountArgs),
     /// End every session of an account. Its devices stay enrolled and can sign in again.
     SignOut(AccountArgs),
+    /// Suspend an account, or a whole org: every request is refused and open links are closed.
+    /// Nothing is deleted, and its devices work again once it is resumed.
+    Suspend {
+        /// Org slug.
+        #[arg(long, value_parser = parse_slug)]
+        org: String,
+        /// Username in the org; the whole org when omitted.
+        #[arg(long, value_parser = parse_non_empty)]
+        user: Option<String>,
+        /// Why, for the next operator; `show` and `operator log` print it.
+        #[arg(long, value_parser = parse_non_empty)]
+        reason: String,
+    },
+    /// Lift the suspension of an account, or of a whole org. An account stays suspended while
+    /// either its own suspension or its org's is left.
+    Resume {
+        /// Org slug.
+        #[arg(long, value_parser = parse_slug)]
+        org: String,
+        /// Username in the org; the org's own suspension when omitted.
+        #[arg(long, value_parser = parse_non_empty)]
+        user: Option<String>,
+    },
 }
 
 /// Runs an `accounts` command and returns what it prints. The commands that change something need
@@ -69,6 +93,14 @@ pub async fn run_accounts(
             let operator = operator.ok_or(CliError::OperatorRequired)?;
             sign_out(db, operator, &args).await
         }
+        AccountsAction::Suspend { org, user, reason } => {
+            let operator = operator.ok_or(CliError::OperatorRequired)?;
+            suspend(db, operator, &org, user.as_deref(), &reason).await
+        }
+        AccountsAction::Resume { org, user } => {
+            let operator = operator.ok_or(CliError::OperatorRequired)?;
+            resume(db, operator, &org, user.as_deref()).await
+        }
     }
 }
 
@@ -92,6 +124,126 @@ async fn sign_out(db: &Db, operator: &Operator, args: &AccountArgs) -> Result<Re
             "sessions": sessions,
         }),
     })
+}
+
+async fn suspend(
+    db: &Db,
+    operator: &Operator,
+    org: &str,
+    user: Option<&str>,
+    reason: &str,
+) -> Result<Report, CliError> {
+    let (org_id, user_id) = subject(db, org, user).await?;
+    let changed = match user_id {
+        Some(user_id) => accounts::suspend_user(db, org_id, user_id, reason).await?,
+        None => accounts::suspend_org(db, org_id, reason).await?,
+    };
+    if changed {
+        recheck_subject(db, org_id, user_id).await;
+        let subject = recorded_subject(org_id, org, user_id, user);
+        let detail = json!({ "reason": reason });
+        record_action(db, operator, "accounts.suspend", &subject, detail).await?;
+    }
+    let whom = describe_subject(org, user);
+    let mut text = if changed {
+        format!("suspended {whom}")
+    } else {
+        format!("{whom} was already suspended")
+    };
+    let mut json = json!({
+        "changed": changed,
+        "org": org,
+        "username": user,
+        "suspended": true,
+    });
+    if user_id.is_none() {
+        let users = orgs::users_of(db, org_id).await?.len();
+        json["users"] = json!(users);
+        if changed {
+            text.push_str(&format!(" ({users} users)"));
+        }
+    }
+    Ok(Report {
+        text: on_one_line(&text),
+        json,
+    })
+}
+
+async fn resume(
+    db: &Db,
+    operator: &Operator,
+    org: &str,
+    user: Option<&str>,
+) -> Result<Report, CliError> {
+    let (org_id, user_id) = subject(db, org, user).await?;
+    let changed = match user_id {
+        Some(user_id) => accounts::resume_user(db, org_id, user_id).await?,
+        None => accounts::resume_org(db, org_id).await?,
+    };
+    if changed {
+        recheck_subject(db, org_id, user_id).await;
+        let subject = recorded_subject(org_id, org, user_id, user);
+        record_action(db, operator, "accounts.resume", &subject, json!({})).await?;
+    }
+    let whom = describe_subject(org, user);
+    let mut text = on_one_line(&if changed {
+        format!("resumed {whom}")
+    } else {
+        format!("{whom} was not suspended")
+    });
+    let mut json = json!({
+        "changed": changed,
+        "org": org,
+        "username": user,
+        "suspended": false,
+    });
+    match user_id {
+        Some(user_id) => {
+            // The user's own suspension is lifted, so one that is left is the org's.
+            if accounts::suspension(db, org_id, user_id).await?.is_some() {
+                text.push_str(&format!("\norg {org} is still suspended"));
+                json["suspended"] = json!(true);
+                json["orgSuspended"] = json!(true);
+            }
+        }
+        None => {
+            // The org's suspension is lifted, so an account's that is left is its user's own.
+            let accounts = directory::list(db, Some(org_id), usize::MAX).await?;
+            let suspended = accounts.iter().filter(|a| a.suspended).count();
+            if suspended > 0 {
+                text.push_str(&format!(
+                    "\n{suspended} users in org {org} are still suspended"
+                ));
+            }
+        }
+    }
+    Ok(Report { text, json })
+}
+
+/// [`recheck_links`] for the user, or for every user of the org when none is named. Like it, a
+/// failure is only logged: the change has been made and must still be recorded.
+async fn recheck_subject(db: &Db, org_id: Uuid, user_id: Option<Uuid>) {
+    if let Some(user_id) = user_id {
+        return recheck_links(db, org_id, user_id).await;
+    }
+    match orgs::users_of(db, org_id).await {
+        Ok(users) => {
+            for (user_id, _) in users {
+                recheck_links(db, org_id, user_id).await;
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "reading an org's users to check their links failed");
+        }
+    }
+}
+
+/// `org/username`, or `org <org>` when no user is named.
+fn describe_subject(org: &str, user: Option<&str>) -> String {
+    match user {
+        Some(user) => format!("{org}/{user}"),
+        None => format!("org {org}"),
+    }
 }
 
 async fn show(db: &Db, args: &AccountArgs) -> Result<Report, CliError> {

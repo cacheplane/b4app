@@ -5,11 +5,14 @@ mod common;
 
 use std::time::Duration;
 
-use b4hub::cli::{self, Cli, CliError, Command, Report};
+use b4hub::cli::{self, Cli, CliError, Command, Report, Settings};
 use b4hub_core::entitlements::{Allowance, STORAGE_RETAINED_BYTES};
 use b4hub_core::ids::new_uuid;
 use b4hub_db::accounts::{self, Identity, Principal};
+use b4hub_db::devices::Session;
+use b4hub_db::operator::{self, Recorded};
 use b4hub_db::orgs::{self, SeedOutcome};
+use b4hub_db::signals::{Listener, Signal};
 use b4hub_db::{devices, entitlements, Db};
 use clap::Parser;
 use common::migrated;
@@ -17,10 +20,12 @@ use serde_json::{json, Value};
 use sqlx::types::Uuid;
 use sqlx::PgPool;
 
+/// Runs an `accounts` command as `cli::run` does, with the operator `--operator` names, if any.
 async fn run(db: &Db, args: &[&str]) -> Result<Report, CliError> {
-    let args = ["b4hub", "accounts"].iter().chain(args);
-    match Cli::try_parse_from(args).unwrap().command {
-        Command::Accounts { action } => cli::run_accounts(action, db, None).await,
+    let cli = Cli::try_parse_from(["b4hub", "accounts"].iter().chain(args)).unwrap();
+    let operator = cli::operator(cli.operator.as_deref(), &Settings::default()).ok();
+    match cli.command {
+        Command::Accounts { action } => cli::run_accounts(action, db, operator.as_ref()).await,
         other => panic!("not an accounts command: {other:?}"),
     }
 }
@@ -508,4 +513,350 @@ async fn show_prints_json(pool: PgPool) {
             "entitlements": null,
         })
     );
+}
+
+/// Runs `suspend` for the subject, as `--org` and perhaps `--user`, with a reason and an operator.
+async fn suspend(db: &Db, subject: &[&str], reason: &str) -> Result<Report, CliError> {
+    let rest = ["--reason", reason, "--operator", "brian"];
+    run(db, &[&["suspend"], subject, &rest].concat()).await
+}
+
+async fn resume(db: &Db, subject: &[&str]) -> Result<Report, CliError> {
+    run(
+        db,
+        &[&["resume"], subject, &["--operator", "brian"]].concat(),
+    )
+    .await
+}
+
+const ADA: [&str; 4] = ["--org", "acme", "--user", "ada"];
+const ACME: [&str; 2] = ["--org", "acme"];
+
+/// Enrolls a device for the user and returns its token.
+async fn enroll(admin: &Db, app: &Db, who: &SeedOutcome) -> String {
+    let ttl = Duration::from_secs(600);
+    let code = devices::create_enrollment_code(admin, who.org_id, who.user_id, ttl)
+        .await
+        .unwrap();
+    let enrolled = devices::redeem(app, &code, "Mac", "macos").await.unwrap();
+    enrolled.token.clone()
+}
+
+/// Whether the token's account is suspended. The token must still stand for a session.
+async fn is_suspended(app: &Db, token: &str) -> bool {
+    match devices::session(app, token).await.unwrap() {
+        Some(Session::Suspended(_)) => true,
+        Some(Session::Active(_)) => false,
+        None => panic!("the token has no session"),
+    }
+}
+
+/// Every record, newest first.
+async fn records(admin: &Db) -> Vec<Recorded> {
+    operator::list(admin, None, None, 100).await.unwrap()
+}
+
+/// The users the instances were asked to check the links of, in order. It sends a signal of its
+/// own and reads up to that one, so a signal that should not be there is not missed.
+async fn rechecked(listener: &mut Listener, admin: &Db) -> Vec<Uuid> {
+    let end = new_uuid();
+    b4hub_db::signals::recheck(admin, end, end, Uuid::nil())
+        .await
+        .unwrap();
+    let mut users = Vec::new();
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(10), listener.next());
+        match next.await.expect("a signal in time").unwrap() {
+            Signal::Recheck { user, .. } if user == end => return users,
+            Signal::Recheck { user, instance, .. } => {
+                assert_eq!(instance, Uuid::nil());
+                users.push(user);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn suspending_a_user_refuses_its_token_and_is_recorded(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = seeded(&admin, "acme", "ada").await;
+    let bob = seeded(&admin, "acme", "bob").await;
+    let token = enroll(&admin, &app, &ada).await;
+    let bobs = enroll(&admin, &app, &bob).await;
+    let mut listener = Listener::connect(&admin).await.unwrap();
+
+    let report = suspend(&admin, &ADA, "  sent spam ").await.unwrap();
+    assert_eq!(report.text, "suspended acme/ada");
+    assert!(is_suspended(&app, &token).await);
+    assert!(!is_suspended(&app, &bobs).await);
+    assert_eq!(rechecked(&mut listener, &admin).await, [ada.user_id]);
+
+    let records = records(&admin).await;
+    assert_eq!(records.len(), 1);
+    let record = &records[0];
+    assert_eq!(
+        (record.operator.as_str(), record.action.as_str()),
+        ("brian", "accounts.suspend")
+    );
+    assert_eq!(
+        (record.org_slug.as_deref(), record.username.as_deref()),
+        (Some("acme"), Some("ada"))
+    );
+    assert_eq!(
+        (record.org_id, record.user_id),
+        (Some(ada.org_id), Some(ada.user_id))
+    );
+    assert_eq!(record.detail, json!({ "reason": "sent spam" }));
+}
+
+#[sqlx::test(migrations = false)]
+async fn suspending_an_org_suspends_and_signals_every_user(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = seeded(&admin, "acme", "ada").await;
+    let bob = seeded(&admin, "acme", "bob").await;
+    let eve = seeded(&admin, "other", "eve").await;
+    let mut tokens = Vec::new();
+    for who in [&ada, &bob, &eve] {
+        tokens.push(enroll(&admin, &app, who).await);
+    }
+    let mut listener = Listener::connect(&admin).await.unwrap();
+
+    let report = suspend(&admin, &ACME, "unpaid").await.unwrap();
+    assert_eq!(report.text, "suspended org acme (2 users)");
+    assert!(is_suspended(&app, &tokens[0]).await && is_suspended(&app, &tokens[1]).await);
+    assert!(!is_suspended(&app, &tokens[2]).await);
+    let both = [ada.user_id, bob.user_id];
+    assert_eq!(rechecked(&mut listener, &admin).await, both);
+
+    let resumed = resume(&admin, &ACME).await.unwrap();
+    assert_eq!(resumed.text, "resumed org acme");
+    assert!(!is_suspended(&app, &tokens[0]).await && !is_suspended(&app, &tokens[1]).await);
+    assert_eq!(rechecked(&mut listener, &admin).await, both);
+
+    let records = records(&admin).await;
+    let expected = [
+        ("accounts.resume", json!({})),
+        ("accounts.suspend", json!({ "reason": "unpaid" })),
+    ];
+    assert_eq!(records.len(), expected.len());
+    for (record, (action, detail)) in records.iter().zip(expected) {
+        assert_eq!((record.action.as_str(), &record.detail), (action, &detail));
+        assert_eq!(record.org_id, Some(ada.org_id));
+        assert_eq!(record.org_slug.as_deref(), Some("acme"));
+        assert_eq!((record.user_id, &record.username), (None, &None));
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn suspending_twice_records_once(pool: PgPool) {
+    let (admin, _) = migrated(&pool).await;
+    let ada = seeded(&admin, "acme", "ada").await;
+    suspend(&admin, &ADA, "first").await.unwrap();
+    // The org is not suspended because one of its users is, nor the other way round.
+    suspend(&admin, &ACME, "first").await.unwrap();
+    let mut listener = Listener::connect(&admin).await.unwrap();
+
+    let user = suspend(&admin, &ADA, "second").await.unwrap();
+    assert_eq!(user.text, "acme/ada was already suspended");
+    let org = suspend(&admin, &ACME, "second").await.unwrap();
+    assert_eq!(org.text, "org acme was already suspended");
+    assert!(rechecked(&mut listener, &admin).await.is_empty());
+    assert_eq!(records(&admin).await.len(), 2);
+    let kept = accounts::suspension(&admin, ada.org_id, ada.user_id).await;
+    assert_eq!(kept.unwrap().unwrap().reason, "first");
+}
+
+#[sqlx::test(migrations = false)]
+async fn resuming_restores_the_same_token(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = seeded(&admin, "acme", "ada").await;
+    let token = enroll(&admin, &app, &ada).await;
+    let mut listener = Listener::connect(&admin).await.unwrap();
+
+    // One that is not suspended is left alone.
+    let user = resume(&admin, &ADA).await.unwrap();
+    assert_eq!(user.text, "acme/ada was not suspended");
+    let org = resume(&admin, &ACME).await.unwrap();
+    assert_eq!(org.text, "org acme was not suspended");
+    assert!(rechecked(&mut listener, &admin).await.is_empty());
+    assert!(records(&admin).await.is_empty());
+
+    suspend(&admin, &ADA, "abuse").await.unwrap();
+    assert!(is_suspended(&app, &token).await);
+    let report = resume(&admin, &ADA).await.unwrap();
+    assert_eq!(report.text, "resumed acme/ada");
+    assert!(!is_suspended(&app, &token).await);
+    assert_eq!(rechecked(&mut listener, &admin).await, [ada.user_id; 2]);
+    let records = records(&admin).await;
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].action, "accounts.resume");
+    assert_eq!(records[0].user_id, Some(ada.user_id));
+    assert_eq!(records[0].username.as_deref(), Some("ada"));
+    assert_eq!(records[0].detail, json!({}));
+}
+
+#[sqlx::test(migrations = false)]
+async fn resuming_a_user_in_a_suspended_org_says_the_org_is_still_suspended(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = seeded(&admin, "acme", "ada").await;
+    let token = enroll(&admin, &app, &ada).await;
+    suspend(&admin, &ACME, "unpaid").await.unwrap();
+    suspend(&admin, &ADA, "abuse").await.unwrap();
+
+    let report = resume(&admin, &ADA).await.unwrap();
+    assert_eq!(report.text, "resumed acme/ada\norg acme is still suspended");
+    let expected = |changed: bool| {
+        json!({
+            "changed": changed,
+            "org": "acme",
+            "username": "ada",
+            "suspended": true,
+            "orgSuspended": true,
+        })
+    };
+    assert_eq!(report.json, expected(true));
+    assert!(is_suspended(&app, &token).await);
+    let shown = text(&admin, &SHOW).await;
+    assert!(shown.contains(" (unpaid) by org\n"), "{shown}");
+
+    // The user has no suspension of its own left to lift.
+    let again = resume(&admin, &ADA).await.unwrap();
+    assert_eq!(
+        again.text,
+        "acme/ada was not suspended\norg acme is still suspended"
+    );
+    assert_eq!(again.json, expected(false));
+    assert_eq!(records(&admin).await.len(), 3);
+}
+
+#[sqlx::test(migrations = false)]
+async fn resuming_an_org_says_how_many_users_are_still_suspended(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = seeded(&admin, "acme", "ada").await;
+    let bob = seeded(&admin, "acme", "bob").await;
+    let eve = seeded(&admin, "acme", "eve").await;
+    let hers = enroll(&admin, &app, &ada).await;
+    let theirs = enroll(&admin, &app, &eve).await;
+    suspend(&admin, &ADA, "abuse").await.unwrap();
+    suspend(&admin, &ACME, "unpaid").await.unwrap();
+    // One suspended while the org already is stays suspended too.
+    let bobs = ["--org", "acme", "--user", "bob"];
+    let report = suspend(&admin, &bobs, "abuse").await.unwrap();
+    assert_eq!(report.text, "suspended acme/bob");
+    assert_eq!(records(&admin).await[0].user_id, Some(bob.user_id));
+
+    let report = resume(&admin, &ACME).await.unwrap();
+    assert_eq!(
+        report.text,
+        "resumed org acme\n2 users in org acme are still suspended"
+    );
+    assert_eq!(report.json["suspended"], false);
+    assert!(is_suspended(&app, &hers).await);
+    assert!(!is_suspended(&app, &theirs).await);
+}
+
+#[sqlx::test(migrations = false)]
+async fn suspend_needs_a_reason_and_an_operator(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = seeded(&admin, "acme", "ada").await;
+    let token = enroll(&admin, &app, &ada).await;
+    let mut listener = Listener::connect(&admin).await.unwrap();
+
+    let command = ["b4hub", "accounts", "suspend", "--org", "acme"];
+    for reason in [&[][..], &["--reason", ""], &["--reason", "  "]] {
+        let error = Cli::try_parse_from(command.iter().chain(reason)).unwrap_err();
+        assert!(error.to_string().contains("--reason"), "{error}");
+    }
+    for args in [
+        &["suspend", "--org", "acme", "--reason", "x"][..],
+        &["suspend", "--org", "acme", "--user", "ada", "--reason", "x"],
+        &["resume", "--org", "acme"],
+        &["resume", "--org", "acme", "--user", "ada"],
+        // Before any lookup.
+        &["suspend", "--org", "nope", "--reason", "x"],
+        &["resume", "--org", "nope"],
+    ] {
+        let error = run(&admin, args).await.unwrap_err();
+        assert!(
+            matches!(error, CliError::OperatorRequired),
+            "{args:?}: {error}"
+        );
+    }
+    // A user that is not there does not fall back to the org.
+    let nobody = ["--org", "acme", "--user", "nope"];
+    let error = suspend(&admin, &nobody, "x").await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "configuration error: --user: no user nope in org acme"
+    );
+    assert!(!is_suspended(&app, &token).await);
+    assert!(rechecked(&mut listener, &admin).await.is_empty());
+    assert!(records(&admin).await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_link_signals_are_sent_even_when_the_record_fails(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = seeded(&admin, "acme", "ada").await;
+    let bob = seeded(&admin, "acme", "bob").await;
+    let mut listener = Listener::connect(&admin).await.unwrap();
+
+    // The serving role may suspend but may not write the record.
+    for (subject, signalled) in [
+        (&ADA[..], vec![ada.user_id]),
+        (&ACME, vec![ada.user_id, bob.user_id]),
+    ] {
+        let error = suspend(&app, subject, "x").await.unwrap_err();
+        assert!(matches!(error, CliError::NotRecorded { .. }), "{error}");
+        assert_eq!(rechecked(&mut listener, &admin).await, signalled);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn suspend_prints_json(pool: PgPool) {
+    let (admin, _) = migrated(&pool).await;
+    seeded(&admin, "acme", "ada").await;
+    seeded(&admin, "acme", "bob").await;
+    let user = |changed: bool, suspended: bool| {
+        json!({
+            "changed": changed,
+            "org": "acme",
+            "username": "ada",
+            "suspended": suspended,
+        })
+    };
+    let org = |changed: bool| {
+        json!({
+            "changed": changed,
+            "org": "acme",
+            "username": null,
+            "suspended": true,
+            "users": 2,
+        })
+    };
+    for changed in [true, false] {
+        let report = suspend(&admin, &ADA, "abuse").await.unwrap();
+        assert_eq!(report.json, user(changed, true));
+    }
+    for changed in [true, false] {
+        let report = resume(&admin, &ADA).await.unwrap();
+        assert_eq!(report.json, user(changed, false));
+    }
+    for changed in [true, false] {
+        let report = suspend(&admin, &ACME, "unpaid").await.unwrap();
+        assert_eq!(report.json, org(changed));
+    }
+    for changed in [true, false] {
+        let report = resume(&admin, &ACME).await.unwrap();
+        assert_eq!(
+            report.json,
+            json!({
+                "changed": changed,
+                "org": "acme",
+                "username": null,
+                "suspended": false,
+            })
+        );
+    }
 }
