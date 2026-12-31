@@ -8,9 +8,10 @@ use std::time::Duration;
 use b4hub::cli::{self, Cli, CliError, Command, Settings};
 use b4hub_core::entitlements::{Allowance, STORAGE_RETAINED_BYTES};
 use b4hub_db::orgs::{self, SeedOutcome};
-use b4hub_db::{entitlements, usage, Db};
+use b4hub_db::{entitlements, operator, usage, Db};
 use clap::Parser;
 use common::{admin_url, migrated};
+use serde_json::json;
 use sqlx::PgPool;
 
 /// Runs a command line such as `usage top` and returns the text it would print.
@@ -26,6 +27,7 @@ async fn words(db: &Db, args: &[&str]) -> Result<String, CliError> {
             .await
             .map(|r| r.text),
         Command::Usage { action } => cli::run_usage(action, db).await.map(|r| r.text),
+        Command::Window { action } => cli::run_window(action, db).await.map(|r| r.text),
         other => panic!("not an operator command under test: {other:?}"),
     }
 }
@@ -54,6 +56,26 @@ async fn count_assignments(admin: &Db) -> i64 {
         .fetch_one(&admin.pool)
         .await
         .unwrap()
+}
+
+/// The actions recorded, newest first.
+async fn recorded(admin: &Db) -> Vec<String> {
+    let records = operator::list(admin, None, None, 100).await.unwrap();
+    records.into_iter().map(|record| record.action).collect()
+}
+
+/// Leaves every org as the migration left those that existed.
+async fn forget_measurements(admin: &Db) {
+    sqlx::query("UPDATE orgs SET window_recomputed_at = NULL")
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+}
+
+fn assert_not_measured(error: &CliError, message: &str) {
+    assert!(matches!(error, CliError::NotMeasured(_)), "{error:?}");
+    assert_eq!(error.to_string(), message);
+    assert_eq!(error.exit_code(), 1);
 }
 
 fn has_line(text: &str, line: &str) -> bool {
@@ -477,4 +499,127 @@ async fn the_commands_connect_with_the_admin_url(pool: PgPool) {
         entitlements::defaults(&admin).await.unwrap()[STORAGE_RETAINED_BYTES],
         Allowance::Limit(300)
     );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_history_limit_is_refused_until_the_org_is_measured(pool: PgPool) {
+    let (admin, _) = migrated(&pool).await;
+    seeded(&admin, "o", "ada").await;
+    // Another org's measurement is no help.
+    forget_measurements(&admin).await;
+    seeded(&admin, "measured", "eve").await;
+    let lines = [
+        "entitlements assign --org o --user ada --key history.servedDays --value 30",
+        "entitlements assign --org o --key history.servedBytes --value 0",
+    ];
+    for line in lines {
+        assert_not_measured(
+            &text(&admin, line).await.unwrap_err(),
+            "org o has not been measured: run `b4hub window recompute --org o` first",
+        );
+    }
+    assert_eq!(count_assignments(&admin).await, 0);
+    assert!(recorded(&admin).await.is_empty());
+
+    text(&admin, "window recompute --org o").await.unwrap();
+    for line in lines {
+        text(&admin, line).await.unwrap();
+    }
+    assert_eq!(count_assignments(&admin).await, 2);
+    assert_eq!(recorded(&admin).await, ["entitlements.assign"; 2]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_unlimited_history_value_needs_no_measurement(pool: PgPool) {
+    let (admin, _) = migrated(&pool).await;
+    seeded(&admin, "o", "ada").await;
+    forget_measurements(&admin).await;
+    for key in ["history.servedDays", "history.servedBytes"] {
+        for command in ["assign --org o", "defaults set"] {
+            let line = format!("entitlements {command} --key {key} --value unlimited");
+            text(&admin, &line).await.unwrap();
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_storage_limit_needs_no_measurement(pool: PgPool) {
+    let (admin, _) = migrated(&pool).await;
+    seeded(&admin, "o", "ada").await;
+    forget_measurements(&admin).await;
+    for command in ["assign --org o", "defaults set"] {
+        let line = format!("entitlements {command} --key storage.retainedBytes --value 1");
+        text(&admin, &line).await.unwrap();
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_history_default_is_refused_while_any_org_is_unmeasured(pool: PgPool) {
+    let (admin, _) = migrated(&pool).await;
+    for org in ["one", "two"] {
+        seeded(&admin, org, "ada").await;
+    }
+    forget_measurements(&admin).await;
+    seeded(&admin, "measured", "eve").await;
+    let lines = [
+        "entitlements defaults set --key history.servedDays --value 30",
+        "entitlements defaults set --key history.servedBytes --value 0",
+    ];
+    for line in lines {
+        assert_not_measured(
+            &text(&admin, line).await.unwrap_err(),
+            "2 orgs have not been measured: run `b4hub window recompute` first",
+        );
+    }
+    text(&admin, "window recompute --org one").await.unwrap();
+    assert!(text(&admin, lines[0]).await.is_err());
+    assert!(entitlements::defaults(&admin).await.unwrap().is_empty());
+    assert!(recorded(&admin).await.is_empty());
+
+    text(&admin, "window recompute").await.unwrap();
+    for line in lines {
+        text(&admin, line).await.unwrap();
+    }
+    assert_eq!(recorded(&admin).await, ["entitlements.defaults.set"; 2]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn clearing_a_default_that_was_not_set_says_so(pool: PgPool) {
+    let (admin, _) = migrated(&pool).await;
+    let clear = "entitlements defaults clear --key storage.retainedBytes";
+    let not_set = "no default was set for storage.retainedBytes";
+    // With no defaults stored at all, then with another key's.
+    assert_eq!(text(&admin, clear).await.unwrap(), not_set);
+    text(
+        &admin,
+        "entitlements defaults set --key history.servedDays --value unlimited",
+    )
+    .await
+    .unwrap();
+    let cli = Cli::try_parse_from(["b4hub"].into_iter().chain(clear.split(' '))).unwrap();
+    let Command::Entitlements { action } = cli.command else {
+        panic!("not an entitlements command");
+    };
+    let operator = cli::operator(Some("tester"), &Settings::default()).unwrap();
+    let report = cli::run_entitlements(action, &admin, Some(&operator))
+        .await
+        .unwrap();
+    assert_eq!(report.text, not_set);
+    assert_eq!(
+        report.json,
+        json!({ "changed": false, "key": "storage.retainedBytes" })
+    );
+    assert_eq!(recorded(&admin).await, ["entitlements.defaults.set"]);
+
+    // An unlimited default is a default.
+    assert_eq!(
+        text(
+            &admin,
+            "entitlements defaults clear --key history.servedDays"
+        )
+        .await
+        .unwrap(),
+        "cleared the default of history.servedDays"
+    );
+    assert_eq!(recorded(&admin).await[0], "entitlements.defaults.clear");
 }

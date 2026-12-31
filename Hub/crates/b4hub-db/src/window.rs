@@ -493,7 +493,8 @@ pub struct Recomputed {
 /// missing, then decides for each user, which is how a thread leaves the window as time passes, and
 /// how devices hear of a withheld thread whose corrected size says it has a transcript after all.
 ///
-/// Takes the org's push lock for its one transaction, as [`crate::usage::recount`] does.
+/// Takes the org's push lock for its one transaction, as [`crate::usage::recount`] does. The same
+/// transaction marks the org measured ([`crate::orgs::is_measured`]), so one that fails does not.
 pub async fn recompute(db: &Db, org_id: Uuid, now_unix_seconds: i64) -> Result<Recomputed> {
     let mut tx = db.tenant_tx(org_id).await?;
     lock_org(&mut tx, org_id).await?;
@@ -533,6 +534,10 @@ pub async fn recompute(db: &Db, org_id: Uuid, now_unix_seconds: i64) -> Result<R
         let changed = decide(&mut tx, org_id, user_id, now_unix_seconds).await?;
         transitions.extend(changed.into_iter().map(|transition| (user_id, transition)));
     }
+    sqlx::query("UPDATE orgs SET window_recomputed_at = now() WHERE id = $1")
+        .bind(org_id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(Recomputed { drift, transitions })
 }

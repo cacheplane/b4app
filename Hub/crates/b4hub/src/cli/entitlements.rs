@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use b4hub_core::entitlements::{spec, Allowance, Source, KEYS};
+use b4hub_core::entitlements::{
+    spec, Allowance, Source, HISTORY_SERVED_BYTES, HISTORY_SERVED_DAYS, KEYS,
+};
 use b4hub_db::accounts::{account_summary, Principal};
 use b4hub_db::entitlements::{self, Assignment};
 use b4hub_db::operator::Subject;
@@ -140,6 +142,13 @@ fn parse_allowance(value: &str) -> Result<Allowance, String> {
         })
 }
 
+/// Whether the value limits what is served by the recorded activity and sizes of transcripts, which
+/// an org has in full only once it is measured.
+fn needs_measurement(key: &str, value: Allowance) -> bool {
+    matches!(key, HISTORY_SERVED_DAYS | HISTORY_SERVED_BYTES)
+        && matches!(value, Allowance::Limit(_))
+}
+
 /// Runs an `entitlements` command and returns what it prints. The commands that change something
 /// need an `operator` and record the change under that name; the others ignore it.
 pub async fn run_entitlements(
@@ -152,6 +161,13 @@ pub async fn run_entitlements(
         EntitlementsAction::Assign(args) => {
             let operator = operator.ok_or(CliError::OperatorRequired)?;
             let (org_id, user_id) = subject(db, &args.org, args.user.as_deref()).await?;
+            if needs_measurement(args.key, args.value) && !orgs::is_measured(db, org_id).await? {
+                let org = &args.org;
+                return Err(CliError::NotMeasured(format!(
+                    "org {org} has not been measured: \
+                     run `b4hub window recompute --org {org}` first"
+                )));
+            }
             let expires_in = args
                 .expires_in_days
                 .map(|days| Duration::from_secs(u64::from(days) * SECONDS_PER_DAY));
@@ -272,6 +288,15 @@ async fn run_defaults(
         }
         DefaultsAction::Set { key, value } => {
             let operator = operator.ok_or(CliError::OperatorRequired)?;
+            if needs_measurement(key, value) {
+                let unmeasured = orgs::unmeasured(db).await?.len();
+                if unmeasured > 0 {
+                    return Err(CliError::NotMeasured(format!(
+                        "{unmeasured} orgs have not been measured: \
+                         run `b4hub window recompute` first"
+                    )));
+                }
+            }
             entitlements::set_default(db, key, Some(value)).await?;
             let detail = json!({ "key": key, "value": allowance_json(value) });
             record_action(db, operator, "entitlements.defaults.set", &hub, detail).await?;
@@ -282,12 +307,18 @@ async fn run_defaults(
         }
         DefaultsAction::Clear { key } => {
             let operator = operator.ok_or(CliError::OperatorRequired)?;
-            entitlements::set_default(db, &key, None).await?;
-            let detail = json!({ "key": key });
-            record_action(db, operator, "entitlements.defaults.clear", &hub, detail).await?;
+            let cleared = entitlements::set_default(db, &key, None).await?;
+            if cleared {
+                let detail = json!({ "key": key });
+                record_action(db, operator, "entitlements.defaults.clear", &hub, detail).await?;
+            }
             Ok(Report {
-                text: format!("cleared the default of {key}"),
-                json: json!({ "changed": true, "key": key }),
+                text: if cleared {
+                    format!("cleared the default of {key}")
+                } else {
+                    format!("no default was set for {key}")
+                },
+                json: json!({ "changed": cleared, "key": key }),
             })
         }
     }

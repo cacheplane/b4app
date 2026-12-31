@@ -415,6 +415,8 @@ async fn malformed_default_is_an_error(pool: PgPool) {
         || entitlements::set_default(&admin, STORAGE_RETAINED_BYTES, Some(Allowance::Limit(5)));
     store_defaults(&admin, json!([])).await;
     assert!(set().await.is_err());
+    let cleared = entitlements::set_default(&admin, STORAGE_RETAINED_BYTES, None).await;
+    assert!(cleared.is_err());
     assert_eq!(stored_defaults(&admin).await, json!([]));
     store_defaults(&admin, json!({STORAGE_RETAINED_BYTES: "big"})).await;
     set().await.unwrap();
@@ -427,10 +429,9 @@ async fn malformed_default_is_an_error(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn defaults_are_set_and_removed_by_key(pool: PgPool) {
     let (admin, _app) = migrated(&pool).await;
-    // Removing from a hub with no defaults is fine.
-    entitlements::set_default(&admin, STORAGE_RETAINED_BYTES, None)
-        .await
-        .unwrap();
+    // Removing from a hub with no defaults is fine, and says that there was nothing to remove.
+    let clear = || entitlements::set_default(&admin, STORAGE_RETAINED_BYTES, None);
+    assert!(!clear().await.unwrap());
     entitlements::set_default(
         &admin,
         STORAGE_RETAINED_BYTES,
@@ -445,9 +446,8 @@ async fn defaults_are_set_and_removed_by_key(pool: PgPool) {
         stored_defaults(&admin).await,
         json!({"storage.retainedBytes": 26_843_545_600_u64, "history.servedDays": null})
     );
-    entitlements::set_default(&admin, STORAGE_RETAINED_BYTES, None)
-        .await
-        .unwrap();
+    assert!(clear().await.unwrap());
+    assert!(!clear().await.unwrap());
     let defaults = entitlements::defaults(&admin).await.unwrap();
     assert_eq!(
         defaults.into_iter().collect::<Vec<_>>(),

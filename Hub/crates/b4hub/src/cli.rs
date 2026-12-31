@@ -249,6 +249,10 @@ pub enum CliError {
     /// characters, who runs it. Nothing was changed.
     #[error("name the operator with --operator <name> or B4HUB_OPERATOR")]
     OperatorRequired,
+    /// Exit status 1: a history limit was refused, because the sizes it would act on may be missing.
+    /// The text says of what, and the command to run first. Nothing was changed.
+    #[error("{0}")]
+    NotMeasured(String),
     /// Exit status 1: the change stands, but `operator log` will not show it.
     #[error("the change was made but could not be recorded: {action}")]
     NotRecorded { action: String },
@@ -276,6 +280,7 @@ impl CliError {
             CliError::Db(_)
             | CliError::Io(_)
             | CliError::Push(_)
+            | CliError::NotMeasured(_)
             | CliError::NotRecorded { .. }
             | CliError::RecountIncomplete { .. }
             | CliError::RecomputeIncomplete { .. } => 1,
