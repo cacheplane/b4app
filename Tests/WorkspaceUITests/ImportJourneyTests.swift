@@ -7,47 +7,56 @@
   @testable import Coordinator
   @testable import WorkspaceUI
 
-  /// The fake Codex, but for a preview, which starts no process: on a busy Mac the fake's processes can take longer
-  /// to start than the three seconds a preview has.
-  private nonisolated struct PromptPreview: AgentAdapter, SessionDiscovering, SessionPreviewing {
-    let codex: any AgentAdapter & SessionDiscovering
-    var kind: ConnectionKind { .codex }
+  /// The coordinator's own adapter, but for how it reads a preview: on a busy Mac a fake's processes can take longer
+  /// to start than the time a preview has.
+  private nonisolated struct PreviewAdapter: AgentAdapter, SessionDiscovering, SessionPreviewing {
+    typealias Runtime = AgentAdapter & SessionDiscovering & SessionPreviewing
+    typealias Read = @Sendable (any Runtime, NativeSessionRef) async throws -> ThreadPreview.Result
+    let runtime: any Runtime
+    let read: Read
+    var kind: ConnectionKind { runtime.kind }
 
-    /// The coordinator's own adapters, with Codex's wrapped.
-    static let factory: SessionService.AdapterFactory = { connection, environment, version, secrets in
-      let adapter = try SessionService.defaultAdapterFactory(connection, environment, version, secrets)
-      guard connection.kind == .codex else { return adapter }
-      return PromptPreview(codex: try #require(adapter as? any AgentAdapter & SessionDiscovering))
+    static let pair = PreviewText.pair("earlier question", "earlier answer")
+    /// Starts no process.
+    static let prompt: Read = { _, _ in pair }
+
+    /// The coordinator's own adapters, with those of the kinds in `reads` wrapped.
+    static func factory(_ reads: [ConnectionKind: Read]) -> SessionService.AdapterFactory {
+      { connection, environment, version, secrets in
+        let adapter = try SessionService.defaultAdapterFactory(connection, environment, version, secrets)
+        guard let read = reads[connection.kind] else { return adapter }
+        return PreviewAdapter(runtime: try #require(adapter as? any Runtime), read: read)
+      }
     }
 
     func previewSession(_ ref: NativeSessionRef) async throws -> ThreadPreview.Result {
-      PreviewText.pair("earlier question", "earlier answer")
+      try await read(runtime, ref)
     }
 
     func discoverSessions(expectedScope: String) async throws -> NativeSessionPage {
-      try await codex.discoverSessions(expectedScope: expectedScope)
+      try await runtime.discoverSessions(expectedScope: expectedScope)
     }
-    func inspectConnection() async throws -> ConnectionInspection { try await codex.inspectConnection() }
+    func inspectConnection() async throws -> ConnectionInspection { try await runtime.inspectConnection() }
     func createSession(_ input: NewSessionInput) async throws -> NativeSessionRef {
-      try await codex.createSession(input)
+      try await runtime.createSession(input)
     }
     func loadSession(_ ref: NativeSessionRef) async throws -> SessionSnapshot {
-      try await codex.loadSession(ref)
+      try await runtime.loadSession(ref)
     }
     func sendTurn(_ ref: NativeSessionRef, input: TurnInput) async throws -> SubmissionReceipt {
-      try await codex.sendTurn(ref, input: input)
+      try await runtime.sendTurn(ref, input: input)
     }
     func interrupt(_ ref: NativeSessionRef, turn: ActiveTurnRef) async throws -> StopReceipt {
-      try await codex.interrupt(ref, turn: turn)
+      try await runtime.interrupt(ref, turn: turn)
     }
     func respond(_ ref: RuntimeRequestRef, response: RuntimeResponse) async throws {
-      try await codex.respond(ref, response: response)
+      try await runtime.respond(ref, response: response)
     }
     func reconcile(_ ref: NativeSessionRef, turn: ActiveTurnRef?) async throws -> ReconcileResult {
-      try await codex.reconcile(ref, turn: turn)
+      try await runtime.reconcile(ref, turn: turn)
     }
-    func events() -> AsyncStream<AdapterEvent> { codex.events() }
-    func dispose() async { await codex.dispose() }
+    func events() -> AsyncStream<AdapterEvent> { runtime.events() }
+    func dispose() async { await runtime.dispose() }
   }
 
   /// Drive the NSHostingView's actual accessibility controls through the command catalog,
@@ -82,7 +91,7 @@
       let h = try await ModelHarness.start(
         extraEnvironment: [
           "FAKE_CODEX_CWD": cwd.path, "FAKE_CLAUDE_PROJECTS": projects.path,
-        ], adapterFactory: PromptPreview.factory)
+        ], adapterFactory: PreviewAdapter.factory([.codex: PreviewAdapter.prompt]))
       do {
         let socket = h.coordinator.paths.socketPath
         let model = h.model
@@ -102,8 +111,9 @@
       await h.stop()
     }
 
-    /// Claude's account is asked for twice around a read, 2.2 s each time here. Its preview is still being read when
-    /// another session is chosen, and that one's comes all the same.
+    /// Codex's preview is still being read when another session is chosen, and that one's comes all the same. The
+    /// read left behind does not end by itself: it is Codex's because its limit can be set. No limit of the sheet's
+    /// runs out either, so only the coordinator stopping the older read lets the other preview through.
     @Test func aSessionChosenWhileAnotherIsReadHasItsPreview() async throws {
       let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: home) }
@@ -126,11 +136,20 @@
         lines.append(10)
       }
       try lines.write(to: dir.appendingPathComponent(id + ".jsonl"))
+      let hold = home.appendingPathComponent("hold")
       let h = try await ModelHarness.start(
         extraEnvironment: [
           "FAKE_CODEX_CWD": cwd.path, "FAKE_CLAUDE_PROJECTS": projects.path,
-          "FAKE_CLAUDE_SLOW_AUTH_FILE": home.appendingPathComponent("slow").path,
-        ], adapterFactory: PromptPreview.factory)
+          "B4APP_CODEX_PREVIEW_TIMEOUT": "600",
+        ],
+        adapterFactory: PreviewAdapter.factory([
+          .codex: { codex, ref in
+            let pair = try await codex.previewSession(ref)
+            if FileManager.default.fileExists(atPath: hold.path) { try await Task.sleep(for: .seconds(600)) }
+            return pair
+          },
+          .claude: PreviewAdapter.prompt,
+        ]))
       do {
         let socket = h.coordinator.paths.socketPath
         let model = h.model
@@ -142,6 +161,7 @@
         model.importPresenter = UUID()
         _ = await model.run(.importSession, target: .workspace)
         let browser = try #require(model.importBrowser)
+        browser.limitClock = TestClock()
         let screen = HostedScreen(ImportSheet(browser: browser), size: CGSize(width: 1040, height: 680))
         defer { screen.close() }
         func press(_ suffix: String) async throws {
@@ -154,24 +174,24 @@
         try await waitUntil("both providers", timeout: .seconds(20)) {
           browser.scans.count == 2 && !browser.scans.values.contains(.loading)
         }
-        try await press("codex")
-        try await waitUntil("a first preview", timeout: .seconds(20)) {
-          browser.selected?.source.kind == .codex && browser.preview != nil
-        }
-        try Data().write(to: home.appendingPathComponent("slow"))
         try await press("claude")
+        try await waitUntil("a first preview", timeout: .seconds(20)) {
+          browser.selected?.source.kind == .claude && browser.preview != nil
+        }
+        try Data().write(to: hold)
+        try await press("codex")
         let sessions = try #require(h.coordinator.accounts.current).sessions
         let deadline = ContinuousClock.now + .seconds(20)
         while await sessions.preview == nil {
           try #require(ContinuousClock.now < deadline)
           try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(browser.selected?.source.kind == .claude && browser.preview == nil)
-        try await press("codex")
+        #expect(browser.selected?.source.kind == .codex && browser.preview == nil)
+        try await press("claude")
         try await waitUntil("the other preview", timeout: .seconds(20)) {
-          browser.selected?.source.kind == .codex && browser.preview != nil
+          browser.selected?.source.kind == .claude && browser.preview != nil
         }
-        #expect(browser.preview == PreviewText.pair("earlier question", "earlier answer"))
+        #expect(browser.preview == PreviewAdapter.pair)
       } catch {
         await h.stop()
         throw error
@@ -182,6 +202,8 @@
     private func journey(_ model: WorkspaceModel, projects: Bool, expected: String) async throws {
       _ = await model.run(.importSession, target: .workspace)
       let browser = try #require(model.importBrowser)
+      // A clock that stands still, so no limit of the sheet's runs out on a busy Mac.
+      browser.limitClock = TestClock()
       let screen = HostedScreen(
         ImportSheet(browser: browser).preferredColorScheme(projects ? .dark : .light),
         size: projects ? CGSize(width: 620, height: 520) : CGSize(width: 1040, height: 680))
