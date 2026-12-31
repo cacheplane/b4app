@@ -881,7 +881,7 @@ b4hub usage show --org <slug> --user <username>
 
 **Required before defaults are set or accounts grow:** the recount must skip organisations recounted recently. Today every instance recounts every organisation when it starts, holding each one's push lock while it does, so every deploy makes every organisation's pushes wait once per instance. The recompute of the recent window follows each recount on the same terms, and the skip must cover it too.
 
-**Set the defaults.** They apply to every account with no assignment of its own or its org's: `storage.retainedBytes` from its next request, the two history keys when its window is next decided ([below](#the-recent-window)). Choose them from `usage top` on that hub, on test first, then on production once the owner approves. The numbers in the design (30 days, 1 GiB served, 25 GiB retained) are placeholders; do not set them unmeasured.
+**Set the defaults.** They apply to every account with no assignment of its own or its org's: `storage.retainedBytes`, `projects.count` and `projects.retainedBytes` from its next request, the two history keys when its window is next decided ([below](#the-recent-window)). Choose the storage and history limits from `usage top` on that hub (it does not list projects; `accounts show` prints one account's), on test first, then on production once the owner approves. The numbers in the design (30 days, 1 GiB served, 25 GiB retained) are placeholders; do not set them unmeasured.
 
 ```sh
 b4hub entitlements defaults show
@@ -889,7 +889,7 @@ b4hub entitlements defaults set --key storage.retainedBytes --value <bytes>
 b4hub entitlements defaults clear --key storage.retainedBytes
 ```
 
-`show` prints `<key> <value> <source>` for each key, where the source is `default` or, with none set, `fallback`. `storage.retainedBytes` is the ceiling; `history.servedDays` and `history.servedBytes` are the recent window. Read [the recent window](#the-recent-window) before you set either.
+`show` prints `<key> <value> <source>` for each key, where the source is `default` or, with none set, `fallback`. `storage.retainedBytes` is the ceiling; `history.servedDays` and `history.servedBytes` are the recent window. Read [the recent window](#the-recent-window) before you set either. `projects.count` and `projects.retainedBytes` limit project backups; the project server enforces them, not the hub, and refuses with `409 project_quota` only a request that adds to a total and leaves it over its limit (`Preview/hub/API.md`, *Read account usage*). With nothing set they fall back to 32 and 134217728 (128 MiB), the other three to unlimited. The recounts below do not cover projects, which have [their own](../Preview/hub/README.md#stored-totals-and-the-recount).
 
 Never edit the setting (`default_entitlements` in `hub_settings`) by hand. A malformed value is not read as unlimited: it is an error, so `GET /v1/me` and every Mac push answer 500 until it is fixed. `defaults show` fails too, which is how to check. If one key's value is malformed, `defaults set` replaces it and `defaults clear` removes it. If the whole setting is not a JSON object, both refuse and leave it as it is, and no command repairs it: the row has to be corrected in SQL as the owner role.
 
@@ -905,7 +905,7 @@ b4hub entitlements remove --org <slug> --user <username> --key storage.retainedB
 - `show` prints what applies, with its source (`user`, `org`, `default` or `fallback`), then each stored assignment, or `no assignments`. An expired one is still listed, marked `expired`, and does not apply.
 - **Without `--user`, `assign` and `remove` act on the whole organisation.** The most specific value wins, not the largest: a user's own assignment beats the org's, which beats the default, so an assignment can also lower one account.
 - `assign` replaces the subject's assignment of that key whole. Leaving out `--expires-in-days` or `--note` clears the old one.
-- For `assign` and `defaults set`, `--key` accepts only the three keys this build knows. `remove` and `defaults clear` accept any key, so one that a later build retired can be cleared; until it is, the hub logs a warning each time it resolves the account. When there was nothing to remove they change nothing, record nothing and say so: `no default was set for <key>`, or `no assignment of <key> for ...`. Then check the spelling.
+- For `assign` and `defaults set`, `--key` accepts only the five keys this build knows. `remove` and `defaults clear` accept any key, so one that a later build retired can be cleared; until it is, the hub logs a warning each time it resolves the account. When there was nothing to remove they change nothing, record nothing and say so: `no default was set for <key>`, or `no assignment of <key> for ...`. Then check the spelling.
 - Only these commands write assignments. They connect as the owner role; the hub's serving role can read and delete them (deleting an account does), but not insert or update them.
 - `--value` is `unlimited` or a whole number from 0 to 9223372036854775807. `--expires-in-days` is 1 to 36500; without it the assignment never expires. `--note` is trimmed and must not be empty. `show` prints it and the operator record keeps it for good, so keep secrets and email addresses out of it.
 

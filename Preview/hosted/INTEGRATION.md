@@ -124,7 +124,11 @@ The existing Hub health and backup checks remain separate.
    through the old single-tenant backup helper.
 3. Check that the beta Hub has migration 0029 or later for user and
    organization suspension. This project rollout cannot migrate the Hub.
-   Use the reviewed `install.sql` once on an empty project schema. Use
+   Use the reviewed `install.sql` once on a database with no project schema.
+   It stops if `b4projects`, `b4beta` or the worker role exists. An install
+   without `b4projects.objects` and `b4projects.usage` cannot be upgraded,
+   and the project server refuses to start on it. Drain and retire it, then
+   recreate it from the current `install.sql`. Use
    `psql -X` with a direct verified TLS connection to the exact beta host as
    `b4hub_owner`. Never put connection secrets in arguments. Each script
    rechecks its target. Use a fresh window directory for `open.sql` and its
@@ -165,6 +169,23 @@ The existing Hub health and backup checks remain separate.
    original Hub service, load balancer, DNS, backups and authentication intact.
    Do not restore an active grant from a backup. Another window requires a
    reviewed retirement procedure.
+
+## Project limits and usage totals
+
+The `projects.count` and `projects.retainedBytes` entitlements limit each
+owner's backups. With nothing assigned they are 32 projects and 128 MiB. Set
+them with [`b4hub entitlements`](../../Infra/README.md#14-entitlements-usage-the-storage-ceiling-and-the-recent-window)
+and read an account's totals with `b4hub accounts show`. They do not enable,
+fund or extend a preview. Those limits stay in each grant.
+
+The database keeps the totals in `b4projects.objects` and `b4projects.usage`.
+If one is wrong, run the
+[manual recount](../hub/README.md#stored-totals-and-the-recount) as
+`b4hub_owner`, one organization at a time, over the same verified TLS
+connection as `install.sql`. That organization's saves wait until its
+transaction ends. Nothing schedules it. Totals after a dump and restore have
+not been verified, so recount each organization in a restored database before
+relying on them.
 
 ## Repeatable local evidence
 

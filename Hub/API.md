@@ -654,7 +654,9 @@ The authenticated device, the org and user it belongs to, and the account's sign
   "entitlements": {
     "history.servedDays": null,
     "history.servedBytes": null,
-    "storage.retainedBytes": 5000000000
+    "storage.retainedBytes": 5000000000,
+    "projects.count": 32,
+    "projects.retainedBytes": 134217728
   },
   "usage": {"storedBytes": 1234567, "recountedAt": "2026-12-30T09:00:00.000000Z"}
 }
@@ -674,10 +676,13 @@ The authenticated device, the org and user it belongs to, and the account's sign
 - `entitlements` is what the user is allowed: every entitlement this hub knows, each a whole number
   or `null` for unlimited. `history.servedDays` (days) and `history.servedBytes` (bytes) decide
   which transcripts the hub serves (see *The recent window*); `storage.retainedBytes` (bytes) is the
-  ceiling `POST /v1/changes` holds a Mac to. A hub whose operator has set nothing answers `null` for all three.
+  ceiling `POST /v1/changes` holds a Mac to. `projects.count` and `projects.retainedBytes` (bytes) limit
+  the projects the user backs up; the separate project server enforces them (`Preview/hub/API.md`,
+  *Read account usage*), and this hub only reports them. A hub whose operator has set nothing answers
+  32 and 134217728 for those two and `null` for the other three.
 - `usage.storedBytes` is the bytes the hub stores for the user across the synced tables, deleted
-  rows included, since the hub keeps them. `usage.recountedAt` is when that number was last
-  recomputed from the rows, or `null` if it never was; every hub instance does that when it starts,
+  rows included, since the hub keeps them. It does not count project source. `usage.recountedAt` is
+  when that number was last recomputed from the rows, or `null` if it never was; every hub instance does that when it starts,
   so on every deploy, and then daily. After a write the hub did not count, such as a migration's,
   the number can be wrong, even negative, until the next recount: decode it as a signed integer.
 

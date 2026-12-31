@@ -80,6 +80,10 @@ agent-workspace project-sync history "$project"
 agent-workspace project-sync usage
 ```
 
+`project-sync usage` prints the project count and stored bytes against the
+account's limits, or the figure alone where the account has no limit. With
+`--json`, a limit the account does not have is left out, not `null`.
+
 Only after a matching operator offer is available and costs are approved,
 
 ```sh
