@@ -175,3 +175,23 @@ let package = Package(
   ],
   swiftLanguageModes: [.v6]
 )
+
+// Each target depends on everything beneath it, not only on what it lists above. SwiftPM recompiles a
+// target when a dependency it lists changes; one reached through another left old object files in
+// place, which read a changed type by its old layout and crashed the tests. CI checks this with
+// Scripts/check_target_dependencies.py.
+func declareEverythingBeneath(_ targets: [Target]) {
+  func names(_ target: Target) -> [String] {
+    target.dependencies.compactMap { if case .byNameItem(let name, _) = $0 { name } else { nil } }
+  }
+  let direct = Dictionary(uniqueKeysWithValues: targets.map { ($0.name, names($0)) })
+  for target in targets {
+    var found = Set(names(target))
+    var next = Array(found)
+    while let name = next.popLast() {
+      for below in direct[name] ?? [] where found.insert(below).inserted { next.append(below) }
+    }
+    target.dependencies += found.subtracting(names(target)).sorted().map { .byName(name: $0) }
+  }
+}
+declareEverythingBeneath(package.targets)
