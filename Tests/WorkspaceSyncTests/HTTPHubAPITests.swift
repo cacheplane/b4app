@@ -289,6 +289,41 @@ final class TokenSequence: @unchecked Sendable {
     let body = try JSONDecoder().decode([String: String].self, from: sent.body)
     #expect(body == ["treeSha256": tree, "terms": terms])
 
+    let grant = UUID()
+    let expiry = Date().addingTimeInterval(600).ISO8601Format()
+    let fields =
+      #""grantId":"\#(grant)","terms":"b4run-us-project-v2","treeSha256":"\#(tree)","maxSubmissions":2"#
+    let offerBody = #"{"expiresAt":"\#(expiry)","editable":["src/app/hello/index.ts"],\#(fields)}"#
+    answer(200, offerBody)
+    await #expect(throws: HubError.self) { try await ordinary.projectOffer(id) }
+    let offer = try await api.projectOffer(id)
+    #expect(try offer.policy(for: id, at: Date()).maxCents == 30)
+    #expect(recorder.all.last?.request.url?.path.hasSuffix("/preview-offer") == true)
+    answer(200, #"{"projectId":"\#(id)",\#(fields)}"#)
+    try await api.consentProject(id, offer: offer)
+    let approved = try #require(recorder.all.last)
+    #expect(approved.request.url?.path == path && approved.request.httpMethod == "POST")
+    let params = try JSONDecoder().decode([String: JSONValue].self, from: approved.body)
+    #expect(params.count == 4 && params["maxSubmissions"] == 2)
+    #expect(params["grantId"]?.stringValue?.lowercased() == grant.uuidString.lowercased())
+    answer(200, #"{"projectId":"\#(UUID())",\#(fields)}"#)
+    await #expect(throws: HubError.self) { try await api.consentProject(id, offer: offer) }
+    for bad in [
+      offerBody.replacingOccurrences(of: "Submissions\":2", with: "Submissions\":3"),
+      offerBody.replacingOccurrences(of: "hello", with: ".."),
+      offerBody.replacingOccurrences(of: expiry, with: "2000-01-01T00:00:00Z"),
+      offerBody.replacingOccurrences(of: expiry, with: "2999-01-01T00:00:00Z"),
+    ] {
+      answer(200, bad)
+      await #expect(throws: WorkspaceError.self) { try await api.projectOffer(id) }
+    }
+    answer(
+      200,
+      #"{"projectCount":1,"projectLimit":32,"storedBytes":64,"storageLimitBytes":4096,"queuedJobs":2,"inFlightJobs":1,"cleanupPending":0}"#
+    )
+    #expect(try await api.projectUsage().storedBytes == 64)
+    #expect(recorder.all.last?.request.url?.path == "/v1/projects/usage")
+
     for stale in [
       receipt.replacingOccurrences(of: id.uuidString, with: UUID().uuidString),
       receipt.replacingOccurrences(of: tree, with: String(repeating: "b", count: 64)),

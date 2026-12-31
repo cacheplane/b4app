@@ -7,10 +7,17 @@ public enum ProjectSyncStart: WorkspaceCommand {
     public let preview: Bool
     /// Explicit opt-in for an already saved, reviewed hosted beta project.
     public let consentProjectID: UUID?
-    public init(project: String, preview: Bool = false, consentProjectID: UUID? = nil) {
+    public let reviewedTreeSha256: String?
+    public let previewPolicy: ProjectPreviewPolicy?
+    public init(
+      project: String, preview: Bool = false, consentProjectID: UUID? = nil,
+      reviewedTreeSha256: String? = nil, previewPolicy: ProjectPreviewPolicy? = nil
+    ) {
       self.project = project
       self.preview = preview
       self.consentProjectID = consentProjectID
+      self.reviewedTreeSha256 = reviewedTreeSha256
+      self.previewPolicy = previewPolicy
     }
   }
   public typealias Result = ProjectSyncReceipt
@@ -32,6 +39,12 @@ public enum ProjectSyncStop: WorkspaceCommand {
   public static let method = Method.projectSyncStop
 }
 
+public enum ProjectSyncDisablePreviews: WorkspaceCommand {
+  public typealias Params = ProjectSyncStop.Params
+  public typealias Result = ProjectSyncReceipt
+  public static let method = Method.projectSyncDisablePreviews
+}
+
 public enum ProjectSyncPhase: String, Codable, Sendable {
   case watching, pending, saved, blocked, stopping, stopped
 }
@@ -46,10 +59,11 @@ public struct ProjectSyncReceipt: Codable, Equatable, Sendable, Identifiable {
   /// Last observed preview state. A source commit alone cannot establish readiness.
   public let previewState: String?
   public let message: String
+  public let resumeBackup: Bool?
 
   public init(
     id: UUID, project: String, preview: Bool, phase: ProjectSyncPhase, generation: Int,
-    treeSha256: String?, previewState: String?, message: String
+    treeSha256: String?, previewState: String?, message: String, resumeBackup: Bool? = nil
   ) {
     self.id = id
     self.project = project
@@ -59,6 +73,7 @@ public struct ProjectSyncReceipt: Codable, Equatable, Sendable, Identifiable {
     self.treeSha256 = treeSha256
     self.previewState = previewState
     self.message = message
+    self.resumeBackup = resumeBackup
   }
 }
 

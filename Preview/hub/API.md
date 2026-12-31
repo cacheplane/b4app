@@ -67,6 +67,95 @@ work and queues a private preview only when opted in. A worker also requires
 an independent server-side grant. A source file cannot grant deployment
 permission. No credentials travel with the source manifest.
 
+## Read account usage
+
+**GET** `/v1/projects/usage` returns totals for the authenticated Mac's
+organization and owner. Another active Mac for that owner can read them.
+
+```json
+{
+  "projectCount": 2,
+  "projectLimit": 32,
+  "storedBytes": 392320,
+  "storageLimitBytes": 134217728,
+  "queuedJobs": 1,
+  "inFlightJobs": 0,
+  "cleanupPending": 1
+}
+```
+
+Every head counts, including a pause before first upload. Each retained
+content digest counts once per project across all saved manifests.
+`inFlightJobs` counts builds, submissions, uncertain outcomes and removals.
+`cleanupPending` counts jobs with an outstanding provider attempt, including
+a ready server or a nested rollback. These counts can overlap. The response
+omits source, receipts, provider IDs and other owners' activity.
+
+An over-limit plan or commit returns HTTP 409 `project_quota`. The Hub
+rechecks both limits after uploading, under a lock shared by all commits for
+that owner. Replaying an existing receipt, pausing an existing project and
+transferring its writer remain possible. Stored bytes exclude unreferenced
+uploads, private storage versions and database overhead.
+
+## Accept a private project preview
+
+The invited beta starts with backup only. The operator must separately
+approve the exact owner, project UUID, reviewed source tree, editable files,
+builder, workspace, deadline and budget. The same owner can have independent
+approvals for multiple projects, even with identical source trees.
+
+1. **GET** `/v1/projects/{projectId}/preview-offer` as the current writer.
+   An eligible reviewed backup can be the first save or a later backup-only
+   edit. An unavailable offer returns 404. A different Mac cannot accept on
+   the writer's behalf.
+
+   ```json
+   {
+     "terms": "b4run-us-project-v2",
+     "grantId": "<grant UUID>",
+     "treeSha256": "<reviewed tree digest>",
+     "expiresAt": "2026-12-31T18:45:00.000Z",
+     "maxSubmissions": 2,
+     "editable": ["src/app/hello/index.ts"]
+   }
+   ```
+
+2. Show the exact paths, deadline and submission limit for approval. The
+   terms cover one or two private US workspace submissions, each with a
+   30-minute maximum and a 15-cent reservation estimate. The window lasts
+   at most 45 minutes. Reservations are admission estimates. Actual charges
+   depend on provider billing and successful cleanup.
+
+3. **POST** `/v1/projects/{projectId}/preview-consent` with just the following
+   fields from that offer.
+
+   ```json
+   {
+     "terms": "b4run-us-project-v2",
+     "grantId": "<grant UUID>",
+     "treeSha256": "<reviewed tree digest>",
+     "maxSubmissions": 2
+   }
+   ```
+
+   The server echoes these four fields plus `projectId`. The same writer can
+   retry an identical request against the same saved generation. A changed
+   tree, budget, expired or previously closed offer returns HTTP 409.
+   Consent alone creates no job.
+
+4. Commit with `preview: true` to enqueue the reviewed tree or edits limited
+   to the displayed paths. An unapproved change still saves a backup with
+   `previewState: "failed"`. The Hub never queues that revision. Its failed
+   head allows the operator to roll back to an earlier verified deployment.
+   The worker checks grant terms, authority, budget and the sealed package
+   again before provider writes.
+
+Pausing, transferring the writer or advancing with a backup-only revision
+ends that grant permanently. Backup-only edits can continue. Generate a new
+project UUID and request a separate review for another preview window.
+The original Release Notes offer keeps its two-field `terms` and
+`treeSha256` consent format and first-generation restriction.
+
 ## Observe and pause
 
 - **GET** `/v1/projects/{projectId}/status` returns the latest generation,

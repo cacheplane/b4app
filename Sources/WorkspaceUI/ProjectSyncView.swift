@@ -6,9 +6,11 @@
   struct ProjectSyncView: View {
     @State private var session: ProjectSyncSession
     @State private var choosing = false
+    @State private var targeting = false
     @State private var finding = false
     @State private var projectID = ""
     @State private var pausing: ProjectSyncReceipt?
+    @State private var disabling: ProjectSyncReceipt?
     @State private var phoneProject: ProjectSyncReceipt?
     @Environment(\.dismiss) private var dismiss
 
@@ -18,7 +20,7 @@
 
     private var title: String {
       if session.previewReview != nil { return "Review private LangSmith previews" }
-      if session.selfServePreviews && session.folder != nil { return "Review backup" }
+      if session.folder != nil { return "Review backup" }
       if session.restored != nil { return "Copy restored" }
       if session.selection != nil { return "Restore a copy" }
       if session.history != nil { return "Snapshot history" }
@@ -34,7 +36,7 @@
             ProgressView().controlSize(.small).accessibilityLabel("Checking sync")
           }
           if session.folder == nil && session.selection == nil && session.previewReview == nil {
-            Button("Refresh") { Task { await session.refresh() } }
+            Button("Refresh") { Task { await refreshView() } }
               .buttonStyle(.llaOutline).keyboardShortcut("r").disabled(session.working)
           }
         }
@@ -52,33 +54,45 @@
               if let origin = session.hostedOrigin {
                 Text(verbatim: origin.absoluteString).font(LLAFont.codeSmall).textSelection(.enabled)
               }
-              if session.selfServePreviews {
-                if session.projects.isEmpty {
-                  Text(
-                    "Choose the supplied Release Team folder and approve a backup. Keep it unchanged until you see generation 1. You can then review private previews or keep backups only."
-                  ).llaSmallMuted()
-                }
-              } else {
+              if session.projects.isEmpty {
                 Text(
-                  "Back up trusted B4 projects from this Mac to your Hub. Sync continues when you close this window."
+                  "Sync backs up edits to your Hub while this Mac is awake. A private LangSmith deployment needs separate approval."
                 )
                 .llaSmallMuted()
-              }
-              findBackup
-              if !session.selfServePreviews && session.projects.isEmpty && !session.working
-                && session.failure == nil
-              {
-                Text("Browse existing backups or choose a folder to start a backup.").font(LLAFont.bodyStrong)
               }
               ForEach(session.projects) { project in
                 row(project)
               }
+              ProjectLibraryView(session: session)
+              ProjectUsageView(session: session)
+              findBackup
             }
           }
           .frame(maxWidth: .infinity, alignment: .leading)
           .disabled(session.working)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .overlay {
+          if targeting {
+            RoundedRectangle(cornerRadius: LLA.Space.m)
+              .strokeBorder(LLA.Color.accent, style: StrokeStyle(lineWidth: 2, dash: [6]))
+              .allowsHitTesting(false)
+          }
+        }
+        .dropDestination(
+          for: URL.self,
+          isEnabled: session.canDropFolder && !choosing && pausing == nil
+            && disabling == nil && phoneProject == nil
+        ) { urls, _ in
+          targeting = false
+          session.drop(urls)
+        }
+        .dropConfiguration { drop in
+          DropConfiguration(operation: drop.itemsCount == 1 ? .copy : .forbidden)
+        }
+        .onDropSessionUpdated { drop in
+          targeting = drop.itemsCount == 1 && (drop.phase == .entering || drop.phase == .active)
+        }
         .id(title)
         if let failure = session.failure {
           Text(failure).font(LLAFont.small).foregroundStyle(LLA.Color.danger)
@@ -137,9 +151,11 @@
         Button("Pause sync") { Task { await session.stop(project) } }
         Button("Cancel", role: .cancel) {}
       } message: { project in
-        if session.selfServePreviews && (project.preview || project.generation == 1) {
+        if project.resumeBackup == true {
+          Text("Keep backups paused after the Hub turns off private previews for \(project.project)?")
+        } else if session.selfServePreviews && (project.preview || project.generation == 1) {
           Text(
-            "Pause uploads from \(project.project)? This project can’t start any more previews in this trial. Backups remain and existing previews can stay online until cleanup. Wait for the Hub to confirm."
+            "Pause uploads from \(project.project)? Pausing ends the current authorization. Backups remain and existing previews can stay online until cleanup. Wait for the Hub to confirm."
           )
         } else {
           Text(
@@ -147,8 +163,21 @@
           )
         }
       }
+      .alert(
+        "Turn off automatic previews?",
+        isPresented: .init(
+          get: { disabling != nil },
+          set: { if !$0 { disabling = nil } }), presenting: disabling
+      ) { project in
+        Button("Turn off previews") { Task { await session.disablePreviews(project) } }
+        Button("Cancel", role: .cancel) {}
+      } message: { project in
+        Text(
+          "Stop requesting deployments for \(project.project). Backups pause briefly and resume when the Hub confirms. Existing previews can stay online until cleanup."
+        )
+      }
       .task {
-        await session.refresh()
+        await refreshView()
         while !Task.isCancelled {
           do { try await Task.sleep(for: .seconds(5)) } catch { return }
           guard session.isCurrent else {
@@ -156,15 +185,22 @@
             dismiss()
             return
           }
-          if session.folder == nil, session.history == nil, session.backups == nil, pausing == nil, !choosing,
-            !finding, phoneProject == nil, session.previewReview == nil,
-            !session.working, session.failure == nil
+          session.expirePreviewOffer()
+          if session.folder == nil, session.history == nil, session.backups == nil, pausing == nil,
+            disabling == nil, !choosing, !finding, !targeting, phoneProject == nil,
+            session.previewReview == nil,
+            !session.working, session.failure == nil || session.retryStatus
           {
-            await session.refresh()
+            await refreshView()
           }
         }
       }
       .onDisappear { session.close() }
+    }
+
+    private func refreshView() async {
+      await session.refresh()
+      if session.failure == nil { await session.discover() }
     }
 
     private var findBackup: some View {
@@ -186,8 +222,13 @@
 
     @ViewBuilder private func setup(_ folder: URL) -> some View {
       VStack(alignment: .leading, spacing: LLA.Space.s) {
-        Text("Back up this project").font(LLAFont.bodyStrong)
+        HStack {
+          Text("Back up this project").font(LLAFont.bodyStrong)
+          Spacer()
+          RevealProject(path: folder.path)
+        }
         Text(verbatim: folder.path).font(LLAFont.codeSmall).textSelection(.enabled)
+          .task(id: folder) { await session.inspect() }
         if let origin = session.hostedOrigin {
           Text(verbatim: origin.absoluteString).font(LLAFont.codeSmall).textSelection(.enabled)
         }
@@ -200,13 +241,19 @@
         )
         .llaSmallMuted()
       }
+      if let inspection = session.inspection {
+        ProjectInspectionView(report: inspection)
+      }
+      Button("Check folder again") { Task { await session.inspect() } }
+        .buttonStyle(.llaLink).accessibilityIdentifier("project-sync-reinspect")
       if session.selfServePreviews {
-        LLACard(fill: .surface) {
-          Text(
-            "Backup only. Use the unmodified test sample. Check the folder and service in the Mac approval prompt. Previews stay off until you review and approve them separately."
-          ).llaSmall()
-        }
-      } else {
+        Text(
+          "Backup only. To request previews, wait for a saved backup and review the terms for that exact version."
+        ).llaSmall()
+      } else if session.previewsRequireHostedApp {
+        Text("Backup only. Automatic previews on this Hub require the invitation-only hosted beta app.")
+          .llaSmall()
+      } else if session.inspection?.canPreview == true {
         LLACard(fill: .surface) {
           VStack(alignment: .leading, spacing: LLA.Space.s) {
             Toggle("Also request automatic private LangSmith previews", isOn: $session.preview)
@@ -236,11 +283,13 @@
             switch project.phase {
             case .stopped:
               Button("Set up again…") {
-                session.choose(URL(filePath: project.project, directoryHint: .isDirectory))
+                session.choose(ProjectFolder.url(project.project))
               }
               .buttonStyle(.llaOutline)
             case .stopping:
-              EmptyView()
+              if project.resumeBackup == true {
+                Button("Cancel resume…") { pausing = project }.buttonStyle(.llaOutline)
+              }
             default:
               Button("Pause…") { pausing = project }.buttonStyle(.llaOutline)
                 .accessibilityLabel("Pause sync for \(project.project)")
@@ -249,18 +298,31 @@
           Text(ProjectSyncSummary.state(project, hosted: session.selfServePreviews)).font(
             LLAFont.smallStrong)
           Text(verbatim: project.message).llaSmallMuted()
-          Text("Project \(project.id.uuidString)").font(LLAFont.codeSmall).textSelection(.enabled)
-          if let digest = project.treeSha256 {
-            Text("Last snapshot \(digest)").font(LLAFont.codeSmall)
-              .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+          HStack(spacing: LLA.Space.m) {
+            RevealProject(path: project.project)
+            if session.canDisablePreviews(project) {
+              Button("Turn off previews…") { disabling = project }
+                .buttonStyle(.llaLink)
+                .accessibilityLabel("Turn off automatic previews for \(project.project)")
+                .accessibilityIdentifier("project-disable-previews")
+            }
           }
-          if session.selfServePreviews {
+          DisclosureGroup("Project and snapshot IDs") {
+            VStack(alignment: .leading, spacing: LLA.Space.xs) {
+              Text("Project \(project.id.uuidString)").font(LLAFont.codeSmall)
+              if let digest = project.treeSha256 {
+                Text("Last snapshot \(digest)").font(LLAFont.codeSmall)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+            }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+          }.font(LLAFont.smallStrong)
+          if session.selfServePreviews || project.phase != .saved {
             Text(HostedProjectGuide.nextStep(project)).llaSmall()
               .accessibilityIdentifier("project-sync-next-step")
           }
           HStack(spacing: LLA.Space.s) {
             if session.canReviewPreview(project) {
-              Button("Review previews…") { session.reviewPreview(project) }
+              Button("Review previews…") { Task { await session.reviewPreview(project) } }
                 .buttonStyle(.llaPrimary)
                 .accessibilityLabel("Review private previews for \(project.project)")
                 .accessibilityIdentifier("project-preview-review")
@@ -388,6 +450,9 @@
         case .stopped: "Paused"
         }
       let generation = "Generation \(receipt.generation)"
+      if receipt.phase == .stopping && receipt.resumeBackup == true {
+        return "Turning off previews · Waiting to resume backups"
+      }
       if hosted && receipt.generation == 0 { return "\(state) · Waiting for the first backup" }
       if hosted && receipt.preview && receipt.phase == .pending && receipt.previewState == "disabled" {
         return "\(state) · \(generation) · Private preview requested"

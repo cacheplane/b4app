@@ -159,7 +159,9 @@ public final class MirrorTransport: LocalThreadTransport {
     case .serverAdd, .serverStart, .serverStatus, .serverLogs, .serverRestart, .serverStop, .serverInspect,
       .serverRemove:
       return "Running local servers is done on the Mac."
-    case .projectSyncStart, .projectSyncStop, .projectSyncStatus, .projectSyncHistory, .projectSyncRestore,
+    case .projectLibraryList, .projectLibraryCreate, .projectInspect, .projectUsage,
+      .projectSyncDisablePreviews,
+      .projectSyncStart, .projectSyncStop, .projectSyncStatus, .projectSyncHistory, .projectSyncRestore,
       .projectSyncBackups, .projectSyncWriter, .projectSyncHandoff:
       return "Manage project sync on the Mac."
     case .deploymentConnect, .deploymentVerify, .deploymentDisconnect,

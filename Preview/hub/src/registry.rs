@@ -10,6 +10,8 @@ use sqlx::{types::Json, Postgres, Transaction};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+pub(super) mod offer;
+pub(super) mod usage;
 pub(super) mod writer;
 use writer::{Action, Transfer};
 
@@ -156,7 +158,7 @@ impl Account {
         // Lock the user before their device and session. Account deletion
         // locks the user first and cascades through the device.
         let user: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM public.users WHERE org_id=$1 AND id=$2 FOR SHARE")
+            sqlx::query_scalar("SELECT id FROM public.users WHERE org_id=$1 AND id=$2 AND deleted_at IS NULL FOR SHARE")
                 .bind(d.org_id)
                 .bind(d.user_id)
                 .fetch_optional(&mut *tx)
@@ -192,37 +194,6 @@ impl Account {
 }
 
 impl Scope {
-    pub(crate) async fn consent(&self, db: &Db, tree: &str, terms: &str) -> Result<(), ApiError> {
-        let mut lock = self.open(db, Some(0)).await?;
-        let Some(head) = lock.head.as_ref() else {
-            return Err(conflict());
-        };
-        if head.generation != 1
-            || head.preview
-            || head.paused
-            || head.preview_state != "disabled"
-            || head.tree_sha256 != tree
-            || terms != "b4run-us-release-notes-v1"
-        {
-            return Err(conflict());
-        }
-        let d = self.account.device;
-        // One conditional write arbitrates concurrent eligible projects. Only the
-        // exact same still-current writer can replay a lost consent response.
-        let accepted = sqlx::query(
-            "UPDATE b4beta.offer SET project_id=$3,writer_token=$4,accepted_at=COALESCE(accepted_at,now())
-             WHERE org_id=$1 AND owner_id=$2 AND tree_sha256=$5 AND terms=$6
-               AND NOT closed AND expires_at>clock_timestamp()
-               AND (project_id IS NULL OR (project_id=$3 AND writer_token=$4))",
-        )
-        .bind(d.org_id).bind(d.user_id).bind(self.project).bind(lock.token).bind(tree).bind(terms)
-        .execute(&mut *lock.tx).await.map_err(database)?;
-        if accepted.rows_affected() != 1 {
-            return Err(conflict());
-        }
-        lock.tx.commit().await.map_err(database)
-    }
-
     async fn lock(&self, db: &Db, writing: bool) -> Result<Locked, ApiError> {
         let d = self.account.device;
         let (mut tx, Registration { revision, token }) = self.account.session(db, writing).await?;
@@ -246,6 +217,23 @@ impl Scope {
         .fetch_optional(&mut *tx)
         .await
         .map_err(database)?;
+        // A deleted project can retain only its private cleanup ledger.
+        // Reject reuse before storing any objects under that prefix.
+        if writing
+            && head.is_none()
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM b4projects.jobs
+                WHERE org_id=$1 AND owner_id=$2 AND project_id=$3)",
+            )
+            .bind(d.org_id)
+            .bind(d.user_id)
+            .bind(self.project)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(database)?
+        {
+            return Err(conflict());
+        }
         Ok(Locked {
             tx,
             revision,
@@ -370,6 +358,7 @@ impl Scope {
         let plan = if let Some(receipt) = self.replay(&mut lock, Intent::Commit(request)).await? {
             Plan::Replay(receipt)
         } else {
+            self.admit(&mut lock, &request.files, false).await?;
             Plan::Missing(
                 request.missing(lock.head.as_ref().map_or(&[], |h| h.files.as_slice()))?,
                 Registration {
@@ -440,6 +429,10 @@ impl Scope {
         digest: &str,
     ) -> Result<Receipt, ApiError> {
         let opt_in = intent.preview();
+        // A full account must always be able to pause or transfer an existing head.
+        if opt_in.is_some() || lock.head.is_none() {
+            self.admit(lock, files, true).await?;
+        }
         let generation = lock
             .head
             .as_ref()
@@ -449,23 +442,17 @@ impl Scope {
         let preview = opt_in == Some(true);
         let d = self.account.device;
         // A closed window must never block a backup or leave it permanently queued.
+        let approval = if preview && self.require_offer {
+            self.approved(lock, files).await?
+        } else {
+            Some(true)
+        };
         let state = if !preview {
             "disabled"
-        } else if self.require_offer
-            && !sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM b4beta.binding WHERE org_id=$1 AND owner_id=$2
-                            AND project_id=$3 AND active)",
-            )
-            .bind(d.org_id)
-            .bind(d.user_id)
-            .bind(self.project)
-            .fetch_one(&mut *lock.tx)
-            .await
-            .map_err(database)?
-        {
-            "failed"
-        } else {
+        } else if approval == Some(true) {
             "queued"
+        } else {
+            "failed"
         };
         sqlx::query(
             "INSERT INTO b4projects.projects
@@ -516,7 +503,7 @@ impl Scope {
         .execute(&mut *lock.tx)
         .await
         .map_err(database)?;
-        if state == "queued" {
+        if preview && approval.is_some() {
             sqlx::query(
                 "INSERT INTO b4projects.jobs (org_id,owner_id,project_id,generation)
                  VALUES ($1,$2,$3,$4)",
@@ -528,6 +515,21 @@ impl Scope {
             .execute(&mut *lock.tx)
             .await
             .map_err(database)?;
+            if approval == Some(false) {
+                // A blocked revision is never visible to the worker as queued.
+                // Its failed head anchors rollback to a verified earlier save.
+                sqlx::query(
+                    "UPDATE b4projects.jobs SET state='failed'
+                     WHERE org_id=$1 AND owner_id=$2 AND project_id=$3 AND generation=$4",
+                )
+                .bind(d.org_id)
+                .bind(d.user_id)
+                .bind(self.project)
+                .bind(generation)
+                .execute(&mut *lock.tx)
+                .await
+                .map_err(database)?;
+            }
         }
         Ok(Receipt {
             generation,

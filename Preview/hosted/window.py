@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 from uuid import UUID, uuid4
 
@@ -16,6 +17,7 @@ from stack import require
 REPORT = Path(__file__).resolve().parents[1] / "example/package/report.json"
 HUB = Path(__file__).resolve().parents[1] / "hub"
 TERMS = "b4run-us-release-notes-v1"
+PROJECT = "b4run-us-project-v2"
 EDIT = "src/app/release-notes/index.ts"
 
 
@@ -42,11 +44,11 @@ def migration(name, digest):
 
 def migrations():
     projects = migration(
-        "schema.sql", "5dcacb7f4c8586dcb5988c8de4a086f3b4f3c344e9b96049d27eb3e3dd8ffdff"
+        "schema.sql", "05e301c3504323362c1d4827152398317c2c5a11486a124734aa2e76d2cfb952"
     )
     offer = migration(
         "beta-offer.sql",
-        "165e4bf0bd7ef76ef8d512dfd0dad66f481391f153408acb8d583048a3a8e842",
+        "4a23e17bb928e478b20451e386644934474a673aa014c6c1a4b6731469fe7e2b",
     )
     # schema.sql has its own top-level transaction. Both migrations must
     # share the transaction opened before the target guard.
@@ -55,16 +57,58 @@ def migrations():
     )
 
 
-def render(inventory, org, owner, workspace, builder, now):
-    # The only caller-supplied SQL literals are the allowlisted RDS host and
-    # two canonical UUIDs. No connection string, project or SQL input.
-    validate_inventory(inventory)
-    for value in (org, owner, workspace):
-        require(
-            isinstance(value, str) and str(UUID(value)) == value and UUID(value).int
+def project_policy(path):
+    # Only operator-reviewed reports enter the same compiler as the worker.
+    # Never evaluate a project's code. Validate every literal again for SQL.
+    require(isinstance(path, Path) and not path.is_symlink() and path.is_file())
+    require(path.stat().st_size <= 2 * 1024 * 1024)
+    report = json.loads(path.read_text(), object_pairs_hook=unique_fields)
+    try:
+        result = subprocess.run(
+            [
+                "node",
+                str(Path(__file__).resolve().with_name("project-policy.mjs")),
+                str(path.resolve()),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env={"PATH": os.environ.get("PATH", os.defpath)},
         )
-    require(re.fullmatch(r"sha256:[0-9a-f]{64}", builder))
-    require(now.tzinfo is not None)
+    except subprocess.SubprocessError as error:
+        raise ValueError("project policy unavailable") from error
+    policy = json.loads(result.stdout, object_pairs_hook=unique_fields)
+    require(
+        isinstance(policy, dict)
+        and set(policy) == {"offer", "tree", "baseline", "recipe", "editable"}
+    )
+    require(policy["offer"] == PROJECT)
+    for name, field in (
+        ("tree", "treeSha256"),
+        ("baseline", "stageSha256"),
+        ("recipe", "recipeSha256"),
+    ):
+        require(
+            re.fullmatch("[a-f0-9]{64}", policy[name]) and policy[name] == report[field]
+        )
+    paths = policy["editable"]
+    require(
+        isinstance(paths, list)
+        and 1 <= len(paths) <= 1000
+        and paths == sorted(set(paths))
+    )
+    require(
+        all(
+            len(path) <= 1024
+            and re.fullmatch(r"src/app/(?:[a-zA-Z0-9_() -]+/)*index[.]ts", path)
+            for path in paths
+        )
+    )
+    return policy
+
+
+def starter_policy():
     report = read_json(REPORT)
     require(
         report["schema"] == "b4-langsmith-pack-v2" and report["target"] == "langsmith"
@@ -77,25 +121,63 @@ def render(inventory, org, owner, workspace, builder, now):
     tree = report["treeSha256"]
     baseline = report["stageSha256"]
     require(all(re.fullmatch("[a-f0-9]{64}", item) for item in (tree, baseline)))
+    return dict(offer=TERMS, tree=tree, baseline=baseline, editable=[EDIT])
+
+
+def render(
+    inventory,
+    org,
+    owner,
+    workspace,
+    builder,
+    now,
+    *,
+    project=None,
+    report=None,
+    max_submissions=None,
+):
+    validate_inventory(inventory)
+    for value in (org, owner, workspace):
+        require(
+            isinstance(value, str) and str(UUID(value)) == value and UUID(value).int
+        )
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}", builder))
+    require(now.tzinfo is not None)
+    if project is None:
+        require(report is None and max_submissions is None)
+        policy = starter_policy()
+        max_submissions = 2
+    else:
+        require(
+            isinstance(project, str)
+            and str(UUID(project)) == project
+            and UUID(project).int
+        )
+        require(type(max_submissions) is int and max_submissions in (1, 2))
+        policy = project_policy(report)
+    tree = policy["tree"]
+    terms = policy["offer"]
     window = str(uuid4())
     deadline = now.astimezone(timezone.utc) + timedelta(minutes=45)
     expires = deadline.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     grant = dict(
         id=window,
-        project=window,
+        project=project or window,
         org=org,
         owner=owner,
         workspace=workspace,
-        offer=TERMS,
-        tree=tree,
-        baseline=baseline,
         image=builder,
-        editable=[EDIT],
+        **policy,
         expiresAt=expires,
         paused=False,
-        maxSubmissions=2,
+        maxSubmissions=max_submissions,
         maxActiveServers=2,
-        spend=dict(maxCents=30, submissionCents=5, hourlyCents=10, maxMinutes=30),
+        spend=dict(
+            maxCents=15 * max_submissions,
+            submissionCents=5,
+            hourlyCents=10,
+            maxMinutes=30,
+        ),
     )
 
     # psql expands its own connection variables, quoted as literals, outside
@@ -159,8 +241,26 @@ $fresh$;
         + offer_check
         + "COMMIT;\n"
     )
-    # The singleton primary key also fences a previous offer hidden by tenant
-    # row policies. Never renew a closed or expired offer by replacing it.
+    # A second project may use only the original worker role for the
+    # same owner and workspace, pinned by role OID. An unknown role,
+    # including one recreated under the same name, fails CREATE ROLE.
+    role = "CREATE ROLE b4preview_worker NOLOGIN;"
+    columns = values = matching = ""
+    if project is not None:
+        role = f"""IF NOT EXISTS (
+        SELECT 1 FROM b4beta.offer o JOIN pg_roles r ON r.oid=o.worker_oid
+        WHERE r.rolname='b4preview_worker' AND o.terms='{terms}'
+          AND o.org_id='{org}' AND o.owner_id='{owner}' AND o.workspace='{workspace}'
+    ) THEN
+        CREATE ROLE b4preview_worker NOLOGIN;
+    END IF;"""
+        paths = ",".join("'" + path + "'" for path in policy["editable"])
+        columns = ",approved_project_id,workspace,stage_sha256,recipe_sha256,image,editable,max_submissions,worker_oid"
+        values = f""",'{project}','{workspace}','{policy["baseline"]}','{policy["recipe"]}',
+        '{builder}',ARRAY[{paths}],{max_submissions},'b4preview_worker'::regrole::oid"""
+        matching = (
+            f" AND approved_project_id = '{project}' AND workspace = '{workspace}'"
+        )
     opening = (
         target
         + offer_check
@@ -168,8 +268,7 @@ $fresh$;
         + f"""
 DO $open$
 BEGIN
-    -- Never adopt an existing role, even if it currently has no grants.
-    CREATE ROLE b4preview_worker NOLOGIN;
+    {role}
     IF EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = 'b4preview_worker'
         AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication
              OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid)
@@ -199,8 +298,8 @@ DECLARE deadline CONSTANT timestamptz := '{expires}';
 BEGIN
     IF deadline <= clock_timestamp() OR deadline > clock_timestamp() + interval '45 minutes'
     THEN RAISE EXCEPTION 'Invalid beta window'; END IF;
-    INSERT INTO b4beta.offer (grant_id,org_id,owner_id,terms,tree_sha256,expires_at)
-    VALUES ('{window}','{org}','{owner}','{TERMS}','{tree}',deadline);
+    INSERT INTO b4beta.offer (grant_id,org_id,owner_id,terms,tree_sha256,expires_at{columns})
+    VALUES ('{window}','{org}','{owner}','{terms}','{tree}',deadline{values});
 END;
 $offer$;
 COMMIT;
@@ -216,15 +315,17 @@ DO $close$
 BEGIN
     UPDATE b4beta.offer SET closed = true
     WHERE grant_id = '{window}' AND org_id = '{org}' AND owner_id = '{owner}'
-      AND terms = '{TERMS}' AND tree_sha256 = '{tree}' AND expires_at = '{expires}';
+      AND terms = '{terms}' AND tree_sha256 = '{tree}' AND expires_at = '{expires}'{matching};
     IF NOT FOUND THEN RAISE EXCEPTION 'Expected the original beta window'; END IF;
 END;
 $close$;
 COMMIT;
 """
     )
+    private_grant = json.dumps(grant, indent=2) + "\n"
+    require(len(private_grant.encode()) <= 65536)
     return {
-        "grant.json": json.dumps(grant, indent=2) + "\n",
+        "grant.json": private_grant,
         "install.sql": installation,
         "open.sql": opening,
         "close.sql": closing,
@@ -244,6 +345,9 @@ def main(argv=None):
     parser.add_argument(
         "--out", type=Path, required=True, help="New absolute output directory"
     )
+    parser.add_argument("--project", help="UUID of the approved backup")
+    parser.add_argument("--report", type=Path, help="Reviewed pack v2 report")
+    parser.add_argument("--max-submissions", type=int, choices=(1, 2))
     args = parser.parse_args(argv)
     try:
         files = render(
@@ -253,6 +357,9 @@ def main(argv=None):
             args.workspace,
             args.builder,
             datetime.now(timezone.utc),
+            project=args.project,
+            report=args.report,
+            max_submissions=args.max_submissions,
         )
         require(args.out.is_absolute())
         args.out.mkdir(mode=0o700)

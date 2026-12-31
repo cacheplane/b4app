@@ -195,27 +195,6 @@ fn unavailable() -> ApiError {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Consent {
-    terms: String,
-    tree_sha256: String,
-}
-
-async fn consent(
-    State(service): State<Service>,
-    caller: Caller,
-    ApiJson(request): ApiJson<Consent>,
-) -> Result<Json<Value>, ApiError> {
-    let scope = caller.scope;
-    scope
-        .consent(&service.db, &request.tree_sha256, &request.terms)
-        .await?;
-    Ok(Json(
-        json!({"projectId":scope.project,"terms":request.terms,"treeSha256":request.tree_sha256}),
-    ))
-}
-
-#[derive(Deserialize)]
 struct ProjectPath {
     project: Uuid,
     generation: Option<i64>,
@@ -397,13 +376,14 @@ pub fn router_with_phone_status(
 }
 
 /// Only the invited beta identity may use project routes on the shared test Hub.
-pub fn invited_router(
+pub async fn invited_router(
     db: Db,
     url: &str,
     token: String,
     restore_token: Option<String>,
     owner: (Uuid, Uuid),
 ) -> Result<Router, &'static str> {
+    registry::offer::verify_schema(&db).await?;
     routes(db, url, token, restore_token, true, Some(owner))
 }
 
@@ -425,11 +405,21 @@ fn routes(
     let mut routes = Router::new();
     if phone_status {
         routes = routes
-            .route("/v1/projects/{project}/preview-consent", post(consent))
+            .route(
+                "/v1/projects/{project}/preview-consent",
+                post(registry::offer::consent),
+            )
             .route("/v1/projects/{project}/phone-status", post(phone::issue))
             .route("/v1/phone/status", get(phone::read));
     }
+    if invited.is_some() {
+        routes = routes.route(
+            "/v1/projects/{project}/preview-offer",
+            get(registry::offer::discover),
+        );
+    }
     Ok(routes
+        .route("/v1/projects/usage", get(registry::usage::read))
         .route("/v1/projects/backups", get(history::backups))
         .route("/v1/projects/{project}/plan", post(plan))
         .route(

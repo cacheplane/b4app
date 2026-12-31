@@ -41,14 +41,27 @@ export async function withLedger(database, ids, run, offerID) {
         .rowCount === 1
     return await run({
       // Before binding, ids[2] is the unique window ID, never a client-supplied project.
-      binding: () => transaction(async () => {
+      binding: (projectOffer = false) => transaction(async () => {
         const { rows } = await db.query(
-          'SELECT project_id,tree_sha256,terms,expires_at,closed FROM b4beta.binding WHERE org_id=$1 AND owner_id=$2 AND grant_id=$3',
+          'SELECT project_id,tree_sha256,terms,expires_at,closed' +
+          (projectOffer ? ',approved_project_id,workspace,stage_sha256,recipe_sha256,image,editable,max_submissions' : '') +
+          ' FROM b4beta.binding WHERE org_id=$1 AND owner_id=$2 AND grant_id=$3',
           ids,
         )
         check(rows.length === 1)
         return rows[0]
       }),
+      // A sibling receipt can explain inventory, never supply this project's
+      // authority, spend, replacement target or rollback source.
+      siblings: (grant) => transaction(async () => (
+        await db.query(
+          'SELECT b.grant_id,j.generation,j.state,j.receipt FROM b4beta.binding b ' +
+          'JOIN b4projects.jobs j USING (org_id,owner_id,project_id) ' +
+          'WHERE b.org_id=$1 AND b.owner_id=$2 AND b.grant_id<>$3 AND b.workspace=$4 ' +
+          "AND b.terms=$5 AND b.approved_project_id=b.project_id AND (j.receipt ? 'id' OR j.receipt ? 'rollbacks')",
+          [ids[0], ids[1], grant.id, grant.workspace, grant.offer],
+        )
+      ).rows),
       // Read both decisions at one snapshot. Checking a previously listed job
       // can mistake a newer authorized head for a pause and tear down its fallback.
       authority: () =>

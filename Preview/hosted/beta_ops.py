@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import sys
 import time
+from uuid import UUID
 
 import beta_backup
 import pilot
@@ -91,6 +92,19 @@ def hub(svc, now, alerts):
     return {"scheduledDay": day.isoformat()}
 
 
+def unsubmitted(row):
+    # A rejected build can leave a job record without a provider intent.
+    return row["state"] in {"building", "failed", "superseded"} and not {
+        "name",
+        "server",
+        "revision",
+        "intent",
+        "reservedCents",
+        "reservedAt",
+        "retireAt",
+    }.intersection(row)
+
+
 def provider_cleanup(folder, now, *, window):
     pilot.private(folder)
     pending = (folder / "provider-pending").exists()
@@ -102,25 +116,41 @@ def provider_cleanup(folder, now, *, window):
             and proof["outstandingServers"] == proof["unconfirmed"] == 0
         )
         if window:
-            grant = beta_backup._record(folder / "grant.json")
-            ledger = beta_backup._record(folder / "receipts.json")
+            grant = beta_backup._record(folder / "grant.json", limit=65536)
+            ledger = beta_backup._record(folder / "receipts.json", limit=1048576)
             require(
                 ledger["grant"] == grant["id"]
                 and ledger["workspace"] == grant["workspace"]
             )
-            require(all(row["state"] == "removed" for row in ledger["receipts"]))
+            require(
+                all(
+                    row["state"] == "removed"
+                    or (
+                        grant.get("offer") == "b4run-us-project-v2"
+                        and row["state"] != "building"
+                        and unsubmitted(row)
+                    )
+                    for row in ledger["receipts"]
+                )
+            )
         return
     if not window and not pending:
         require(not (folder / "grant.json").exists())
         return
-    grant = beta_backup._record(folder / "grant.json")
+    grant = beta_backup._record(folder / "grant.json", limit=65536)
     require(now < datetime.fromisoformat(grant["expiresAt"]))
     if (folder / "receipts.json").exists():
-        ledger = beta_backup._record(folder / "receipts.json")
+        ledger = beta_backup._record(folder / "receipts.json", limit=1048576)
         require(ledger["grant"] == grant["id"])
         if window:
             require(ledger["workspace"] == grant["workspace"])
         for row in ledger["receipts"]:
+            if (
+                window
+                and grant.get("offer") == "b4run-us-project-v2"
+                and unsubmitted(row)
+            ):
+                continue
             if row["state"] != "removed":
                 require(now < datetime.fromisoformat(row["retireAt"]))
 
@@ -195,6 +225,95 @@ def trial(svc, now, alerts, folder, max_age):
     return result
 
 
+def windows(now, folders, budget):
+    """Offline review of explicit worker exports, including retired reservations."""
+    alerts = {}
+    seen = set()
+    projects = set()
+    accounts = set()
+    ceiling = reserved = outstanding = 0
+    require(type(budget) is int and budget > 0 and folders)
+    for index, folder in enumerate(folders, start=1):
+        code = f"window{index}"
+        with check_alert(
+            alerts,
+            code,
+            "Refresh the private grant and matching worker receipts. Check expiry, spend and removal.",
+        ):
+            pilot.private(folder)
+            grant = beta_backup._record(folder / "grant.json", limit=65536)
+            for name in ("org", "owner", "workspace", "project", "id"):
+                require(str(UUID(grant[name])) == grant[name] and UUID(grant[name]).int)
+            require(
+                grant["offer"] == "b4run-us-project-v2"
+                and grant["project"] != grant["id"]
+            )
+            require(grant["id"] not in seen and grant["project"] not in projects)
+            seen.add(grant["id"])
+            projects.add(grant["project"])
+            accounts.add((grant["org"], grant["owner"], grant["workspace"]))
+            count = grant["maxSubmissions"]
+            require(type(count) is int and count in (1, 2))
+            require(
+                grant["spend"]
+                == dict(
+                    maxCents=15 * count,
+                    submissionCents=5,
+                    hourlyCents=10,
+                    maxMinutes=30,
+                )
+            )
+            ceiling += 15 * count
+            expiry = datetime.fromisoformat(grant["expiresAt"])
+            require(expiry <= now + timedelta(minutes=45))
+            path = folder / "receipts.json"
+            ledger = beta_backup._record(path, limit=1048576)
+            require(
+                ledger["grant"] == grant["id"] and ledger["project"] == grant["project"]
+            )
+            require(ledger["workspace"] == grant["workspace"])
+            drained = (folder / "drained").exists()
+            if not drained:
+                age = now.timestamp() - path.stat().st_mtime
+                require(0 <= age <= 300)
+            require(isinstance(ledger["receipts"], list))
+            charges = 0
+            for row in ledger["receipts"]:
+                if unsubmitted(row):
+                    continue
+                charges += 1
+                require(charges <= count)
+                require(row["reservedCents"] == 15)
+                start = datetime.fromisoformat(row["reservedAt"])
+                end = datetime.fromisoformat(row["retireAt"])
+                require(expiry - timedelta(minutes=45) <= start <= now)
+                require(start < end <= min(start + timedelta(minutes=30), expiry))
+                reserved += 15
+                if row["state"] != "removed":
+                    outstanding += 1
+                    if row["state"] != "ready":
+                        alerts[f"{code}Review"] = (
+                            "Reconcile the pending submission or cleanup before further work."
+                        )
+            provider_cleanup(folder, now, window=True)
+    if len(accounts) > 1:
+        alerts["scope"] = "Select windows for one beta owner and workspace."
+    if ceiling > budget:
+        alerts["budget"] = (
+            "The selected grants exceed the planned reservation budget. Keep workers paused."
+        )
+    result = dict(mode="windows", checkedAt=now.isoformat(), alerts=alerts)
+    if not any(key.startswith("window") and key[-1].isdigit() for key in alerts):
+        result.update(
+            windows=len(seen),
+            budgetCents=budget,
+            maximumCents=ceiling,
+            reservedCents=reserved,
+            outstanding=outstanding,
+        )
+    return result
+
+
 def check(mode, now, folder=None, max_age=None):
     alerts = {}
     result = dict(mode=mode, checkedAt=now.isoformat(), alerts=alerts)
@@ -223,6 +342,11 @@ def check(mode, now, folder=None, max_age=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="mode", required=True)
+    offline = commands.add_parser(
+        "windows", help="offline check of selected beta grant and receipt directories"
+    )
+    offline.add_argument("directories", type=Path, nargs="+")
+    offline.add_argument("--budget-cents", required=True, type=int)
     hub_check = commands.add_parser("hub", help="existing test Hub")
     hub_check.add_argument(
         "--window",
@@ -238,6 +362,14 @@ def main(argv=None):
             "--watch", action="store_true", help="repeat until interrupted"
         )
     args = parser.parse_args(argv)
+    if args.mode == "windows":
+        if args.budget_cents <= 0:
+            parser.error("Choose a positive planned reservation budget in US cents")
+        report = windows(
+            datetime.now(timezone.utc), args.directories, args.budget_cents
+        )
+        print(json.dumps(report), flush=True)
+        return int(bool(report["alerts"]))
     if args.mode == "trial" and not 0 < args.max_age_minutes < 120:
         parser.error(
             "Choose a backup interval shorter than the 120-minute trial window"

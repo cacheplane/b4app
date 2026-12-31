@@ -6,7 +6,90 @@ host. The private operator controls the project, build image, allowed edits,
 deployment budget and deadline. A signed-in Mac requests previews through
 project sync. A phone can [check recorded status](PHONE.md).
 
-## Before activation
+## Review a project for the existing beta
+
+Use the [existing beta integration](INTEGRATION.md) for shared Hub access.
+The instructions here describe preparation and later authorized operation.
+Obtain separate approval for the cost, infrastructure and credentials before
+activation. Each v2 window covers one project, owner and workspace. The older
+Release Notes window still allows only its original entry.
+
+1. Start with a backup-only project on the invited Mac. Obtain its project UUID.
+   Review a private copy of that revision, including dependencies, tools,
+   imports and runtime access. Editable code can read this deployment's runtime
+   tokens. Only use trusted projects. Prepare its [offline builder](../build/README.md).
+2. Use a trusted operator copy of the `b4 pack --target langsmith --json`
+   report from that exact build environment. Keep the report outside sync.
+   Inspect the proposed grant locally with Node 24 and Preview dependencies.
+
+   ```sh
+   node Preview/hosted/project-policy.mjs "$review/report.json"
+   ```
+
+   The compiler reads file metadata, checks the three pinned authentication
+   files and matches 1–32 static agent graphs to unambiguous `src/app/**/index.ts`
+   entries. A parenthesized directory contributes no URL segment. The grant
+   fixes the approved entries, source tree, stage, recipe and image ID.
+   Editing tools, credentials policy, dependencies or route topology requires
+   fresh review. The worker verifies source and generated files again before
+   any provider submission.
+3. When authorized, pass `--project "$project_id" --report "$review/report.json"`
+   and `--max-submissions 1` or `--max-submissions 2` to the window command in
+   the integration guide. Review the generated SQL and grant. Each admission
+   reserves an estimated 15 US cents for up to 30 minutes. The 45-minute
+   window starts at render time. Two submissions cover initial deployment and
+   one replacement **or** one explicit rollback. Add the estimates across all
+   concurrent projects. These limits exclude AWS charges and provider overruns.
+4. For each window set `grant_id` to the generated grant UUID. Stage the
+   four private files listed below plus the reviewed `report.json` under
+   `/run/b4beta/$grant_id`, root-owned with directory mode 0700. Use the exact
+   shared beta RDS host with `/b4hub?sslmode=verify-full`. Assign the verified
+   dependency image to `b4-preview:builder-$grant_id`. Check the grant's pause
+   bit before starting. A generated open grant can process an accepted,
+   queued revision immediately. The Mac must accept its specific terms,
+   source tree, grant ID and budget before any work is authorized.
+5. Append `"$grant_id"` to **every** launcher command for this project.
+   The container is `b4-beta-worker-$grant_id`. For example, use
+   `sudo bash beta-worker.sh status "$grant_id"`. For rotation pipe the new
+   key privately into `sudo bash beta-worker.sh rotate "$grant_id"`.
+   Close the matching offer with `close.sql` before draining. A worker can
+   recognize another deployment only by its confirmed receipt in the same
+   organization, account and workspace. Cleanup targets only this grant.
+   Trace inventory checks cover up to 256 companions across 32 projects.
+   A partial inventory, unknown deployment or unrelated trace blocks
+   confirmation. Reconcile it manually without deleting unrelated resources.
+   Confirm the whole workspace is empty after the last grant drains.
+
+### Recover or roll back a project
+
+Keep the original grant, seed, image, report and ledger. Restarting the
+watcher retries unavailable prerequisites and observes known revisions
+without repeating a submission. If a build stops before recording any
+provider intent, the worker retries the authorized head. It marks older
+builds superseded and an unfinished build under a closed grant failed.
+Preserve the evidence from an ambiguous
+create or publish. A failed edit leaves the last verified deployment in place
+until its lease ends. Check the private receipt export before spending a
+remaining submission.
+
+An operator can request a previously verified revision under the same
+grant. Write a root-owned, mode 0600 `rollback.json` in that window's
+directory. Use decimal strings for the current and older generations,
+the older receipt's tree hash and a fresh request UUID.
+
+```json
+{"head":"3","sourceGeneration":"2","tree":"<64 lowercase hex digits>","requestId":"<UUID>"}
+```
+
+Run `sudo bash beta-worker.sh rollback "$grant_id"`. The same project lock,
+consent, budget, isolated build and independent readiness checks apply.
+If the worker is busy, retry with the same file. After an interrupted reply
+check `receipts` for that UUID. Never generate a new UUID to retry the same
+request. A rollback rebuilds the earlier verified stage and preserves the
+current source head. The receipt export records the rollback separately
+from the source generation's preview state.
+
+## Standalone worker settings
 
 1. Estimate the cost of the private deployment, build and hosting before
    approval. Set a short UTC deadline and conservative whole-cent estimates.
@@ -89,8 +172,9 @@ loss, restage the original inputs and images on a replacement worker.
   observe a recorded revision or prior deletion after restart. A missing
   creation or publication receipt requires operator investigation. Never guess
   the ID, repeat a write or issue another grant to bypass the fence.
-- `budget-reached` and `capacity-reached` preserve the queued save. Check
-  reserved cents, outstanding servers and overdue leases independently.
+- Capacity pressure preserves the queued save. An exhausted offer marks
+  the preview failed while retaining the saved project. Check reserved cents,
+  outstanding servers and overdue leases independently.
 - To stop new submissions and retire known servers, atomically set
   `paused` to `true`. A disabled Hub preview, revoked writer, maintenance or
   expired grant also triggers removal for this grant. Missing credentials
@@ -112,8 +196,8 @@ loss, restage the original inputs and images on a replacement worker.
    For `inventory-unconfirmed`, inspect the provider before retrying. Preserve
    receipts and original credentials until every discrepancy is accounted for.
 4. Export the final receipts before discarding the host. Only then revoke
-   credentials and remove the project or database. Hard deletion of a bound
-   device or account can cascade through the deployment ledger.
+   credentials and remove the project or database. A source deletion cannot
+   confirm trace cleanup. Preserve the beta receipts until final reconciliation.
 
 ## Offline verification
 
@@ -126,7 +210,7 @@ test stage and a synthetic LangSmith transport. It requires no Docker or
 cloud account.
 
 ```sh
-node --test Preview/test/supervisor.test.mjs
+node --test Preview/test/{project-policy,supervisor}.test.mjs
 CARGO_TARGET_DIR="$PWD/Hub/target" cargo +1.93.1 build --locked \
   --manifest-path Preview/hub/Cargo.toml --example fixture
 source <(./Hub/scripts/test-db.sh)

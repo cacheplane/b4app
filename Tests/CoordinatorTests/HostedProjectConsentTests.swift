@@ -55,10 +55,15 @@ struct HostedProjectConsentTests {
       client: { hub }, approve: approve, interval: .milliseconds(40))
     do {
       try await watcher.restore()
-      let started = try await watcher.start(.init(project: fixture.project.path))
+      let starter = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appending(path: "Preview/example/project")
+      let folder = fixture.root.appending(path: "Release Team")
+      try FileManager.default.copyItem(at: starter, to: folder)
+      let started = try await watcher.start(.init(project: folder.path))
       try await waitForSync { try await watcher.status().projects.first?.phase == .saved }
       let initial = try await watcher.status()
       let saved = try #require(initial.projects.first)
+      try #require(saved.treeSha256 == ProjectPreviewPolicy.starterTree)
       try #require(saved.id == started.id && saved.generation == 1 && saved.previewState == "disabled")
       let requests = await hub.requests
       #expect(requests.isEmpty)
@@ -130,7 +135,8 @@ struct HostedProjectConsentTests {
       guard reason.contains("LangSmith") else { return true }
       if failure == .editedDuringApproval {
         do {
-          try Data("changed prompt".utf8).write(to: fixture.agent, options: .atomic)
+          let entry = fixture.root.appending(path: "Release Team/src/app/release-notes/index.ts")
+          try Data("changed prompt".utf8).write(to: entry, options: .atomic)
         } catch {
           Issue.record(error)
           return false

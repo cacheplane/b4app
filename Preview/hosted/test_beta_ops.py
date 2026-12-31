@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -84,6 +85,92 @@ class HubTests(unittest.TestCase):
             ):
                 ops.main(["hub", "--watch"])
             self.assertEqual(len(out.getvalue().splitlines()), 3)
+
+
+class WindowTests(unittest.TestCase):
+    def setUp(self):
+        self.account = dict(
+            org=str(uuid4()), owner=str(uuid4()), workspace=str(uuid4())
+        )
+        self.cloud = self.enterContext(patch.object(pilot, "session"))
+
+    def sample(self, count=1, state="ready"):
+        folder = Path(self.enterContext(TemporaryDirectory())).resolve()
+        grant = dict(
+            **self.account,
+            id=str(uuid4()),
+            project=str(uuid4()),
+            offer="b4run-us-project-v2",
+            maxSubmissions=count,
+            expiresAt=(NOW + timedelta(minutes=10)).isoformat(),
+            spend=dict(
+                maxCents=count * 15, submissionCents=5, hourlyCents=10, maxMinutes=30
+            ),
+        )
+        ledger = dict(
+            grant=grant["id"],
+            workspace=grant["workspace"],
+            project=grant["project"],
+            receipts=[
+                dict(
+                    state=state,
+                    reservedCents=15,
+                    reservedAt=(NOW - timedelta(minutes=2)).isoformat(),
+                    retireAt=(NOW + timedelta(minutes=5)).isoformat(),
+                )
+            ],
+        )
+        for name, item in (("grant.json", grant), ("receipts.json", ledger)):
+            path = folder / name
+            path.write_text(json.dumps(item))
+            path.chmod(0o600)
+            os.utime(path, (NOW.timestamp(), NOW.timestamp()))
+        return folder
+
+    def test_cross_project_budget_counts_retired_reservations_and_skips_cloud(self):
+        a = self.sample(2, "removed")
+        b = self.sample()
+        result = ops.windows(NOW, [a, b], 45)
+        self.assertEqual(result["alerts"], {})
+        self.assertEqual(
+            (result["maximumCents"], result["reservedCents"], result["outstanding"]),
+            (45, 30, 1),
+        )
+        self.assertIn("budget", ops.windows(NOW, [a, b], 44)["alerts"])
+        self.assertNotIn(self.account["owner"], json.dumps(result))
+        self.assertNotIn(str(a), json.dumps(result))
+        self.assertNotIn("reservedCents", ops.windows(NOW, [a, a], 45))
+        self.assertIn(
+            "window1", ops.windows(NOW + timedelta(minutes=6), [b], 45)["alerts"]
+        )
+        self.cloud.assert_not_called()
+
+    def test_scope_staleness_and_unconfirmed_jobs_are_visible(self):
+        a = self.sample(state="unconfirmed")
+        self.account.update(owner=str(uuid4()))
+        b = self.sample()
+        alerts = ops.windows(NOW, [a, b], 45)["alerts"]
+        self.assertEqual(set(alerts), {"scope", "window1Review"})
+        os.utime(b / "receipts.json", (0, 0))
+        self.assertIn("window1", ops.windows(NOW, [b], 45)["alerts"])
+        (a / "receipts.json").write_text("private detail")
+        report = ops.windows(NOW, [a], 45)
+        self.assertIn("window1", report["alerts"])
+        self.assertNotIn("private detail", json.dumps(report))
+
+    def test_only_a_job_without_provider_intent_can_be_unpriced(self):
+        a = self.sample(state="removed")
+        path = a / "receipts.json"
+        ledger = json.loads(path.read_text())
+        extra = {"state": "failed", "tree": "a" * 64}
+        ledger["receipts"].append(extra)
+        path.write_text(json.dumps(ledger))
+        os.utime(path, (NOW.timestamp(), NOW.timestamp()))
+        self.assertEqual(ops.windows(NOW, [a], 15)["reservedCents"], 15)
+        extra["intent"] = "uncertain"
+        path.write_text(json.dumps(ledger))
+        os.utime(path, (NOW.timestamp(), NOW.timestamp()))
+        self.assertIn("window1", ops.windows(NOW, [a], 15)["alerts"])
 
 
 class TrialTests(unittest.TestCase):

@@ -2,6 +2,12 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## Mac project library and per-project previews (2026-12-31)
+
+- `implemented` · [Local discovery and inspection](../Preview/PROJECTS.md), explicit backup, menu-bar status and separate per-project preview settings.
+- `fixture-tested` · [Project offers, quotas and recovery](verification/2026-12-31-project-library.md) on disposable services with simulated provider responses.
+- `blocked` · A specific live budget, credential approval and service activation are pending. Signed installation and independent recovery remain open.
+
 ## Existing beta integration (2026-12-30)
 
 - `implemented` · [One beta](../Preview/hosted/INTEGRATION.md), disabled resource templates, guarded database setup and a single invited account.

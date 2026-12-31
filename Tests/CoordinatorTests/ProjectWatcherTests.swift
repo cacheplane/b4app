@@ -8,7 +8,9 @@ import WorkspaceSync
 @testable import Coordinator
 
 private actor ProjectStub: ProjectSyncAPI {
-  enum Fault { case none, loseReply, impossiblePlan, conflict, offline, delayed, lateCommit, lostPause }
+  enum Fault {
+    case none, loseReply, impossiblePlan, conflict, quota, offline, delayed, lateCommit, lostPause
+  }
   private let fault: Fault
   private var objects = Set<String>()
   private var head: ProjectHead?
@@ -31,6 +33,8 @@ private actor ProjectStub: ProjectSyncAPI {
   func planProject(_ id: UUID, manifest: ProjectManifest) async throws -> ProjectMissing {
     plans.append(manifest)
     switch fault {
+    case .quota:
+      throw HubError(kind: "request_error", code: "project_quota", message: "private details", status: 409)
     case .conflict:
       throw HubError(
         kind: "request_error", code: "project_conflict", message: "private server diagnostics", status: 409)
@@ -284,6 +288,21 @@ struct ProjectWatcherTests {
       #expect(commits.count >= 2)
       #expect(commits.allSatisfy { $0.requestId == pending.requestId.uuidString.lowercased() })
     }
+    await watcher.shutdown()
+  }
+
+  @Test func aFullAccountCanStopARejectedFirstPlanWithoutCreatingAHead() async throws {
+    let f = try SourceFixture()
+    defer { f.close() }
+    let api = ProjectStub(.quota)
+    let watcher = try await f.watcher(api)
+    let id = try await watcher.start(.init(project: f.project.path)).id
+    try await waitForSync { try await watcher.status().projects.first?.phase == .blocked }
+    let stopped = try await watcher.stop(id)
+    #expect(stopped.phase == .stopped && stopped.generation == 0 && stopped.treeSha256 == nil)
+    #expect(try f.journal().read()[id]?.pending == nil)
+    #expect(await api.commits.isEmpty)
+    #expect(await api.pauseAttempts.isEmpty)
     await watcher.shutdown()
   }
 

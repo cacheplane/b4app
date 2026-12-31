@@ -37,7 +37,7 @@ export function tree(files) {
   check(bytes <= 16 * MiB && rows.length > 0 && rows.length <= 2048)
   return sha('b4-project-tree-v1\n' + rows.sort().join(''))
 }
-const isSource = (f) => !(f.path.startsWith('.b4/') || f.path === 'langgraph.json')
+export const isSource = (f) => !(f.path.startsWith('.b4/') || f.path === 'langgraph.json')
 // The trusted operator pins a reviewed report outside the synchronized tree.
 // Only already approved agent entry points may vary between saves.
 export function approve(report, editable) {
@@ -108,7 +108,8 @@ export async function seal(dir, approval, revision) {
       result.schema === approval.report.schema &&
       result.target === 'langsmith' &&
       result.auth === true &&
-      hex.test(result.recipeSha256) &&
+      result.recipeSha256 === approval.report.recipeSha256 &&
+      result.verification === 'unverified' &&
       isDeepStrictEqual(result.graphs, approval.report.graphs) &&
       tree(result.files) === result.stageSha256 &&
       result.stageSha256 === tree([...expected.values()]),

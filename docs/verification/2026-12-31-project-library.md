@@ -1,0 +1,45 @@
+## 2026-12-31: Local project review and private preview boundaries
+
+[Decision D-427](../decisions/D-427-project-library.md) ·
+[Mac and CLI](../../Preview/PROJECTS.md) ·
+[Integration procedure](../../Preview/hosted/INTEGRATION.md)
+
+### Mac and CLI
+
+The unsigned macOS Debug build used a dedicated derived data directory
+with app registration and code signing disabled. The focused Swift run
+passed across 26 suites. Swift reported 276 tests and marked four opt-in
+acceptance cases skipped. The tests
+use temporary folders, a synthetic approval callback and HTTP fixtures.
+They cover discovery, folder drops, safe npm inspection, account changes,
+wrong-origin refusal, expired or substituted offers, preview opt-out,
+restart, quota refusal, writer transfer and separate restore. The CLI
+help includes reviewed tree, grant ID and submission cap. Strict Swift
+formatting and the documentation index passed.
+
+### Disposable services
+
+- The ordinary Node 24.20 preview suite passed 108 checks with five opt-in
+  skips. Hosted operator tests exercise private budget summaries, spend
+  after removal, unpriced builds, deadline checks and redaction.
+- All 15 supervisor checks passed in the local integration run. The Rust
+  service used disposable PostgreSQL, restricted worker permissions and
+  loopback storage. Simulated build and LangSmith responses covered two
+  reviewed projects, a nested agent edit, an interrupted read, rollback
+  replay, expiry during a build, independent removal and trace cleanup
+  after deletion. Recovery preserved evidence for work that might have
+  reached the provider.
+- The Rust companion passed 38 tests, formatting and Clippy with warnings
+  denied. A new schema and a v1 upgrade were exercised on disposable
+  PostgreSQL. The hosted connection identity checks were simulated.
+  The test cluster was stopped.
+
+### Still open
+
+Keep the shared beta disabled for this feature until budget and credential
+approval. No cloud infrastructure, provider credentials, signing or
+production changes were needed. Verify the real builder and provider
+inventory, independent backups, deletion and billing during a separately
+authorized test. The operator still prepares each private preview window.
+Renewal of an ended grant on the same project, physical device checks and
+repeat use by an invited tester remain open.

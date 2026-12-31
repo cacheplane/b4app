@@ -226,3 +226,76 @@ class WindowTests(unittest.TestCase):
                 "INSERT",
             ):
                 self.assertNotIn(value, log.getvalue())
+
+    def test_project_window_uses_reviewed_compiler_and_exact_budget(self):
+        project = str(uuid4())
+        for limit in (1, 2):
+            files = render(project=project, report=window.REPORT, max_submissions=limit)
+            grant = json.loads(files["grant.json"])
+            self.assertEqual(grant["offer"], "b4run-us-project-v2")
+            self.assertEqual(grant["project"], project)
+            self.assertNotEqual(grant["id"], project)
+            self.assertEqual(
+                grant["recipe"], json.loads(window.REPORT.read_text())["recipeSha256"]
+            )
+            self.assertEqual(grant["maxSubmissions"], limit)
+            self.assertEqual(grant["spend"]["maxCents"], limit * 15)
+            self.assertEqual(
+                grant["editable"],
+                [
+                    "src/app/hello/index.ts",
+                    "src/app/ops/triage_today/index.ts",
+                    window.EDIT,
+                ],
+            )
+            sql = files["open.sql"]
+            for name in (
+                "offer",
+                "project",
+                "id",
+                "workspace",
+                "image",
+                "recipe",
+                "tree",
+                "baseline",
+            ):
+                self.assertIn("'" + grant[name] + "'", sql)
+            self.assertIn("'" + window.EDIT + "'", sql)
+            self.assertIn("max_submissions", sql)
+            self.assertIn("worker_oid", sql)
+            self.assertIn("approved_project_id = '" + project + "'", files["close.sql"])
+            self.assertNotIn("INSERT INTO b4beta.offer", files["install.sql"])
+
+    def test_project_window_rejects_ambiguous_or_injected_policy(self):
+        opts = dict(project=str(uuid4()), report=window.REPORT, max_submissions=1)
+        for change in (
+            {"project": None},
+            {"project": "'; --"},
+            {"report": None},
+            {"max_submissions": True},
+            {"max_submissions": 0},
+            {"max_submissions": 3},
+        ):
+            with self.assertRaises(ValueError):
+                render(**(opts | change))
+        report = json.loads(window.REPORT.read_text())
+        review = dict(
+            offer="b4run-us-project-v2",
+            tree=report["treeSha256"],
+            baseline=report["stageSha256"],
+            recipe=report["recipeSha256"],
+            editable=[window.EDIT],
+        )
+        for change in (
+            {"editable": ["src/app/a'/index.ts"]},
+            {"editable": []},
+            {"recipe": "no"},
+            {"offer": "not-reviewed"},
+            {"extra": "unexpected"},
+        ):
+            with (
+                patch.object(window.subprocess, "run") as run,
+                self.assertRaises(ValueError),
+            ):
+                run.return_value.stdout = json.dumps(review | change)
+                render(**opts)

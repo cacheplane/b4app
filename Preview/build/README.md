@@ -26,8 +26,10 @@ Pass the captured image ID to the worker as B4_PREVIEW_BUILD_IMAGE. The default
 socket is /var/run/docker.sock. Prepare one private image per approved pair
 of package.json and package-lock.json and assign it to its own worker. Keep
 dependency descriptors and the local build cache private. The standalone
-ESM project must be private, pin the B4 CLI to 0.15.18 and declare the runtime
-dependencies with exact versions. The v3 lock needs public registry archives
+ESM project must be private. Pin `@b4run/cli` to 0.15.18 or 0.15.19 and
+declare exact versions of `@b4run/sdk`, `@b4run/langchain` and
+`@langchain/langgraph-sdk`. Each runtime version must match the installed
+package in the v3 lock. The lock needs public registry archives
 and SHA-512 integrity. A change to either file, including whitespace, blocks
 packing until the operator reviews the new inputs and updates the approval
 and image together.
@@ -37,6 +39,16 @@ container entry point. The pinned Node 24 base installs with lifecycle scripts
 disabled to seed an npm cache, then repeats the install offline. This operator
 step requires registry access. The final image contains that offline install.
 No worker invocation downloads dependencies.
+
+For the shared beta, prepare a separate reviewed package report and
+[project grant](../hosted/SUPERVISOR.md#review-a-project-for-the-existing-beta).
+Use `bash Preview/hosted/package.sh "$out" --beta "$project"` on an approved
+arm64 build host to bundle this project's dependency image with the worker.
+Use absolute paths to the private output directory and reviewed project.
+The image builder reads only the two dependency descriptors from that project.
+Keep the trusted report outside the synchronized source tree. A different
+Node patch, B4 CLI version or lock hash changes the pack recipe and requires
+review, even when the files in the stage are unchanged.
 
 ## Runtime contract
 

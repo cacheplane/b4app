@@ -71,6 +71,46 @@ storage and IAM roles, an attended worker without inbound network access,
 and a single service for `/hosted-beta`, `/v1/projects/*` and
 `/v1/phone/status` on the test host. No other paths change.
 
+## General project review
+
+Use Node 24 and run `npm ci --prefix Preview --ignore-scripts --no-audit --no-fund`
+before compiling the policy or running the hosted tests. The original
+starter uses the command above. For another supported
+[B4 project](../PROJECTS.md), prepare a separate window after saving its
+source. Review the same tree and the private, operator-generated pack v2
+report. Use a fresh private directory per project. Build the offline image
+from the matching lock. The project ID comes from the saved backup.
+
+```sh
+python3 -B Preview/hosted/window.py --inventory "$review/inventory.json" \
+  --org "$org" --owner "$owner" --workspace "$b4run_workspace" \
+  --builder "$builder_id" --out "$review/first" --project "$project" \
+  --report "$review/report.json" --max-submissions "$approved_count"
+```
+
+The 45-minute window starts at preparation. Choose one submission for
+an initial private preview or two for an initial preview and one replacement
+or rollback. Count US$0.15 per submission against the planned allowance.
+The worker enforces each grant separately. Before opening any windows check
+that their combined maximum and the AWS estimate fit the approved budget.
+These are estimates. Verify provider charges independently.
+
+During an approved trial export fresh private `receipts.json` files with
+the [supervisor](SUPERVISOR.md). Check all of this owner's windows together
+using their absolute private paths and a total reservation limit in cents.
+
+```sh
+python3 -B Preview/hosted/beta_ops.py windows --budget-cents "$approved_cents" \
+  "$review/first" "$review/second"
+```
+
+This command reads only the supplied files. It reports totals, retains
+removed submissions in spend and exits unsuccessfully for mismatched
+owners, duplicate grants, uncertain jobs, overdue removal, excess planned
+spend or stale active exports. Refresh active exports within five minutes.
+It cannot find omitted projects or independently verify the provider.
+The existing Hub health and backup checks remain separate.
+
 ## Activation gates for a later approved window
 
 1. Confirm the AWS estimate, billing alerts, recovery owner, retention and
@@ -87,8 +127,12 @@ and a single service for `/hosted-beta`, `/v1/projects/*` and
    `b4hub_owner`. Never put connection secrets in arguments. Each script
    rechecks its target. Use a fresh window directory for `open.sql` and its
    matching `grant.json` and `close.sql`. The 45 minutes start at render time.
-   Opening creates a new worker role without login. No existing worker or
-   offer can be adopted. Review a separate, temporary worker login procedure
+   Opening creates a worker role without login. A later general-project
+   window may reuse only the recorded worker role for that owner and
+   workspace. An earlier v1 role needs explicit cleanup and retirement
+   before the first general-project worker is installed. Closed grants
+   reserve their project IDs. This beta has no same-project renewal.
+   Review a separate, temporary worker login procedure
    before enabling it. Do not delete or replace the owner, writer or grant
    until all provider receipts have been reconciled.
 4. Verify the exact dedicated US `b4run` workspace and an empty inventory.
@@ -102,10 +146,14 @@ and a single service for `/hosted-beta`, `/v1/projects/*` and
 5. Start the supervisor and [watch the window](BACKUP.md). Confirm HTTPS
    health, normal sign-in, and rejection of a second account. The tester
    follows the [Mac guide](MAC.md) and optional [phone guide](PHONE.md).
-   No operator project ID or per-edit activation is needed. Only the invited
-   writer can bind the first reviewed backup. Enabling requests a preview.
+   The original starter needs no operator project ID. Only the invited
+   writer can bind its first reviewed backup. Enabling requests a preview.
    A change to `src/app/release-notes/index.ts` can replace it. A rejected
    preview leaves the backup intact. A pause or handoff ends eligibility.
+   For general projects use the project-specific launcher and report in
+   [the supervisor guide](SUPERVISOR.md). Match the offer to the exact
+   saved tree and review its permitted entries in the Mac app. Keep all
+   workers in the same approved beta and account.
 6. Close with the matching `close.sql` before explicit `drain`. Export
    receipts on every transition. Require confirmed empty provider inventory
    even for an unused window. Stop and reconcile lost responses instead of

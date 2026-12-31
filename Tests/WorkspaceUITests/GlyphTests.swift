@@ -176,6 +176,7 @@ import Testing
 
   /// Where a symbol's name goes to a `Label`, `Button` or `Menu`: how many a file has, and what draws it.
   private static let drawnForUs: [String: (count: Int, why: String)] = [
+    "B4AppMac.swift": (1, "the system: project sync in the Mac menu bar"),
     "ComposerView.swift": (3, "Send, Stop and Choose, which `ComposerCircleStyle` sizes"),
     "EnvironmentHeading.swift": (1, "the system: the iPhone's context menu"),
     "NewThreadView.swift": (2, "Send and Choose, which `ComposerCircleStyle` sizes"),

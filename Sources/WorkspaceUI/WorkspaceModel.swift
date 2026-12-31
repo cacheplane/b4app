@@ -544,6 +544,8 @@ public final class WorkspaceModel {
   /// The flavour's site, Apple flag, and badge; the app sets it (`WorkspaceUI` cannot read `Flavor`).
   public var signInConfiguration: SignInConfiguration = .local
   #if os(macOS)
+    var projectMenuStatus = ProjectMenuStatus.unavailable
+    var projectSyncRequested = false
     /// Only the in-process hosted coordinator can mint a project status code.
     @ObservationIgnored public var hostedPhoneCode:
       (@Sendable (UUID, String) async throws -> HostedPhoneCode)?
@@ -2899,6 +2901,8 @@ public final class WorkspaceModel {
   func forgetWorkspace() {
     #if os(macOS)
       HostedCodeReference.eraseAll(for: self)
+      projectMenuStatus = .unavailable
+      projectSyncRequested = false
       importBrowser?.close()
     #endif
     stopThreadOpen()

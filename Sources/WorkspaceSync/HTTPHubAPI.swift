@@ -417,6 +417,55 @@ public final class HTTPHubAPI: HubAPI {
 }
 
 extension HTTPHubAPI: ProjectSyncAPI {
+  package func projectUsage() async throws -> ProjectUsageSummary {
+    let usage: ProjectUsageSummary = try await send(
+      .get, "v1/projects/usage", bearer: try await writerToken(), confinedStatus: 200)
+    guard usage.projectLimit > 0, usage.storageLimitBytes > 0,
+      [
+        usage.projectCount, usage.storedBytes, usage.queuedJobs, usage.inFlightJobs,
+        usage.cleanupPending,
+      ].allSatisfy({ $0 >= 0 })
+    else { throw Self.hostedUnavailable }
+    return usage
+  }
+
+  package func projectOffer(_ id: UUID) async throws -> ProjectPreviewOffer {
+    guard hostedOrigin == baseURL, baseURL.absoluteString == "https://hub.test.b4.run"
+    else { throw Self.hostedUnavailable }
+    let answer: ProjectPreviewOffer = try await send(
+      .get, "v1/projects/\(id.uuidString.lowercased())/preview-offer",
+      bearer: try await writerToken(), confinedStatus: 200)
+    _ = try answer.policy(for: id, at: Date())
+    return answer
+  }
+
+  package func consentProject(_ id: UUID, offer: ProjectPreviewOffer) async throws {
+    guard hostedOrigin == baseURL, baseURL.absoluteString == "https://hub.test.b4.run"
+    else { throw Self.hostedUnavailable }
+    _ = try offer.policy(for: id, at: Date())
+    struct Consent: Encodable {
+      let grantId: UUID
+      let treeSha256: String
+      let terms: String
+      let maxSubmissions: Int
+    }
+    struct Answer: Decodable {
+      let projectId: UUID
+      let grantId: UUID
+      let treeSha256: String
+      let terms: String
+      let maxSubmissions: Int
+    }
+    let result: Answer = try await send(
+      .post, "v1/projects/\(id.uuidString.lowercased())/preview-consent",
+      body: Consent(
+        grantId: offer.grantId, treeSha256: offer.treeSha256, terms: offer.terms,
+        maxSubmissions: offer.maxSubmissions), bearer: try await writerToken(), confinedStatus: 200)
+    guard result.projectId == id, result.terms == offer.terms, result.treeSha256 == offer.treeSha256,
+      result.grantId == offer.grantId, result.maxSubmissions == offer.maxSubmissions
+    else { throw Self.hostedUnavailable }
+  }
+
   package func consentProject(_ id: UUID, tree: String) async throws {
     guard let hostedOrigin, hostedOrigin == baseURL, HubURL.hostedOrigin(hostedOrigin.absoluteString) != nil,
       tree.wholeMatch(of: /[0-9a-f]{64}/) != nil

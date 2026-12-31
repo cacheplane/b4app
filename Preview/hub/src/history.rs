@@ -30,7 +30,7 @@ const SAVES: &str = r#"
            to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
            jsonb_array_length(r.files) AS file_count,
            (SELECT sum((f->>'size')::int) FROM jsonb_array_elements(r.files) f) AS byte_count,
-           COALESCE(j.state, 'disabled') AS preview_state
+           COALESCE(j.state, c.preview_state) AS preview_state
     FROM b4projects.revisions r
     JOIN b4projects.receipts c USING (org_id,owner_id,project_id,generation,request_id)
     LEFT JOIN b4projects.jobs j USING (org_id,owner_id,project_id,generation)

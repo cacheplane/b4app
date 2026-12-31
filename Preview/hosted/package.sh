@@ -5,6 +5,9 @@ umask 077
 cd "$(dirname "$0")/../.."
 out=${1:?Private artifact directory}
 [[ "$out" == /* && "$(stat -f '%Lp' "$out")" == 700 && ! -e "$out/runtime.tgz" ]]
+if [[ $# -gt 2 ]]; then
+    [[ $# == 3 && "$2" == --beta && "$3" == /* && -d "$3" && ! -L "$3" ]]
+fi
 ctx=$(mktemp -d)
 trap 'rm -rf "$ctx"' EXIT
 git archive HEAD Hub/{Cargo.toml,Cargo.lock,crates} Preview/{hub,example} | tar -x -C "$ctx"
@@ -14,7 +17,9 @@ cp Preview/build/*.mjs "$ctx/Preview/build/"
 cp Preview/hosted/{Dockerfile,Caddyfile,start.sh,actions.sh,instance.mjs,provider*.mjs,recovery*.mjs} "$ctx/Preview/hosted/"
 if [[ "${2:-}" == --beta || "${2:-}" == --shared-web ]]; then
     cp Preview/hub/src/*.rs "$ctx/Preview/hub/src/"
-    cp Preview/hosted/{Beta.Caddyfile,beta-web.sh,supervisor.mjs} "$ctx/Preview/hosted/"
+    mkdir -p "$ctx/Preview/hub/src/registry"
+    cp Preview/hub/src/registry/*.rs "$ctx/Preview/hub/src/registry/"
+    cp Preview/hosted/{Beta.Caddyfile,beta-web.sh,supervisor.mjs,project-policy.mjs} "$ctx/Preview/hosted/"
 fi
 export DOCKER_CONFIG="$ctx/empty"
 mkdir "$DOCKER_CONFIG"
@@ -29,7 +34,7 @@ if [[ "${2:-}" == --shared-web ]]; then
     mv "$ctx/shared-web.id" "$out/shared-web.id"
     exit 0
 fi
-builder=$(node Preview/build/image.mjs "$ctx/Preview/example/project")
+builder=$(node Preview/build/image.mjs "${3:-$ctx/Preview/example/project}")
 docker build --platform linux/arm64 --iidfile "$ctx/runtime.id" -f "$ctx/Preview/hosted/Dockerfile" "$ctx"
 runtime=$(cat "$ctx/runtime.id")
 for image in "$builder" "$runtime";do

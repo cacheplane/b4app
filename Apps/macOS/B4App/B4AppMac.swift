@@ -84,6 +84,13 @@ struct B4AppMac: App {
       WorkspaceSettingsView(model: sharedModel)
     }
     .windowResizability(.contentMinSize)
+
+    MenuBarExtra(
+      "B4 project sync", systemImage: sharedModel.projectMenuGlyph.symbol,
+      isInserted: .constant(sharedModel.accountState == .signedIn)
+    ) {
+      ProjectSyncMenu(model: sharedModel)
+    }
   }
 }
 
@@ -108,6 +115,7 @@ private struct ViewMenuCommands: Commands {
 final class AppDelegate: NSObject, NSApplicationDelegate {
   private var quitDecided = false
   private var wakeObserver: (any NSObjectProtocol)?
+  private var projectMonitor: Task<Void, Never>?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     // `Agent Workspace --remove-agent` unregisters the Login Item without a window, for uninstall
@@ -133,6 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       }
       return
     }
+    projectMonitor = Task { @MainActor in await sharedModel.monitorProjectStatus() }
     // Spec 10.3 sleep/wake: reconnect and reconcile; remote execution may have continued.
     wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -179,6 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    projectMonitor?.cancel()
     let semaphore = DispatchSemaphore(value: 0)
     Task.detached {
       await CoordinatorHost.shared.shutdown()

@@ -165,6 +165,7 @@ public actor Router {
       .environmentRename, .environmentDelete, .threadMarkRead, .usageRead, .connectionUpdate,
       .connectionRemove,
       .credentialRemove, .threadDelete, .threadStart, .viewSettingsGet, .viewSettingsSet,
+      .projectLibraryList, .projectLibraryCreate, .projectInspect, .projectUsage, .projectSyncDisablePreviews,
       .projectSyncStart, .projectSyncStatus, .projectSyncStop, .projectSyncBackups, .projectSyncHistory,
       .projectSyncRestore, .projectSyncWriter, .projectSyncHandoff,
       .deploymentConnect, .deploymentVerify, .deploymentDisconnect,
@@ -436,6 +437,22 @@ public actor Router {
     case .serverInspect:
       return try JSONValue(
         encoding: try await servers.inspect(id: try command.params(for: ServerInspect.self).serverId))
+    case .projectLibraryList:
+      _ = try command.params(for: ProjectLibraryList.self)
+      return try JSONValue(encoding: try await scope.projectSync.library(create: false))
+    case .projectLibraryCreate:
+      _ = try command.params(for: ProjectLibraryCreate.self)
+      return try JSONValue(encoding: try await scope.projectSync.library(create: true))
+    case .projectSyncDisablePreviews:
+      return try JSONValue(
+        encoding: try await scope.projectSync.disablePreviews(
+          command.params(for: ProjectSyncDisablePreviews.self).id))
+    case .projectInspect:
+      return try JSONValue(
+        encoding: try await scope.projectSync.inspect(command.params(for: ProjectInspect.self)))
+    case .projectUsage:
+      _ = try command.params(for: ProjectUsage.self)
+      return try JSONValue(encoding: try await scope.projectSync.usage())
     case .projectSyncStart:
       return try JSONValue(
         encoding: try await scope.projectSync.start(command.params(for: ProjectSyncStart.self)))
