@@ -33,7 +33,7 @@ struct TouchMenuItem {
   ///
   /// SwiftUI's `contextMenu` draws an open menu again about a second after it opens, though nothing in it
   /// changed. UIKit puts a new menu in the old one's place for that, and the finger on the old one is
-  /// dropped: a tap, or a slide to an item, did nothing (D-429, D-430). A menu UIKit makes once stays as it
+  /// dropped: a tap, or a slide to an item, did nothing (D-429, D-431). A menu UIKit makes once stays as it
   /// is, so what an item does is checked when it is chosen, not when the menu opened.
   ///
   /// The menu belongs to the scroll view, never to a view over the face, so the buttons' taps, their

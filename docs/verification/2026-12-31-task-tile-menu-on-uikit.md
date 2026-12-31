@@ -1,6 +1,6 @@
 ## 2026-12-31: A finger on a background task's menu is no longer dropped
 
-The Background page's tiles had the kind of menu that dropped a finger on the iPhone's tabs ([the tab's record](2026-12-31-tab-menu-on-uikit.md)). Decision: [D-430](../decisions/D-430-a-task-tiles-menu-is-uikits-too.md). One Mac, iPhone 17 Pro Simulator, iOS 26.5.
+The Background page's tiles had the kind of menu that dropped a finger on the iPhone's tabs ([the tab's record](2026-12-31-tab-menu-on-uikit.md)). Decision: [D-431](../decisions/D-431-a-task-tiles-menu-is-uikits-too.md). One Mac, iPhone 17 Pro Simulator, iOS 26.5.
 
 ### Touches
 

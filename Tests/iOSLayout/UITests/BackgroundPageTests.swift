@@ -278,7 +278,7 @@ final class BackgroundPageTests: XCTestCase {
 
   /// Holding a tile, sliding to an item of its menu without lifting, and letting go there takes the item.
   /// The finger rests on it from before SwiftUI's own menu drew itself again, about 1.75 s after the tile was
-  /// touched, until after it: a finger down then was dropped, and the menu stayed (D-430). The item is
+  /// touched, until after it: a finger down then was dropped, and the menu stayed (D-431). The item is
   /// measured in a launch before, since only the first menu after a launch is sure to have dropped it.
   @MainActor func testSlidingToATilesMenuItemTakesIt() {
     var item = CGRect.null
