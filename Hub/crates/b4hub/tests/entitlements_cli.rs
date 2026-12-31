@@ -21,8 +21,8 @@ async fn text(db: &Db, line: &str) -> Result<String, CliError> {
 async fn words(db: &Db, args: &[&str]) -> Result<String, CliError> {
     let cli = Cli::try_parse_from(["b4hub"].iter().chain(args)).unwrap();
     match cli.command {
-        Command::Entitlements { action } => cli::run_entitlements(action, db).await,
-        Command::Usage { action } => cli::run_usage(action, db).await,
+        Command::Entitlements { action } => cli::run_entitlements(action, db).await.map(|r| r.text),
+        Command::Usage { action } => cli::run_usage(action, db).await.map(|r| r.text),
         other => panic!("not an operator command under test: {other:?}"),
     }
 }
@@ -442,6 +442,7 @@ async fn recount_continues_past_an_org_that_fails(pool: PgPool) {
     let CliError::RecountIncomplete { report, .. } = error else {
         panic!("expected an incomplete recount");
     };
+    let report = report.text;
     let lines: Vec<_> = report.lines().collect();
     assert_eq!(lines.len(), 3, "{report}");
     assert!(lines[0].starts_with("failed broken: "), "{report}");

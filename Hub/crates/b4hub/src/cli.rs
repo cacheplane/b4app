@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
+use serde_json::json;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 use url::Url;
@@ -29,9 +30,11 @@ use crate::push::{ApnsConfig, ApnsSender, PushError, PushSender, SpoolSender};
 use crate::serve::{self, AppState};
 
 mod entitlements;
+mod report;
 mod window;
 
 pub use entitlements::{run_entitlements, run_usage, EntitlementsAction, UsageAction};
+pub use report::Report;
 pub use window::{run_window, WindowAction};
 
 const DEFAULT_PORT: u16 = 8080;
@@ -51,6 +54,10 @@ const ENROLLMENT_TTL: Duration = Duration::from_secs(600);
     about = "The Personal Agent Workspace sync hub"
 )]
 pub struct Cli {
+    /// Print one JSON document instead of text. `serve`, `migrate`, `seed`, `enroll` and `prune`
+    /// ignore it.
+    #[arg(long, global = true)]
+    pub json: bool,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -233,14 +240,14 @@ pub enum CliError {
     RecountIncomplete {
         failed: usize,
         total: usize,
-        report: String,
+        report: Report,
     },
     /// Exit status 1: `window recompute` did not finish every org. `report` is as above.
     #[error("{failed} of {total} orgs could not be recomputed")]
     RecomputeIncomplete {
         failed: usize,
         total: usize,
-        report: String,
+        report: Report,
     },
 }
 
@@ -561,84 +568,115 @@ impl Settings {
 
 /// Runs a parsed command.
 pub async fn run(cli: Cli, settings: &Settings) -> Result<(), CliError> {
+    let json = cli.json;
     match cli.command {
         Command::Serve { bind } => serve_command(bind, settings).await,
         Command::Migrate => migrate_command(settings).await,
         Command::Seed(args) => seed_command(args, settings).await,
         Command::Enroll(args) => enroll_command(args, settings).await,
         Command::Prune(args) => prune_command(args, settings).await,
-        Command::Maintenance { action } => maintenance_command(action, settings).await,
-        Command::Protocol { action } => protocol_command(action, settings).await,
-        Command::Entitlements { action } => entitlements_command(action, settings).await,
-        Command::Usage { action } => usage_command(action, settings).await,
-        Command::Window { action } => window_command(action, settings).await,
+        Command::Maintenance { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            print(run_maintenance(action, &db).await, json)
+        }
+        Command::Protocol { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            print(run_protocol(action, &db).await, json)
+        }
+        Command::Entitlements { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            print(run_entitlements(action, &db).await, json)
+        }
+        Command::Usage { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            print(run_usage(action, &db).await, json)
+        }
+        Command::Window { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            print(run_window(action, &db).await, json)
+        }
     }
 }
 
-async fn protocol_command(action: ProtocolAction, settings: &Settings) -> Result<(), CliError> {
-    let db = Db::connect(&settings.admin_url()?).await?;
-    let floor = match action {
-        ProtocolAction::Status => b4hub_db::settings::protocol_floor(&db).await?,
-        ProtocolAction::Raise { minimum } => {
-            b4hub_db::settings::raise_protocol_floor(&db, minimum).await?
-        }
-    };
-    println!(
-        "minClientProtocol: {} (binary supports {})",
-        floor.minimum(),
-        b4hub_core::protocol::ClientProtocol::SUPPORTED.value()
-    );
-    Ok(())
+/// Prints the report of a command, also when it did not finish every org.
+fn print(outcome: Result<Report, CliError>, json: bool) -> Result<(), CliError> {
+    if let Ok(report)
+    | Err(
+        CliError::RecountIncomplete { report, .. } | CliError::RecomputeIncomplete { report, .. },
+    ) = &outcome
+    {
+        println!("{}", report.render(json));
+    }
+    outcome.map(|_| ())
 }
 
-async fn maintenance_command(
-    action: MaintenanceAction,
-    settings: &Settings,
-) -> Result<(), CliError> {
-    let db = Db::connect(&settings.admin_url()?).await?;
-    match action {
+/// Runs a `protocol` command and returns what it prints.
+pub async fn run_protocol(action: ProtocolAction, db: &Db) -> Result<Report, CliError> {
+    let current = b4hub_db::settings::protocol_floor(db).await?;
+    let supported = b4hub_core::protocol::ClientProtocol::SUPPORTED.value();
+    let text = |minimum: u32| format!("minClientProtocol: {minimum} (binary supports {supported})");
+    Ok(match action {
+        ProtocolAction::Status => Report {
+            text: text(current.minimum()),
+            json: json!({
+                "minClientProtocol": current.minimum(),
+                "supportedProtocol": supported,
+            }),
+        },
+        ProtocolAction::Raise { minimum } => {
+            let floor = b4hub_db::settings::raise_protocol_floor(db, minimum).await?;
+            Report {
+                text: text(floor.minimum()),
+                json: json!({
+                    "changed": floor != current,
+                    "minClientProtocol": floor.minimum(),
+                    "supportedProtocol": supported,
+                }),
+            }
+        }
+    })
+}
+
+/// Runs a `maintenance` command and returns what it prints.
+pub async fn run_maintenance(action: MaintenanceAction, db: &Db) -> Result<Report, CliError> {
+    Ok(match action {
         MaintenanceAction::On { message } => {
             let maintenance = Maintenance::read_only(message);
-            b4hub_db::settings::set_maintenance(&db, Some(&maintenance)).await?;
-            println!("maintenance on: {}", describe_maintenance(&maintenance));
+            b4hub_db::settings::set_maintenance(db, Some(&maintenance)).await?;
+            Report {
+                text: format!("maintenance on: {}", describe_maintenance(&maintenance)),
+                json: json!({
+                    "changed": true,
+                    "on": true,
+                    "since": maintenance.since,
+                    "message": maintenance.message,
+                }),
+            }
         }
         MaintenanceAction::Off => {
-            b4hub_db::settings::set_maintenance(&db, None).await?;
-            println!("maintenance off: writes resume as each instance polls");
+            // A stored value that cannot be read must not stop `off`, which removes it.
+            let was_on = !matches!(b4hub_db::settings::maintenance(db).await, Ok(None));
+            b4hub_db::settings::set_maintenance(db, None).await?;
+            Report {
+                text: "maintenance off: writes resume as each instance polls".to_string(),
+                json: json!({ "changed": was_on, "on": false }),
+            }
         }
-        MaintenanceAction::Status => match b4hub_db::settings::maintenance(&db).await? {
-            Some(maintenance) => println!("maintenance on: {}", describe_maintenance(&maintenance)),
-            None => println!("maintenance off"),
+        MaintenanceAction::Status => match b4hub_db::settings::maintenance(db).await? {
+            Some(maintenance) => Report {
+                text: format!("maintenance on: {}", describe_maintenance(&maintenance)),
+                json: json!({
+                    "on": true,
+                    "since": maintenance.since,
+                    "message": maintenance.message,
+                }),
+            },
+            None => Report {
+                text: "maintenance off".to_string(),
+                json: json!({ "on": false, "since": null, "message": null }),
+            },
         },
-    }
-    Ok(())
-}
-
-async fn entitlements_command(
-    action: EntitlementsAction,
-    settings: &Settings,
-) -> Result<(), CliError> {
-    let db = Db::connect(&settings.admin_url()?).await?;
-    println!("{}", run_entitlements(action, &db).await?);
-    Ok(())
-}
-
-async fn usage_command(action: UsageAction, settings: &Settings) -> Result<(), CliError> {
-    let db = Db::connect(&settings.admin_url()?).await?;
-    let outcome = run_usage(action, &db).await;
-    if let Ok(report) | Err(CliError::RecountIncomplete { report, .. }) = &outcome {
-        println!("{report}");
-    }
-    outcome.map(|_| ())
-}
-
-async fn window_command(action: WindowAction, settings: &Settings) -> Result<(), CliError> {
-    let db = Db::connect(&settings.admin_url()?).await?;
-    let outcome = run_window(action, &db).await;
-    if let Ok(report) | Err(CliError::RecomputeIncomplete { report, .. }) = &outcome {
-        println!("{report}");
-    }
-    outcome.map(|_| ())
+    })
 }
 
 fn describe_maintenance(maintenance: &Maintenance) -> String {
