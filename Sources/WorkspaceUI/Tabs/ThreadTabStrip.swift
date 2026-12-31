@@ -61,7 +61,7 @@
   }
 
   /// The glass has already moved by the time the live thread changes.
-  /// Skip rebuilding the track and all its menus for an identical presentation.
+  /// Skip rebuilding the track and all its tabs for an identical presentation.
   private struct TabTrack: View, Equatable {
     let model: WorkspaceModel
     let tabs: [TabLabel]
@@ -79,7 +79,7 @@
     @State private var scrolledUnder = ScrolledUnder()
     /// An alert's glyph is as large as its words.
     @ScaledMetric(relativeTo: .subheadline) private var alertGlyph = LLAFont.scale.small
-    /// Read only by the faces, the glass and the timer, so a wake during a switch rebuilds no menu.
+    /// Read only by the faces, the glass and the timer, so a wake during a switch rebuilds no tab.
     @State private var attention = TabStripAttention()
     private static let fade: CGFloat = 18
 
@@ -236,6 +236,20 @@
       lhs.model === rhs.model && lhs.label == rhs.label && lhs.active == rhs.active && lhs.glass == rhs.glass
     }
 
+    @State private var lift = TabLift()
+    @Environment(TabStripAttention.self) private var attention
+
+    /// The long press's menu.
+    private var menu: [TabMenuItem] {
+      [
+        TabMenuItem(title: "Open", glyph: .openThread) { activate(label.id) },
+        TabMenuItem(title: "Close tab", glyph: .close) { Task { await model.closeTab(label.id) } },
+        TabMenuItem(title: "Close other tabs", glyph: .closeOtherTabs) {
+          Task { await model.closeOtherTabs(keeping: label.id) }
+        },
+      ]
+    }
+
     private func activate(_ id: String) {
       if model.tabs.onScreen {
         model.requestTab(id)
@@ -252,8 +266,11 @@
         guard !active else { return }
         activate(label.id)
       } label: {
-        TabFace(title: title, state: state, active: active)
+        let face = TabFace(title: title, state: state, active: active)
+        face
           .equatable()
+          .modifier(GivesWayToPicture(lift: lift))
+          .background { TabMenuAnchor(face: face, items: menu, lift: lift, menus: attention.menus) }
           .geometryGroup()
           .background {
             if active {
@@ -262,20 +279,8 @@
           }
           .frame(minHeight: LLA.Metrics.control)
           .contentShape(Rectangle())
-          .contentShape(.contextMenuPreview, Capsule())
       }
       .buttonStyle(.plain)
-      .contextMenu {
-        Button("Open", systemImage: Glyph.openThread.symbol) {
-          activate(label.id)
-        }
-        Button("Close tab", systemImage: Glyph.close.symbol) {
-          Task { await model.closeTab(label.id) }
-        }
-        Button("Close other tabs", systemImage: Glyph.closeOtherTabs.symbol) {
-          Task { await model.closeOtherTabs(keeping: label.id) }
-        }
-      }
       .accessibilityLabel(title)
       .accessibilityValue(state.spokenLabel)
       .accessibilityAddTraits(active ? .isSelected : [])
@@ -326,6 +331,8 @@
     private(set) var focus = TabStripFocus()
     /// The strip's area, which knows what lies over it.
     @ObservationIgnored weak var field: TouchWatch.Field?
+    /// The tabs' long-press menus.
+    @ObservationIgnored let menus = TabMenus()
 
     /// Increase Contrast keeps the strip in focus: nothing there dims.
     func isFocused(_ contrast: ColorSchemeContrast) -> Bool { focus.isFocused || contrast == .increased }
@@ -339,7 +346,7 @@
       case .held: withAnimation(Self.waking(reduceMotion)) { focus.hold() }
       case .released: withAnimation(Self.waking(reduceMotion)) { focus.release() }
       case .elsewhere:
-        guard focus.isFocused else { return }
+        guard focus.isFocused, !menus.isUp else { return }
         withAnimation(reduceMotion ? .linear(duration: 0.15) : .easeOut(duration: 0.25)) { focus.turnAway() }
       }
     }
@@ -357,8 +364,7 @@
   }
 
   /// Sends the strip to rest when the linger after its last interaction runs out, and never under a tab's
-  /// open menu: dimming the tab the menu belongs to cancelled a touch on the menu's items. The linger
-  /// starts over until the menu is gone.
+  /// open menu, which stands over it and is still in use. The linger starts over until the menu is gone.
   private struct RestTimer: View {
     let attention: TabStripAttention
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -370,15 +376,15 @@
           guard focus.waits else { return }
           repeat {
             do { try await Task.sleep(for: TabStripFocus.linger) } catch { return }
-          } while attention.field?.isCovered == true
+          } while attention.field?.isCovered == true || attention.menus.isUp
           attention.rest(after: focus.interaction, reduceMotion)
         }
         .accessibilityHidden(true)
     }
   }
 
-  /// Dims a tab at rest, from outside its button: a change of focus never re-evaluates the button,
-  /// its label or its menu, which dropped a tap on an open menu's item when it did.
+  /// Dims a tab at rest, from outside its button, so a change of focus evaluates neither the button
+  /// nor its label again.
   private struct Recedes: ViewModifier {
     let active: Bool
     @Environment(TabStripAttention.self) private var attention

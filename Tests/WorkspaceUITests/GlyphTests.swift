@@ -163,6 +163,7 @@ import Testing
 
   /// Where a symbol is drawn with no role: how many a file has, and why.
   private static let withoutRole: [String: (count: Int, why: String)] = [
+    "AppDelegate.swift": (1, "nothing: the Debug check that this iOS has every symbol"),
     "BackgroundTaskTile.swift": (1, "Copy URL, after the address: the lead column would shrink the address"),
     "ChoiceLabel.swift": (1, "the small menus' arrow, at the size its row was fitted to (D-356)"),
     "GlassComposer.swift": (1, "Send, which `ComposerCircleStyle` sizes"),
@@ -171,6 +172,7 @@ import Testing
     "ImportSheet.swift": (1, "a bordered button, as tall as its symbol: 14 pt would grow it"),
     "NewThreadDock.swift": (1, "Send, which `ComposerCircleStyle` sizes"),
     "SidebarActions.swift": (1, "New thread's plus, which starts over the tiles' marks (D-365)"),
+    "TabMenu.swift": (1, "the system: a tab's menu, which UIKit makes (D-429)"),
     "TaskBadge.swift": (1, "the iPhone's bar item, which the system sizes"),
   ]
 
@@ -184,7 +186,6 @@ import Testing
     "SidebarList.swift": (2, "the system: a heading's context menu"),
     "SidebarView.swift": (3, "the system: the iPhone's two bar items and Edit Environment in the menu"),
     "ThreadRowActions.swift": (8, "the system: a row's context menu and swipes"),
-    "ThreadTabStrip.swift": (3, "the system: a tab's menu"),
     "ThreadsView.swift": (6, "the system: the iPhone's bar item and the thread's menu"),
   ]
 
@@ -205,7 +206,7 @@ import Testing
           .split(separator: "\n").filter { !$0.drop(while: \.isWhitespace).hasPrefix("//") }
           .joined(separator: "\n")
         let name = file.lastPathComponent
-        let drawn = code.matches(of: /\bImage\(\s*systemName:/).count
+        let drawn = code.matches(of: /\b(?:UI)?Image\(\s*systemName:/).count
         if drawn > 0 { images[name] = drawn }
         // Our own views take a `Glyph` under the same word; only the system's take its name.
         let named = code.matches(of: /\bsystemImage:\s*[^,\n]*\.symbol\b/).count
