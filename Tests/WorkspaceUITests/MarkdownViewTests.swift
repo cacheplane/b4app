@@ -16,40 +16,8 @@
       return host.fittingSize
     }
 
-    /// Every block kind the parser makes: headings, a paragraph with inline markup, a nested ordered
-    /// list, a task list, a quote, a table, fenced code and a break.
-    static let everyKind = """
-      # Release notes
-
-      The build **passes** on both targets, `swift test` is green, and [the docs](https://example.com) \
-      say why.
-
-      ## What changed
-
-      1. The parser
-         - reads nested lists
-           - three levels deep
-      2. The views
-
-      - [x] Headings
-      - [ ] Tables
-
-      > A quote with *emphasis*
-      > over two lines.
-
-      | Target | Time | Result |
-      | :----- | ---: | :----: |
-      | macOS | 12 s | pass |
-      | iOS | 31 s | pass |
-
-      ```swift
-      let package = Package(name: "b4app")
-      ```
-
-      ---
-
-      Done.
-      """
+    /// Every block kind the parser makes.
+    static let everyKind = TranscriptWorkload.everyKind
 
     /// An assistant reply stored with `text`, streamed as `native` when it has one.
     private func reply(_ id: String, native: String?, text: String, thread: String = "th") -> DisplayItem {
