@@ -198,6 +198,30 @@ import WorkspaceProtocol
       try JSONCoding.decoder.decode(MeResponse.self, from: me).createdAt == "2026-10-31T12:00:00.000000Z")
   }
 
+  /// A hub sends `window` only when it has something to say; an older one never does.
+  @Test func thePagesWindowIsOptional() throws {
+    let entries =
+      #"[{"threadId":"t1","served":false,"hasTranscript":true},"#
+      + #"{"threadId":"t2","served":true,"hasTranscript":false}]"#
+    let expected = [
+      WindowEntry(threadId: "t1", served: false, hasTranscript: true),
+      WindowEntry(threadId: "t2", served: true, hasTranscript: false),
+    ]
+    func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+      try JSONCoding.decoder.decode(type, from: Data(json.utf8))
+    }
+    let pull = try decode(PullResponse.self, #"{"changes":[],"next":12,"more":false}"#)
+    #expect(pull.window == [])
+    #expect(
+      try decode(PullResponse.self, #"{"changes":[],"next":12,"more":false,"window":\#(entries)}"#).window
+        == expected)
+    let snapshot = try decode(SnapshotResponse.self, #"{"changes":[],"clocks":[],"next":12}"#)
+    #expect(snapshot.window == [])
+    #expect(
+      try decode(SnapshotResponse.self, #"{"changes":[],"clocks":[],"next":12,"window":\#(entries)}"#).window
+        == expected)
+  }
+
   @Test func decodesB4sErrorEnvelope() throws {
     let json = Data(
       #"{"error":{"kind":"request_error","message":"nope","details":{"code":"unauthorized"}}}"#.utf8)

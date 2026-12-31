@@ -1,7 +1,7 @@
 //! The public error envelope. It is B4's, so the Swift client decodes both services with one
 //! type: `{"error":{"kind":"request_error"|"execution_error","message":"…","details":{"code":"…"}}}`.
 //! Messages are fixed text chosen here; they never carry SQL, a panic, or another tenant's data.
-//! `rate_limited` adds `details.retryAfterMs` and a `Retry-After` header.
+//! `rate_limited` and `storage_ceiling` add `details.retryAfterMs` and a `Retry-After` header.
 
 use std::time::Duration;
 
@@ -51,13 +51,17 @@ pub enum ErrorKind {
 /// credential id ([`ApiError::credential_unknown`]).
 pub const UNKNOWN_CREDENTIAL: &str = "unknown_credential";
 
+/// How long a Mac refused at the storage ceiling is asked to wait before pushing again.
+const STORAGE_CEILING_RETRY: Duration = Duration::from_secs(3600);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiError {
     pub kind: ErrorKind,
     pub code: &'static str,
     pub message: String,
     pub status: StatusCode,
-    /// For `rate_limited`: how long until the caller may try again, sent as `Retry-After`.
+    /// For `rate_limited` and `storage_ceiling`: how long until the caller may try again, sent as
+    /// `Retry-After`.
     pub retry_after: Option<Duration>,
     /// Fields added to `details` beside `code`, such as a `rate_limited` answer's `retryAfterMs`.
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -107,6 +111,16 @@ impl ApiError {
     /// The credential is good but this device may not do this.
     pub fn forbidden(message: impl Into<String>) -> ApiError {
         ApiError::request(StatusCode::FORBIDDEN, "forbidden", message)
+    }
+
+    /// The credential is good but its account is suspended. Never a 401: the apps take that as
+    /// "this token is dead" and sign out, and this one works again once the account is resumed.
+    pub fn account_suspended() -> ApiError {
+        ApiError::request(
+            StatusCode::FORBIDDEN,
+            "account_suspended",
+            "this account is suspended",
+        )
     }
 
     pub fn invalid_code() -> ApiError {
@@ -238,13 +252,42 @@ impl ApiError {
 
     /// `rate_limited` with the wait the caller should honour before trying again.
     pub fn rate_limited_after(retry_after: Duration) -> ApiError {
-        let mut error = ApiError::rate_limited();
+        ApiError::rate_limited().retrying_after(retry_after)
+    }
+
+    /// A Mac's push while its account stores as much as its retention ceiling allows. A 403 rather
+    /// than a 5xx: the hub is well, and the push succeeds once the ceiling is raised.
+    pub fn storage_ceiling(stored_bytes: i64, ceiling: u64) -> ApiError {
+        let mut error = ApiError::request(
+            StatusCode::FORBIDDEN,
+            "storage_ceiling",
+            "this account has reached the hub's storage ceiling",
+        );
+        error
+            .extra
+            .insert("storedBytes".into(), json!(stored_bytes));
+        error.extra.insert("ceilingBytes".into(), json!(ceiling));
+        error.retrying_after(STORAGE_CEILING_RETRY)
+    }
+
+    /// The thread's transcript is outside the account's window, so the hub does not serve it. The
+    /// feed says so too, and says when that changes.
+    pub fn transcript_withheld() -> ApiError {
+        ApiError::request(
+            StatusCode::FORBIDDEN,
+            "transcript_withheld",
+            "this thread's transcript is outside the history the hub serves",
+        )
+    }
+
+    /// Adds the wait before trying again, as `details.retryAfterMs` and `Retry-After`.
+    fn retrying_after(mut self, retry_after: Duration) -> ApiError {
         let millis = u64::try_from(retry_after.as_millis())
             .unwrap_or(u64::MAX)
             .max(1);
-        error.extra.insert("retryAfterMs".into(), json!(millis));
-        error.retry_after = Some(retry_after);
-        error
+        self.extra.insert("retryAfterMs".into(), json!(millis));
+        self.retry_after = Some(retry_after);
+        self
     }
 
     pub fn method_not_allowed() -> ApiError {
@@ -340,6 +383,9 @@ impl From<b4hub_db::Error> for ApiError {
             }
             b4hub_db::Error::InvalidProtocolFloor => ApiError::not_ready(),
             b4hub_db::Error::InvalidCode => ApiError::invalid_code(),
+            b4hub_db::Error::ThreadNotFound => ApiError::not_found(),
+            b4hub_db::Error::TranscriptWithheld => ApiError::transcript_withheld(),
+            b4hub_db::Error::AccountSuspended => ApiError::account_suspended(),
             b4hub_db::Error::ResyncRequired => ApiError::resync_required(),
             b4hub_db::Error::CeremonyExpired => ApiError::ceremony_expired(),
             b4hub_db::Error::IdentityTaken => ApiError::credential_rejected(),
@@ -350,6 +396,10 @@ impl From<b4hub_db::Error> for ApiError {
             b4hub_db::Error::RateLimited { retry_after } => {
                 ApiError::rate_limited_after(retry_after)
             }
+            b4hub_db::Error::StorageCeiling {
+                stored_bytes,
+                ceiling,
+            } => ApiError::storage_ceiling(stored_bytes, ceiling),
             other => {
                 tracing::error!(error = %other, "request failed in the database layer");
                 ApiError::internal()
@@ -474,6 +524,35 @@ mod tests {
         // Never zero: a client that waits "0 ms" would hammer the hub.
         let tiny = ApiError::rate_limited_after(Duration::ZERO);
         assert_eq!(tiny.extra["retryAfterMs"], json!(1));
+    }
+
+    #[tokio::test]
+    async fn storage_ceiling_is_403_with_a_retry_hint() {
+        let refused = ApiError::from(b4hub_db::Error::StorageCeiling {
+            stored_bytes: 11,
+            ceiling: 10,
+        });
+        assert_eq!(refused, ApiError::storage_ceiling(11, 10));
+        let response = refused.into_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "3600");
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body,
+            json!({"error": {
+                "kind": "request_error",
+                "message": "this account has reached the hub's storage ceiling",
+                "details": {
+                    "code": "storage_ceiling",
+                    "storedBytes": 11,
+                    "ceilingBytes": 10,
+                    "retryAfterMs": 3_600_000,
+                },
+            }})
+        );
     }
 
     #[tokio::test]

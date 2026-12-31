@@ -18,7 +18,7 @@ async fn migrate_is_idempotent_and_provisions_the_app_role(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(status.pending, 0);
-    assert_eq!(status.applied, (1..=26).collect::<Vec<i64>>());
+    assert_eq!(status.applied, (1..=29).collect::<Vec<i64>>());
 
     let app = Db::connect(&app_url).await.unwrap();
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM orgs")
@@ -30,7 +30,7 @@ async fn migrate_is_idempotent_and_provisions_the_app_role(pool: PgPool) {
         .fetch_one(&app.pool)
         .await
         .unwrap();
-    assert_eq!(migrations, 26);
+    assert_eq!(migrations, 29);
     app.pool.close().await;
 
     let row =
@@ -79,17 +79,24 @@ async fn migration_grants_retry_catalog_collision_and_keep_restricted_tables_rea
         .await
         .unwrap();
     assert_eq!(attempts, 3); // failed transaction's first DDL, then both DDLs after retry
-    let permissions: (bool, bool, bool, bool, bool) = sqlx::query_as(
+    let permissions: (bool, bool, bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as(
         "SELECT has_table_privilege('b4hub_app','orgs','INSERT'), \
          has_table_privilege('b4hub_app','_sqlx_migrations','SELECT'), \
          has_table_privilege('b4hub_app','_sqlx_migrations','INSERT'), \
          has_table_privilege('b4hub_app','hub_settings','SELECT'), \
-         has_table_privilege('b4hub_app','hub_settings','UPDATE')",
+         has_table_privilege('b4hub_app','hub_settings','UPDATE'), \
+         has_table_privilege('b4hub_app','entitlement_assignments','SELECT'), \
+         has_table_privilege('b4hub_app','entitlement_assignments','DELETE'), \
+         has_table_privilege('b4hub_app','entitlement_assignments','INSERT'), \
+         has_table_privilege('b4hub_app','entitlement_assignments','UPDATE')",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(permissions, (true, true, false, true, false));
+    assert_eq!(
+        permissions,
+        (true, true, false, true, false, true, true, false, false)
+    );
     pool.close().await;
 }
 
@@ -224,21 +231,25 @@ async fn tenant_tables_force_row_level_security(pool: PgPool) {
         ("displayItems", true, true),
         ("drafts", true, true),
         ("enrollment_codes", false, false),
+        ("entitlement_assignments", true, true),
         ("environmentFolders", true, true),
         ("environments", true, true),
         ("hub_instances", false, false),
         ("hub_settings", false, false),
         ("notifications_sent", true, true),
+        ("operator_actions", false, false),
         ("org_sync_horizons", true, true),
         ("orgs", false, false),
         ("pairing_mints", true, true),
         ("push_tokens", true, true),
         ("runtimeRequests", true, true),
         ("step_up_grants", false, false),
+        ("thread_window", true, true),
         ("threads", true, true),
         ("turns", true, true),
         ("user_identities", false, false),
         ("user_links", false, false),
+        ("user_usage", true, true),
         ("users", true, true),
         ("viewSettings", true, true),
     ];

@@ -136,3 +136,37 @@ pub async fn list(db: &Db) -> Result<Vec<(Uuid, String)>> {
         .await?;
     Ok(orgs)
 }
+
+/// Whether the org's transcripts have been measured, by [`crate::window::recompute`] or by being
+/// counted since the org began. Until then their recorded sizes may be missing or short.
+pub async fn is_measured(db: &Db, org_id: Uuid) -> Result<bool> {
+    let measured = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM orgs WHERE id = $1 AND window_recomputed_at IS NOT NULL)",
+    )
+    .bind(org_id)
+    .fetch_one(&db.pool)
+    .await?;
+    Ok(measured)
+}
+
+/// The slugs of the orgs that are not measured ([`is_measured`]), oldest first.
+pub async fn unmeasured(db: &Db) -> Result<Vec<String>> {
+    let slugs = sqlx::query_scalar(
+        "SELECT slug FROM orgs WHERE window_recomputed_at IS NULL ORDER BY created_at, id",
+    )
+    .fetch_all(&db.pool)
+    .await?;
+    Ok(slugs)
+}
+
+/// The id and username of every user of `org_id`, oldest first, read under its tenant context.
+pub async fn users_of(db: &Db, org_id: Uuid) -> Result<Vec<(Uuid, String)>> {
+    let mut tx = db.tenant_tx(org_id).await?;
+    let users =
+        sqlx::query_as("SELECT id, username FROM users WHERE org_id = $1 ORDER BY created_at, id")
+            .bind(org_id)
+            .fetch_all(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok(users)
+}

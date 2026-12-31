@@ -28,6 +28,10 @@ pub const IN_FLIGHT_RETRY: Duration = Duration::from_secs(1);
 /// The `turn.send` and `thread.start` commands, together, one user may send in
 /// [`COMMAND_WINDOW`], across all of their devices.
 pub const STARTS_PER_WINDOW: usize = 20;
+/// The `thread.history` commands one client device may send in [`COMMAND_WINDOW`], counted instead
+/// of [`COMMANDS_PER_WINDOW`]: opening one old thread takes many reads in a row, which must not
+/// spend the budget its sends and answers use.
+pub const HISTORY_PER_MINUTE: u32 = 600;
 /// The window the command limits count over.
 pub const COMMAND_WINDOW: Duration = Duration::from_secs(60);
 
@@ -51,6 +55,12 @@ impl SlidingWindow {
     /// The limit on link upgrades: [`UPGRADES_PER_WINDOW`] a device every [`UPGRADE_WINDOW`].
     pub fn upgrades() -> SlidingWindow {
         SlidingWindow::new(UPGRADES_PER_WINDOW, UPGRADE_WINDOW)
+    }
+
+    /// The limit on a client device's history reads: [`HISTORY_PER_MINUTE`] a [`COMMAND_WINDOW`],
+    /// with no burst of its own (the link's [`COMMANDS_IN_FLIGHT`] bounds how many run at once).
+    pub fn history() -> SlidingWindow {
+        SlidingWindow::new(HISTORY_PER_MINUTE as usize, COMMAND_WINDOW)
     }
 
     /// How long until `key` could have an event counted at `now` (zero when it could now), without

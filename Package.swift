@@ -150,7 +150,8 @@ let package = Package(
     .testTarget(
       name: "WorkspacePlatformTests", dependencies: ["WorkspacePlatform"], swiftSettings: concurrency),
     .testTarget(
-      name: "WorkspaceStorageTests", dependencies: ["WorkspaceStorage"], swiftSettings: concurrency),
+      name: "WorkspaceStorageTests", dependencies: ["WorkspaceStorage", "WorkspaceSync"],
+      swiftSettings: concurrency),
     .testTarget(
       name: "CodexAdapterTests", dependencies: ["CodexAdapter", "CodexTestSupport"], exclude: ["Fixtures"],
       swiftSettings: concurrency),

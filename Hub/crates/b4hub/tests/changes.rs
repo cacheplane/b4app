@@ -3,15 +3,18 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::body::{to_bytes, Body};
-use axum::http::{header, Request, StatusCode};
+use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::Router;
-use b4hub::routes::changes::MAX_WAIT_SECS;
+use b4hub::routes::changes::{CeilingLog, MAX_WAIT_SECS};
 use b4hub::serve::{self, AppState};
 use b4hub_core::change::Change;
-use b4hub_db::{devices, orgs, Db};
+use b4hub_core::entitlements::{Allowance, HISTORY_SERVED_BYTES, STORAGE_RETAINED_BYTES};
+use b4hub_db::settings::Maintenance;
+use b4hub_db::{devices, entitlements, orgs, usage, window, Db};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -22,6 +25,7 @@ use sqlx::PgPool;
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 use url::Url;
+use uuid::Uuid;
 
 const FIXTURE: &str = include_str!("../../../../Tests/Fixtures/sync/changes.json");
 
@@ -54,8 +58,17 @@ async fn migrated(pool: &PgPool) -> (Db, AppState) {
     (admin, common::state(app))
 }
 
-/// Seeds `username` in the org `cacheplane`, enrolls a device for them, and returns its token.
+/// Seeds `username` in the org `cacheplane`, enrolls a Mac for them, and returns its token.
 async fn token_for(admin: &Db, state: &AppState, username: &str) -> String {
+    enrolled_as(admin, state, username, "macos").await.token
+}
+
+async fn enrolled_as(
+    admin: &Db,
+    state: &AppState,
+    username: &str,
+    platform: &str,
+) -> devices::Enrolled {
     let seeded = orgs::seed(
         admin,
         "cacheplane",
@@ -74,10 +87,9 @@ async fn token_for(admin: &Db, state: &AppState, username: &str) -> String {
     )
     .await
     .unwrap();
-    devices::redeem(&state.db, &code, "test device", "macos")
+    devices::redeem(&state.db, &code, "test device", platform)
         .await
         .unwrap()
-        .token
 }
 
 /// The fixture after the coordinator's upload filter, applied by hand (see the Task 4 brief).
@@ -339,6 +351,63 @@ async fn an_empty_long_poll_times_out_with_an_empty_page(pool: PgPool) {
     assert!(
         elapsed >= Duration::from_millis(900) && elapsed < Duration::from_secs(3),
         "{elapsed:?}"
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_filtered_page_with_more_does_not_long_poll(pool: PgPool) {
+    let (admin, state) = migrated(&pool).await;
+    // No transcript fits, so every item is withheld.
+    entitlements::set_default(&admin, HISTORY_SERVED_BYTES, Some(Allowance::Limit(0)))
+        .await
+        .unwrap();
+    let token = token_for(&admin, &state, "blove").await;
+    let mut batch = vec![small_change(1, "conn-1")];
+    for (table, row) in [
+        ("threads", json!({"id": "t", "connectionId": "conn-1"})),
+        ("displayItems", json!({"id": "i1", "threadId": "t"})),
+        ("displayItems", json!({"id": "i2", "threadId": "t"})),
+    ] {
+        let seq = batch.len() as i64 + 1;
+        batch.push(Change {
+            table: table.into(),
+            row_id: row["id"].as_str().unwrap().into(),
+            value: Some(row),
+            ..small_change(seq, "")
+        });
+    }
+    let (status, body) = send(
+        &state,
+        "POST",
+        "/v1/changes",
+        Some(&token),
+        Some(push_body(&batch)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let started = Instant::now();
+    let poll = async |query: String| {
+        let path = format!("/v1/changes?wait=20&{query}");
+        let (status, page) = send(&state, "GET", &path, Some(&token), None).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["changes"], json!([]), "{page}");
+        page
+    };
+    // Both pages hold one withheld item: the first has more behind it, the second the state.
+    let first = poll("after=2&limit=1".into()).await;
+    assert_eq!((&first["next"], &first["more"]), (&json!(3), &json!(true)));
+    assert_eq!(first.get("window"), None);
+    let second = poll("after=3&limit=1".into()).await;
+    assert_eq!(second["more"], json!(false));
+    assert_eq!(
+        second["window"],
+        json!([{"threadId": "t", "served": false, "hasTranscript": true}])
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
     );
 }
 
@@ -895,4 +964,462 @@ async fn the_prune_command_prunes_one_org_or_all(pool: PgPool) {
             b4hub::cli::Cli::try_parse_from(["b4hub", "prune", "--older-than-days", bad]).is_err()
         );
     }
+}
+
+// ---- The retention ceiling and the recount ----
+
+/// Every warning and error this test binary logs. One process-wide subscriber, since a scoped one
+/// misses events from other threads; a test reads only the lines that name its own ids.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Captured {
+    fn install() -> &'static Captured {
+        static CAPTURED: OnceLock<Captured> = OnceLock::new();
+        CAPTURED.get_or_init(|| {
+            let captured = Captured::default();
+            let writer = captured.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .flatten_event(true)
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(move || writer.clone())
+                .finish();
+            tracing::subscriber::set_global_default(subscriber)
+                .expect("nothing else in this binary sets a subscriber");
+            captured
+        })
+    }
+
+    /// The lines whose `field` is `value`.
+    fn lines(&self, field: &str, value: &str) -> Vec<Value> {
+        String::from_utf8(self.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|line| line[field] == value)
+            .collect()
+    }
+}
+
+/// A Mac whose account has synced the fixture, and a hub default that puts it at its ceiling.
+async fn mac_at_the_ceiling(admin: &Db, state: &AppState) -> (devices::Enrolled, i64) {
+    let mac = enrolled_as(admin, state, "blove", "macos").await;
+    push_fixture(state, &mac.token).await;
+    let stored = stored_bytes(state, &mac).await;
+    assert!(stored > 0);
+    set_ceiling(admin, stored).await;
+    (mac, stored)
+}
+
+async fn set_ceiling(admin: &Db, bytes: i64) {
+    let limit = Allowance::Limit(u64::try_from(bytes).unwrap());
+    entitlements::set_default(admin, STORAGE_RETAINED_BYTES, Some(limit))
+        .await
+        .unwrap();
+}
+
+async fn stored_bytes(state: &AppState, device: &devices::Enrolled) -> i64 {
+    usage::usage(&state.db, device.org_id, device.user_id)
+        .await
+        .unwrap()
+        .stored_bytes
+}
+
+/// Posts `body` to `/v1/changes` as it is, with `extra` headers, and keeps the answer's headers.
+async fn post_changes(
+    state: &AppState,
+    token: &str,
+    extra: &[(&str, &str)],
+    body: &str,
+) -> (StatusCode, HeaderMap, Value) {
+    let mut request = Request::post("/v1/changes")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json");
+    for (name, value) in extra {
+        request = request.header(*name, *value);
+    }
+    let response = serve::router(state.clone())
+        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let (status, headers) = (response.status(), response.headers().clone());
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    (status, headers, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[sqlx::test(migrations = false)]
+async fn at_ceiling_push_is_refused_before_the_body_is_read(pool: PgPool) {
+    let (admin, state) = migrated(&pool).await;
+    let (mac, stored) = mac_at_the_ceiling(&admin, &state).await;
+
+    set_ceiling(&admin, stored + 1).await;
+    let (status, _, body) = post_changes(&state, &mac.token, &[], "not json").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(error_code(&body), "invalid_request");
+
+    set_ceiling(&admin, stored).await;
+    let (status, _, body) = post_changes(&state, &mac.token, &[], "not json").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(error_code(&body), "storage_ceiling");
+}
+
+#[sqlx::test(migrations = false)]
+async fn ceiling_refusal_carries_the_hint_and_numbers(pool: PgPool) {
+    let (admin, state) = migrated(&pool).await;
+    let (mac, stored) = mac_at_the_ceiling(&admin, &state).await;
+    set_ceiling(&admin, stored - 1).await;
+
+    let push = push_body(&[small_change(18, "conn-new")]);
+    let (status, headers, body) = post_changes(&state, &mac.token, &[], &push).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(headers[header::RETRY_AFTER], "3600");
+    assert_eq!(body["error"]["kind"], "request_error");
+    assert_eq!(
+        body["error"]["details"],
+        json!({
+            "code": "storage_ceiling",
+            "storedBytes": stored,
+            "ceilingBytes": stored - 1,
+            "retryAfterMs": 3_600_000,
+        })
+    );
+    assert_eq!(stored_bytes(&state, &mac).await, stored);
+}
+
+#[sqlx::test(migrations = false)]
+async fn earlier_refusals_win_over_the_ceiling(pool: PgPool) {
+    let (admin, state) = migrated(&pool).await;
+    let (mac, _) = mac_at_the_ceiling(&admin, &state).await;
+
+    let (status, _, body) = post_changes(&state, "not-a-token", &[], "not json").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let protocol = [("B4-Protocol", "x")];
+    let (status, _, body) = post_changes(&state, &mac.token, &protocol, "not json").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    state.maintenance.set(Some(Maintenance::read_only(None)));
+    let (status, _, body) = post_changes(&state, &mac.token, &[], "not json").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(error_code(&body), "maintenance");
+}
+
+#[sqlx::test(migrations = false)]
+async fn phone_and_pull_and_snapshot_are_unaffected_at_the_ceiling(pool: PgPool) {
+    let (admin, state) = migrated(&pool).await;
+    let (mac, _) = mac_at_the_ceiling(&admin, &state).await;
+    let phone = enrolled_as(&admin, &state, "blove", "ios").await;
+    assert_eq!(phone.user_id, mac.user_id);
+
+    // A title, which both may write, later than the fixture's own edit of it.
+    let wall = 1_999_999_999_999_i64;
+    let push = json!({"changes": [{
+        "deviceSeq": 1, "wall": wall, "hlc": format!("{wall:012x}-0000-phone"),
+        "table": "threads", "rowId": "thread-1", "op": "update", "column": "title",
+        "value": "From the phone",
+    }]})
+    .to_string();
+    let (status, _, body) = post_changes(&state, &mac.token, &[], &push).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, _, body) = post_changes(&state, &phone.token, &[], &push).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"acceptedThrough": 1}));
+
+    for token in [&mac.token, &phone.token] {
+        let (status, page) = send(&state, "GET", "/v1/changes", Some(token), None).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["changes"].as_array().unwrap().len(), 18);
+        let (status, snapshot) = send(&state, "GET", "/v1/snapshot", Some(token), None).await;
+        assert_eq!(status, StatusCode::OK, "{snapshot}");
+        assert!(snapshot["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|change| change["value"]["title"] == "From the phone"));
+    }
+}
+
+#[test]
+fn ceiling_refusals_log_once_an_hour() {
+    let log = CeilingLog::default();
+    let (user, t0) = (Uuid::from_u128(1), Instant::now());
+    assert!(log.should_log(user, t0));
+    assert!(!log.should_log(user, t0 + Duration::from_secs(3599)));
+    assert!(log.should_log(user, t0 + Duration::from_secs(3600)));
+    assert!(log.should_log(Uuid::from_u128(2), t0)); // another user is independent
+}
+
+#[sqlx::test(migrations = false)]
+async fn repeated_refusals_log_one_line_of_ids_and_numbers(pool: PgPool) {
+    let logs = Captured::install();
+    let (admin, state) = migrated(&pool).await;
+    let (mac, stored) = mac_at_the_ceiling(&admin, &state).await;
+    let user = mac.user_id.to_string();
+    assert_eq!(logs.lines("user", &user), Vec::<Value>::new());
+
+    for _ in 0..3 {
+        let (status, _, _) = post_changes(&state, &mac.token, &[], "secret-body").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    let lines = logs.lines("user", &user);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let mut line = lines[0].as_object().unwrap().clone();
+    for added in ["timestamp", "target", "message", "span", "spans"] {
+        line.remove(added);
+    }
+    assert_eq!(
+        Value::Object(line),
+        json!({
+            "level": "WARN",
+            "org": mac.org_id.to_string(),
+            "user": user,
+            "device": mac.device_id.to_string(),
+            "stored_bytes": stored,
+            "ceiling": stored,
+        })
+    );
+}
+
+/// The ceiling is reached while a push waits for the org's lock: the early check has let it
+/// through, the locked one refuses it, and that refusal shares the early check's log limit.
+#[sqlx::test(migrations = false)]
+async fn a_refusal_under_the_lock_is_logged_through_the_same_limit(pool: PgPool) {
+    let logs = Captured::install();
+    let (admin, state) = migrated(&pool).await;
+    let (mac, stored) = mac_at_the_ceiling(&admin, &state).await;
+    set_ceiling(&admin, stored + 1).await;
+
+    let mut holder = state.db.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('b4hub.changes:' || $1, 0))")
+        .bind(mac.org_id.to_string())
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let pushing = tokio::spawn({
+        let (state, token) = (state.clone(), mac.token.clone());
+        let push = push_body(&[small_change(18, "conn-late")]);
+        async move { post_changes(&state, &token, &[], &push).await }
+    });
+    let started = Instant::now();
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if waiting {
+            break;
+        }
+        assert!(!pushing.is_finished(), "the push ran without the org lock");
+        assert!(started.elapsed() < Duration::from_secs(10), "never waited");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    set_ceiling(&admin, stored).await;
+    holder.commit().await.unwrap();
+
+    let (status, headers, body) = pushing.await.unwrap();
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(error_code(&body), "storage_ceiling");
+    assert_eq!(headers[header::RETRY_AFTER], "3600");
+    let user = mac.user_id.to_string();
+    let lines = logs.lines("user", &user);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["ceiling"], stored);
+
+    // The next one is refused early, within the hour: no second line.
+    let (status, _, _) = post_changes(&state, &mac.token, &[], "not json").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(logs.lines("user", &user).len(), 1);
+}
+
+/// Sets a wrong recorded number for the user, as the superuser.
+async fn drift(pool: &PgPool, user_id: Uuid, bytes: i64) {
+    let changed = sqlx::query("UPDATE user_usage SET stored_bytes = $2 WHERE user_id = $1")
+        .bind(user_id)
+        .bind(bytes)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+}
+
+/// Runs the maintenance loop's first pass until `done`, then stops it.
+async fn one_pass(state: &AppState, mut done: impl AsyncFnMut() -> bool) {
+    let task = tokio::spawn(serve::prune_loop(
+        state.db.clone(),
+        Duration::from_secs(86_400),
+        Duration::from_secs(20),
+        Duration::from_secs(3600),
+        state.shutdown.clone(),
+    ));
+    let started = Instant::now();
+    while !done().await {
+        assert!(started.elapsed() < Duration::from_secs(10), "never done");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    state.shutdown.trigger();
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("the loop stops on shutdown")
+        .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn maintenance_pass_recounts_and_corrects(pool: PgPool) {
+    let logs = Captured::install();
+    let (admin, state) = migrated(&pool).await;
+    let mac = enrolled_as(&admin, &state, "blove", "macos").await;
+    let right = enrolled_as(&admin, &state, "ada", "macos").await;
+    push_fixture(&state, &mac.token).await;
+    push_fixture(&state, &right.token).await;
+    let stored = stored_bytes(&state, &mac).await;
+    drift(&pool, mac.user_id, 7).await;
+
+    let read = async |device: &devices::Enrolled| {
+        usage::usage(&state.db, device.org_id, device.user_id)
+            .await
+            .unwrap()
+    };
+    assert_eq!(read(&mac).await.recounted_at, None);
+    let user = mac.user_id.to_string();
+    one_pass(&state, async || !logs.lines("user", &user).is_empty()).await;
+
+    let after = read(&mac).await;
+    assert_eq!(after.stored_bytes, stored);
+    assert!(after.recounted_at.is_some_and(|at| at.ends_with('Z')));
+    assert!(read(&right).await.recounted_at.is_some());
+
+    let lines = logs.lines("user", &user);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["level"], "WARN");
+    assert_eq!(lines[0]["org"], "cacheplane");
+    assert_eq!(
+        (&lines[0]["recorded"], &lines[0]["actual"]),
+        (&json!(7), &json!(stored))
+    );
+    // A number that was right is not reported.
+    let right = right.user_id.to_string();
+    assert_eq!(logs.lines("user", &right), Vec::<Value>::new());
+}
+
+#[sqlx::test(migrations = false)]
+async fn maintenance_pass_recomputes_every_orgs_window(pool: PgPool) {
+    let logs = Captured::install();
+    let (admin, state) = migrated(&pool).await;
+    let mut users = Vec::new();
+    for org in ["window-a", "window-b"] {
+        let seeded = orgs::seed(&admin, org, org, org, org, &format!("{org}@example.test"))
+            .await
+            .unwrap();
+        let ttl = Duration::from_secs(600);
+        let code = devices::create_enrollment_code(&admin, seeded.org_id, seeded.user_id, ttl)
+            .await
+            .unwrap();
+        let mac = devices::redeem(&state.db, &code, "Mac", "macos")
+            .await
+            .unwrap();
+        push_fixture(&state, &mac.token).await;
+        users.push((org, mac.org_id, mac.user_id));
+    }
+    let bytes = async |org: Uuid, user: Uuid| {
+        let numbers = window::numbers(&state.db, org, user).await.unwrap();
+        assert_eq!(numbers.len(), 1);
+        numbers[0].clone()
+    };
+    let right = bytes(users[0].1, users[0].2).await;
+    // One org's thread has a wrong size, and the other's no row, as after migration 0028.
+    for (statement, org) in [
+        (
+            "UPDATE thread_window SET transcript_bytes = 7 WHERE org_id = $1",
+            users[0].1,
+        ),
+        ("DELETE FROM thread_window WHERE org_id = $1", users[1].1),
+    ] {
+        let changed = sqlx::query(statement)
+            .bind(org)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+    }
+
+    let lines = |user: Uuid| logs.lines("user", &user.to_string());
+    one_pass(&state, async || {
+        users.iter().all(|(_, _, user)| !lines(*user).is_empty())
+    })
+    .await;
+    for ((slug, org, user), recorded) in users.into_iter().zip([7, 0]) {
+        let numbers = bytes(org, user).await;
+        let actual = numbers.transcript_bytes;
+        assert!(actual > 7);
+        assert_eq!(numbers.last_activity, right.last_activity);
+        let lines = lines(user);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["level"], "WARN");
+        assert_eq!(lines[0]["org"], slug);
+        assert_eq!(lines[0]["thread"], right.thread_id);
+        assert_eq!(
+            (&lines[0]["recorded"], &lines[0]["actual"]),
+            (&json!(recorded), &json!(actual))
+        );
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_failed_recount_is_logged_and_the_next_org_still_recounted(pool: PgPool) {
+    let logs = Captured::install();
+    let (admin, state) = migrated(&pool).await;
+    let mut macs = Vec::new();
+    for org in ["recount-a", "recount-b"] {
+        let seeded = orgs::seed(&admin, org, org, org, org, &format!("{org}@example.test"))
+            .await
+            .unwrap();
+        let ttl = Duration::from_secs(600);
+        let code = devices::create_enrollment_code(&admin, seeded.org_id, seeded.user_id, ttl)
+            .await
+            .unwrap();
+        let mac = devices::redeem(&state.db, &code, "Mac", "macos")
+            .await
+            .unwrap();
+        push_fixture(&state, &mac.token).await;
+        macs.push((org, mac));
+    }
+    // Fail whichever org the loop visits first, so the other one proves it went on.
+    let (failing, _) = orgs::list(&state.db).await.unwrap()[0].clone();
+    sqlx::raw_sql(&format!(
+        "CREATE FUNCTION refuse_recount() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; \
+         CREATE TRIGGER refuse_recount BEFORE UPDATE ON user_usage FOR EACH ROW \
+             WHEN (NEW.org_id = '{failing}') EXECUTE FUNCTION refuse_recount();"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (slug, broken) = macs.iter().find(|(_, mac)| mac.org_id == failing).unwrap();
+    let (_, healthy) = macs.iter().find(|(_, mac)| mac.org_id != failing).unwrap();
+
+    let recounted = async |device: &devices::Enrolled| {
+        usage::usage(&state.db, device.org_id, device.user_id)
+            .await
+            .unwrap()
+            .recounted_at
+            .is_some()
+    };
+    one_pass(&state, async || recounted(healthy).await).await;
+    assert!(!recounted(broken).await);
+    let lines = logs.lines("org", slug);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["level"], "ERROR");
 }

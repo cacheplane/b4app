@@ -64,6 +64,7 @@ async fn every_sync_http_entry_refuses_old_clients_before_body_or_data(pool: PgP
         ("POST", "/v1/changes"),
         ("GET", "/v1/changes?after=0&wait=0"),
         ("GET", "/v1/snapshot"),
+        ("GET", "/v1/threads/thread-1/transcript"),
     ] {
         for protocol in [None, Some("1"), Some("2"), Some("bad")] {
             let mut request = Request::builder()
@@ -93,6 +94,12 @@ async fn every_sync_http_entry_refuses_old_clients_before_body_or_data(pool: PgP
             // replace normal body validation. Old POST must refuse before this malformed body.
             let expected = if protocol == Some("2") && method == "GET" {
                 StatusCode::OK
+            } else {
+                expected
+            };
+            // This user has no thread, which only an admitted client is told.
+            let expected = if expected == StatusCode::OK && path.ends_with("/transcript") {
+                StatusCode::NOT_FOUND
             } else {
                 expected
             };

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Synchronization
 import Testing
@@ -1599,5 +1600,237 @@ extension MirrorTransportTests {
     #expect(read?.code == .unsupportedCapability)
     #expect(copy?.code == .unsupportedCapability)
     await client.close()
+  }
+}
+
+// MARK: - A thread whose history is on its Mac
+
+/// A page of `count` items as its Mac encodes it, with their sequences from `first`.
+private func historyPage(
+  _ count: Int, from first: Int = 1, text: String = "older", next: Int? = nil
+) throws
+  -> (page: ThreadHistoryPage, bytes: Data)
+{
+  let items = (first..<first + count).map {
+    agent("old-\($0)", native: "native-old-\($0)", turnId: "turn-1", text: text, sequence: $0)
+  }
+  let page = ThreadHistoryPage(items: items, next: next)
+  return (page, try JSONCoding.encoder.encode(page))
+}
+
+private func sha256(_ bytes: Data) -> String {
+  SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+}
+
+/// The Mac's side of `thread.history`: hands over each request, and answers it.
+private struct HistoryMac {
+  let socket: FakeHubLinkSocket
+
+  func next() async throws -> (id: String, params: ThreadHistoryChunk.Params) {
+    while true {
+      let command = try await RelayHarness.nextCommand(socket)
+      if case .command(let id, .threadHistory, let params, _, _) = command {
+        return (id, try params.decode(ThreadHistoryChunk.Params.self))
+      }
+    }
+  }
+
+  /// Answers with `size` of `bytes` from `offset`.
+  func answer(_ id: String, _ bytes: Data, offset: Int, size: Int, digest: String? = nil) throws {
+    let answer = ThreadHistoryChunk.Result(
+      total: bytes.count, offset: offset,
+      chunk: bytes.dropFirst(offset).prefix(size).base64EncodedString(), digest: digest ?? sha256(bytes))
+    socket.deliver(.reply(id: id, result: try JSONValue(encoding: answer)))
+  }
+
+  func refuse(_ id: String, _ code: ErrorCode, _ details: JSONValue? = nil) {
+    socket.deliver(.reply(id: id, error: RelayWireError(code, "Refused.", details: details)))
+  }
+
+  var requests: Int { RelayHarness.commands(socket).count }
+}
+
+extension MirrorTransportTests {
+  /// thread-1 withheld by the hub, and a client over a relay.
+  private func withheldThread() async throws -> (MirrorStore, WorkspaceClient, HistoryMac, RelayHarness) {
+    let (store, h, socket) = try await relayedMirror()
+    try store.applyWindow([WindowEntry(threadId: "thread-1", served: false, hasTranscript: true)])
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))
+    _ = try await client.ready()
+    return (store, client, HistoryMac(socket: socket), h)
+  }
+
+  private func readHistory(
+    _ client: WorkspaceClient, before: Int? = nil
+  ) -> Task<
+    ThreadHistoryPage, any Error
+  > {
+    Task { try await client.request(ThreadHistory.self, .init(threadId: "thread-1", before: before)) }
+  }
+
+  @Test func readReportsTheHistoryState() async throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(try fixtureAsStored())
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0"))
+    _ = try await client.ready()
+    func read() async throws -> ThreadRead.Result {
+      try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+    }
+    let local = try await read()
+    #expect(local.history == .local && local.items.count == 4)
+
+    try store.applyWindow([WindowEntry(threadId: "thread-1", served: false, hasTranscript: true)])
+    let withheld = try await read()
+    #expect(withheld.history == .onMac && withheld.items == [] && withheld.turns.count == 2)
+    let peeked = try await client.peekThread(id: "thread-1", scope: .init(itemLimit: 5))
+    #expect(peeked.history == .onMac)
+
+    try store.applyWindow([WindowEntry(threadId: "thread-1", served: true, hasTranscript: true)])
+    #expect(try await read().history == .loading)
+    await client.close()
+  }
+
+  @Test func aWithheldThreadThatNeverHadMessagesIsNotOnTheMac() async throws {
+    let (store, h, _) = try await relayedMirror()
+    try store.applyWindow([
+      WindowEntry(threadId: "thread-1", served: false, hasTranscript: false),
+      WindowEntry(threadId: "thread-2", served: false, hasTranscript: false),
+    ])
+    #expect(try store.historyState(threadId: "thread-2") == .local)
+    // The flag is as old as the withdrawal; this thread has turns, so it has had messages since.
+    #expect(try store.historyState(threadId: "thread-1") == .onMac)
+    await h.relay.stop()
+  }
+
+  @Test func historyAssemblesChunks() async throws {
+    let (store, client, mac, h) = try await withheldThread()
+    let (page, bytes) = try historyPage(6, from: 4, next: 4)
+    let size = bytes.count / 3 + 1
+    let read = readHistory(client, before: 10)
+    for index in 0..<3 {
+      let request = try await mac.next()
+      #expect(
+        request.params
+          == .init(
+            threadId: "thread-1", before: 10, offset: index * size, digest: index == 0 ? nil : sha256(bytes)))
+      // One at a time: the next chunk is not asked for before this one is answered.
+      #expect(mac.requests == index + 1)
+      try mac.answer(request.id, bytes, offset: index * size, size: size)
+    }
+    #expect(try await read.value == page)
+    #expect(try store.items(threadId: "thread-1").isEmpty)
+    await client.close()
+    await h.relay.stop()
+  }
+
+  @Test func historyIsNeverWrittenToTheMirror() async throws {
+    let (store, client, mac, h) = try await withheldThread()
+    let before = try store.rowCount("displayItems")
+    store.recordStatements()
+    let (page, bytes) = try historyPage(2)
+    let read = readHistory(client)
+    try mac.answer(try await mac.next().id, bytes, offset: 0, size: bytes.count)
+    #expect(try await read.value == page)
+    #expect(store.recordedStatements().isEmpty)
+    #expect(try store.items(threadId: "thread-1").isEmpty)
+    #expect(try store.rowCount("displayItems") == before)
+    await client.close()
+    await h.relay.stop()
+  }
+
+  /// The page changed between two chunks, to one of the same length: the chunks are never joined.
+  @Test func aPageThatChangesIsReadAgainFromItsStart() async throws {
+    let (_, client, mac, h) = try await withheldThread()
+    let old = try historyPage(3, text: "aaaa").bytes
+    let (page, new) = try historyPage(3, text: "bbbb")
+    try #require(old.count == new.count)
+    let read = readHistory(client)
+    try mac.answer(try await mac.next().id, old, offset: 0, size: 100)
+    let second = try await mac.next()
+    #expect(second.params.offset == 100 && second.params.digest == sha256(old))
+    try mac.answer(second.id, new, offset: 100, size: 100)
+    let third = try await mac.next()
+    #expect(third.params.offset == 0 && third.params.digest == sha256(new))
+    try mac.answer(third.id, new, offset: 0, size: new.count)
+    #expect(try await read.value == page)
+    await client.close()
+    await h.relay.stop()
+  }
+
+  enum Upset: CaseIterable { case offsetPastTheEnd, wrongBytes, emptyChunk }
+
+  /// What names no other version begins again without one.
+  @Test(arguments: Upset.allCases)
+  func anUpsetReadBeginsAgainWithoutADigest(upset: Upset) async throws {
+    let (_, client, mac, h) = try await withheldThread()
+    let (page, bytes) = try historyPage(3)
+    let read = readHistory(client)
+    try mac.answer(try await mac.next().id, bytes, offset: 0, size: 100)
+    let second = try await mac.next()
+    switch upset {
+    case .offsetPastTheEnd:
+      mac.refuse(second.id, .protocolInvalid, ["reason": "offset_out_of_range", "total": 5, "digest": "d"])
+    case .wrongBytes:
+      let wrong = Data(repeating: 0x20, count: bytes.count)
+      try mac.answer(second.id, wrong, offset: 100, size: bytes.count, digest: sha256(bytes))
+    case .emptyChunk:
+      try mac.answer(second.id, bytes, offset: 100, size: 0)
+    }
+    let third = try await mac.next()
+    #expect(third.params == .init(threadId: "thread-1", before: nil, offset: 0))
+    try mac.answer(third.id, bytes, offset: 0, size: bytes.count)
+    #expect(try await read.value == page)
+    await client.close()
+    await h.relay.stop()
+  }
+
+  @Test func aPageThatKeepsChangingFailsAfterThreeRestarts() async throws {
+    let (_, client, mac, h) = try await withheldThread()
+    let read = readHistory(client)
+    // The first answer, then one from another version for each of the three restarts, and the last straw.
+    for version in 0..<5 {
+      let bytes = try historyPage(3, text: "version \(version)").bytes
+      try mac.answer(try await mac.next().id, bytes, offset: 0, size: 100)
+    }
+    let error = await #expect(throws: WorkspaceError.self) { try await read.value }
+    #expect(error?.code == .relayTimeout)
+    #expect(mac.requests == 5)
+    await client.close()
+    await h.relay.stop()
+  }
+
+  @Test func anOfflineMacSurfacesDeviceOffline() async throws {
+    let (_, client, mac, h) = try await withheldThread()
+    let read = readHistory(client)
+    mac.refuse(try await mac.next().id, .deviceOffline)
+    let error = await #expect(throws: WorkspaceError.self) { try await read.value }
+    #expect(error?.code == .deviceOffline)
+    #expect(mac.requests == 1)
+    await client.close()
+    await h.relay.stop()
+  }
+
+  @Test func anOlderMacSurfacesUnsupported() async throws {
+    let (_, client, mac, h) = try await withheldThread()
+    let read = readHistory(client)
+    mac.refuse(try await mac.next().id, .unsupportedCapability, ["reason": "unknown_method"])
+    let error = await #expect(throws: WorkspaceError.self) { try await read.value }
+    #expect(error?.code == .unsupportedCapability && error?.details?["reason"] == "unknown_method")
+    #expect(mac.requests == 1)
+    await client.close()
+    await h.relay.stop()
+  }
+
+  /// The largest reply the Mac sends, as the hub passes it on, fits what the phone's socket takes in
+  /// (`URLSessionHubLinkConnection`: 1 MiB). Question marks give the most slashes, which JSON escapes.
+  @Test func aFullChunkFitsThePhonesSocket() throws {
+    let answer = ThreadHistoryChunk.Result(
+      total: Int.max, offset: Int.max,
+      chunk: Data(repeating: UInt8(ascii: "?"), count: ThreadHistoryChunk.chunkBytes).base64EncodedString(),
+      digest: String(repeating: "f", count: 64))
+    let frame = RelayMessage.reply(id: UUID().uuidString, result: try JSONValue(encoding: answer))
+    let size = try JSONEncoder().encode(frame).count
+    #expect(size > 200_000 && size <= RelayLimits.hostFrameMax)
+    #expect(RelayLimits.hostFrameMax < 1_048_576)
   }
 }

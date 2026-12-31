@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 use axum::http::StatusCode;
 use b4hub::instances::InstancesState;
 use b4hub::relay::{close_code, rfc3339_millis, WallClock};
+use b4hub::signals;
 use b4hub_core::relay::{RelayMessage, RelayMethod, Role};
 use b4hub_db::accounts::{self, DeviceSpec, Identity, Principal};
 use b4hub_db::devices::{self, Platform};
@@ -816,12 +817,13 @@ async fn revoking_an_offline_mac_updates_the_phones_list(pool: PgPool) {
 
 const QUIET: Duration = Duration::from_millis(300);
 
-const METHODS: [RelayMethod; 6] = [
+const METHODS: [RelayMethod; 7] = [
     RelayMethod::TurnSend,
     RelayMethod::TurnInterrupt,
     RelayMethod::RequestRespond,
     RelayMethod::ThreadStart,
     RelayMethod::TurnLookup,
+    RelayMethod::ThreadHistory,
     RelayMethod::BackgroundTaskStop,
 ];
 
@@ -839,6 +841,7 @@ fn params_for(method: RelayMethod) -> Value {
             "text": "start here",
         }),
         RelayMethod::TurnLookup => json!({"operationId": "op-1", "threadId": "thread-1"}),
+        RelayMethod::ThreadHistory => json!({"threadId": "thread-1", "before": null, "offset": 0}),
         RelayMethod::BackgroundTaskStop => json!({"taskId": "task-1"}),
         RelayMethod::EnvironmentCreate
         | RelayMethod::EnvironmentUpdate
@@ -1190,6 +1193,83 @@ async fn send_is_never_held(pool: PgPool) {
             (method.as_str(), "device_offline")
         );
     }
+    assert_eq!(world.hub.state.relay.held(world.mac_id), 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn history_is_routed_to_the_threads_owner_and_answered(pool: PgPool) {
+    let world = World::new(spawn_hub(&pool).await).await;
+    // Another Mac of the same user, which does not own the thread.
+    let (other_token, _) = world.hub.enroll(&world.blove, "macos", "Other Mac").await;
+    let mut other_mac = FakeDevice::ready(world.hub.addr, &other_token).await.0;
+    let mut mac = world.mac().await;
+    let mut phone = world.phone().await;
+
+    let params = json!({"threadId": "thread-1", "before": 42, "offset": 65_536});
+    phone
+        .command("history-1", RelayMethod::ThreadHistory, params.clone())
+        .await;
+    let (id, method, got, ..) = mac.expect_command().await;
+    assert_eq!(
+        (id.as_str(), method, got),
+        ("history-1", RelayMethod::ThreadHistory, params)
+    );
+
+    // The hub does not interpret the result: whatever the Mac says arrives as it was.
+    let result = json!({"chunk": "eyJpdGVtcyI6W119", "next": null, "unknown": {"kept": [1, "2"]}});
+    mac.reply("history-1", result.clone()).await;
+    assert_eq!(
+        phone.expect_reply().await,
+        ("history-1".to_string(), Some(result), None)
+    );
+    other_mac.expect_quiet(QUIET).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn history_for_a_thread_of_another_user_is_not_found(pool: PgPool) {
+    let world = World::new(spawn_hub(&pool).await).await;
+    let hub = &world.hub;
+    let colleague = hub.user("cacheplane", "colleague").await;
+    let (their_token, their_mac_id) = hub.enroll(&colleague, "macos", "Their Mac").await;
+    hub.seed_thread(&colleague, their_mac_id, "their-thread")
+        .await;
+    let mut their_mac = FakeDevice::ready(hub.addr, &their_token).await.0;
+    let mut phone = world.phone().await;
+
+    phone
+        .command(
+            "history-1",
+            RelayMethod::ThreadHistory,
+            json!({"threadId": "their-thread", "before": null, "offset": 0}),
+        )
+        .await;
+    let (id, error) = phone.expect_refusal().await;
+    assert_eq!(
+        (id.as_str(), error.code.as_str()),
+        ("history-1", "not_found")
+    );
+    their_mac.expect_quiet(QUIET).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn history_is_not_held_for_an_offline_owner(pool: PgPool) {
+    let world = World::new(spawn_hub(&pool).await).await;
+    // Seen a moment ago, well inside the hold window.
+    world.mac_flaps().await;
+    let mut phone = world.phone().await;
+
+    phone
+        .command(
+            "history-1",
+            RelayMethod::ThreadHistory,
+            params_for(RelayMethod::ThreadHistory),
+        )
+        .await;
+    let (id, error) = phone.expect_refusal().await;
+    assert_eq!(
+        (id.as_str(), error.code.as_str()),
+        ("history-1", "device_offline")
+    );
     assert_eq!(world.hub.state.relay.held(world.mac_id), 0);
 }
 
@@ -1754,15 +1834,25 @@ async fn a_started_thread_is_routable_before_its_row_arrives(pool: PgPool) {
     assert_eq!(phone.expect_reply().await.0, "send-2");
 }
 
+/// [`burst_of`] with `turn.interrupt`, which only the device's own limit counts.
+async fn burst(phone: &mut FakeDevice, prefix: &str, count: usize) -> (usize, u64) {
+    burst_of(phone, RelayMethod::TurnInterrupt, prefix, count).await
+}
+
 /// Sends `count` commands to a thread that does not exist (so each is answered `not_found`, the
 /// lookup running after the limits) and returns how many of them were `rate_limited`, with the
 /// largest `retryAfterMs` among those.
-async fn burst(phone: &mut FakeDevice, prefix: &str, count: usize) -> (usize, u64) {
+async fn burst_of(
+    phone: &mut FakeDevice,
+    method: RelayMethod,
+    prefix: &str,
+    count: usize,
+) -> (usize, u64) {
     for n in 0..count {
         phone
             .command(
                 &format!("{prefix}-{n}"),
-                RelayMethod::TurnInterrupt,
+                method,
                 json!({"threadId": "missing"}),
             )
             .await;
@@ -1807,6 +1897,42 @@ async fn sixty_one_commands_in_a_minute_are_limited(pool: PgPool) {
     assert_eq!(burst(&mut phone, "d", 1).await, (1, 10_000));
     clock.advance(Duration::from_millis(10_005)).await;
     assert_eq!(burst(&mut phone, "e", 1).await, (0, 0));
+}
+
+#[sqlx::test(migrations = false)]
+async fn history_has_its_own_rate(pool: PgPool) {
+    let world = World::new(spawn_hub_paused(&pool).await).await;
+    let clock = pause_clock();
+    let mut phone = world.phone().await;
+    let history = RelayMethod::ThreadHistory;
+
+    // A hundred at one moment, twenty at a time to stay under the link's in-flight cap: past both
+    // the general minute (60) and its burst (20), and every one is admitted.
+    for round in 0..5 {
+        let prefix = format!("a{round}");
+        assert_eq!(burst_of(&mut phone, history, &prefix, 20).await, (0, 0));
+    }
+    // None of them was counted against the sends, which keep their own twenty.
+    let (limited, _) = burst_of(&mut phone, RelayMethod::TurnSend, "send", 21).await;
+    assert_eq!(limited, 1);
+
+    // Nor do the sends spend history's: five hundred more make six hundred, and the 601st waits
+    // for the first to be a minute old.
+    for round in 0..25 {
+        let prefix = format!("b{round}");
+        assert_eq!(burst_of(&mut phone, history, &prefix, 20).await, (0, 0));
+    }
+    assert_eq!(burst_of(&mut phone, history, "c", 1).await, (1, 60_000));
+    // The limit is the device's: the user's other phone has its own.
+    let (mut other, _) = second_phone(&world).await;
+    assert_eq!(burst_of(&mut other, history, "d", 1).await, (0, 0));
+
+    for _ in 0..3 {
+        clock
+            .advance_alive(Duration::from_secs(20), &mut [&mut phone])
+            .await;
+    }
+    assert_eq!(burst_of(&mut phone, history, "e", 1).await, (0, 0));
 }
 
 #[sqlx::test(migrations = false)]
@@ -2748,6 +2874,43 @@ async fn a_message_past_the_wire_cap_ends_only_that_connection(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn history_works_in_maintenance_mode(pool: PgPool) {
+    use b4hub_db::settings::{self, Maintenance};
+
+    let world = World::new(spawn_hub(&pool).await).await;
+    tokio::spawn(b4hub::maintenance::poll_loop(
+        world.hub.state.db.clone(),
+        world.hub.state.maintenance.clone(),
+        Duration::from_millis(50),
+        world.hub.state.shutdown.clone(),
+    ));
+    let mut mac = world.mac().await;
+    let mut phone = world.phone().await;
+    settings::set_maintenance(&world.hub.admin, Some(&Maintenance::read_only(None)))
+        .await
+        .unwrap();
+    eventually("the hub to see the switch", || async {
+        world.hub.state.maintenance.current().map(|_| ())
+    })
+    .await;
+
+    phone
+        .command(
+            "history-1",
+            RelayMethod::ThreadHistory,
+            params_for(RelayMethod::ThreadHistory),
+        )
+        .await;
+    assert_eq!(mac.expect_command().await.0, "history-1");
+    mac.reply("history-1", json!({"items": []})).await;
+    assert_eq!(
+        phone.expect_reply().await,
+        ("history-1".to_string(), Some(json!({"items": []})), None)
+    );
+    world.hub.state.shutdown.trigger();
+}
+
+#[sqlx::test(migrations = false)]
 async fn maintenance_refuses_link_writes_and_keeps_reads(pool: PgPool) {
     use b4hub_db::settings::{self, Maintenance};
 
@@ -3029,4 +3192,86 @@ async fn removal_drops_only_the_selected_same_name_phones_live_watch(pool: PgPoo
     assert_eq!(from.unwrap().device_id, peer_id);
     mac.reply(&id, json!({})).await;
     assert_eq!(peer.expect_reply().await.0, "remaining");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_suspended_account_cannot_open_a_link(pool: PgPool) {
+    let hub = spawn_hub(&pool).await;
+    let blove = hub.user("cacheplane", "blove").await;
+    let (token, mac_id) = hub.enroll(&blove, "macos", "Mac").await;
+    accounts::suspend_user(&hub.admin, blove.org_id, blove.user_id, "abuse")
+        .await
+        .unwrap();
+    let refused = FakeDevice::try_connect(hub.addr, Some(&token), None)
+        .await
+        .err()
+        .expect("no socket for a suspended account");
+    assert_eq!(refused.status, 403, "{refused:?}");
+    assert_eq!(refused.code(), "account_suspended");
+    assert!(!hub.state.relay.online(mac_id));
+}
+
+#[sqlx::test(migrations = false)]
+async fn suspending_closes_the_open_link_with_a_retryable_close(pool: PgPool) {
+    let hub = spawn_hub(&pool).await;
+    let blove = hub.user("cacheplane", "blove").await;
+    let (mac_token, mac_id) = hub.enroll(&blove, "macos", "Mac").await;
+    let (phone_token, phone_id) = hub.enroll(&blove, "ios", "iPhone").await;
+    let eve = hub.user("elsewhere", "eve").await;
+    let (eve_token, eve_id) = hub.enroll(&eve, "macos", "Mac").await;
+    let (mut mac, _) = FakeDevice::ready(hub.addr, &mac_token).await;
+    let (mut phone, _) = FakeDevice::ready(hub.addr, &phone_token).await;
+    let _eve = FakeDevice::ready(hub.addr, &eve_token).await;
+
+    accounts::suspend_user(&hub.admin, blove.org_id, blove.user_id, "abuse")
+        .await
+        .unwrap();
+    let relay = &hub.state.relay;
+    assert!(signals::recheck_user(relay, &hub.state.db, blove.user_id).await);
+    for link in [&mut mac, &mut phone] {
+        let code = link.expect_close().await;
+        assert_eq!(code, close_code::SUSPENDED);
+        // The codes on which the apps stop for good (`RelayLink.ended`).
+        assert!(![4000, 4001, 4002].contains(&code));
+    }
+    eventually("the links to go", || async {
+        (!relay.online(mac_id) && !relay.online(phone_id)).then_some(())
+    })
+    .await;
+    assert!(signals::check_session(relay, &hub.state.db, &relay.handle(eve_id).unwrap()).await);
+}
+
+/// The other places that look a link's session up, such as an incoming frame, close it the same
+/// way when they find the suspension before any recheck does.
+#[sqlx::test(migrations = false)]
+async fn a_frame_from_a_suspended_account_closes_its_link_retryably(pool: PgPool) {
+    let hub = spawn_hub(&pool).await;
+    let blove = hub.user("cacheplane", "blove").await;
+    let (token, _) = hub.enroll(&blove, "macos", "Mac").await;
+    let (mut mac, _) = FakeDevice::ready(hub.addr, &token).await;
+    accounts::suspend_org(&hub.admin, blove.org_id, "unpaid")
+        .await
+        .unwrap();
+    mac.send(&RelayMessage::Ping).await;
+    assert_eq!(mac.expect_close().await, close_code::SUSPENDED);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_resumed_account_can_link_again(pool: PgPool) {
+    let hub = spawn_hub(&pool).await;
+    let blove = hub.user("cacheplane", "blove").await;
+    let (token, mac_id) = hub.enroll(&blove, "macos", "Mac").await;
+    let (mut mac, _) = FakeDevice::ready(hub.addr, &token).await;
+    accounts::suspend_user(&hub.admin, blove.org_id, blove.user_id, "abuse")
+        .await
+        .unwrap();
+    signals::recheck_user(&hub.state.relay, &hub.state.db, blove.user_id).await;
+    assert_eq!(mac.expect_close().await, close_code::SUSPENDED);
+
+    accounts::resume_user(&hub.admin, blove.org_id, blove.user_id)
+        .await
+        .unwrap();
+    let (mut mac, _) = FakeDevice::ready(hub.addr, &token).await;
+    mac.ping().await;
+    assert!(hub.state.relay.online(mac_id));
 }

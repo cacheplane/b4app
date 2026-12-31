@@ -1044,3 +1044,117 @@ async fn no_secret_in_logs(pool: PgPool) {
     assert!(!text.contains("webauthn.get"), "{text}");
     assert!(!text.contains("webauthn.create"), "{text}");
 }
+
+/// The account a session answer's token belongs to.
+async fn principal(hub: &Hub, session: &Value) -> b4hub_db::devices::AuthedDevice {
+    b4hub_db::devices::authenticate(&hub.state.db, session["token"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+fn assert_suspended(answer: &Answer) {
+    assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.body);
+    assert_eq!(
+        answer.body,
+        json!({"error": {
+            "kind": "request_error",
+            "message": "this account is suspended",
+            "details": {"code": "account_suspended"},
+        }})
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_suspended_account_is_refused_403_account_suspended(pool: PgPool) {
+    let hub = hub(&pool, Signup::Open).await;
+    let mut authenticator = Authenticator::new(ORIGIN);
+    let session = sign_up(&hub, &mut authenticator).await;
+    let who = principal(&hub, &session).await;
+    accounts::suspend_user(&hub.state.db, who.org_id, who.user_id, "abuse")
+        .await
+        .unwrap();
+
+    let token = session["token"].as_str().unwrap();
+    assert_suspended(&hub.get("/v1/me", Some(token)).await);
+    let push = json!({"changes": []});
+    assert_suspended(
+        &hub.stepped("POST", "/v1/changes", Some(&push), token, None)
+            .await,
+    );
+
+    // The person can still sign in; the new token is refused like the first.
+    let again = sign_in(&hub, &mut authenticator, device("Brian's iPhone", "ios")).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert_suspended(&hub.get("/v1/me", again.body["token"].as_str()).await);
+    // An unknown token still says nothing about any account.
+    let unknown = hub.get("/v1/me", Some("unknown")).await;
+    assert_eq!(unknown.status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_resumed_account_works_with_the_same_token(pool: PgPool) {
+    let hub = hub(&pool, Signup::Open).await;
+    let session = sign_up(&hub, &mut Authenticator::new(ORIGIN)).await;
+    let token = session["token"].as_str();
+    let who = principal(&hub, &session).await;
+    accounts::suspend_org(&hub.state.db, who.org_id, "unpaid")
+        .await
+        .unwrap();
+    assert_suspended(&hub.get("/v1/me", token).await);
+
+    accounts::resume_org(&hub.state.db, who.org_id)
+        .await
+        .unwrap();
+    let me = hub.get("/v1/me", token).await;
+    assert_eq!(me.status, StatusCode::OK, "{}", me.body);
+    assert_eq!(me.body["deviceId"], session["deviceId"]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_suspended_account_cannot_be_merged_by_pairing(pool: PgPool) {
+    let hub = hub(&pool, Signup::Open).await;
+    let mac = sign_up(&hub, &mut Authenticator::new(ORIGIN)).await;
+    let phone = {
+        let begun = begin(&hub).await;
+        let attestation = Authenticator::new(ORIGIN).register(&begun["registration"]);
+        let body = finish_body(
+            &begun["ceremonyId"],
+            "attestation",
+            attestation,
+            device("iPhone", "ios"),
+        );
+        let answer = hub.post(FINISH, Some(&body)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        answer.body
+    };
+    let into = principal(&hub, &mac).await;
+    let from = principal(&hub, &phone).await;
+    let code = b4hub_db::devices::create_enrollment_code(
+        &hub.state.db,
+        into.org_id,
+        into.user_id,
+        std::time::Duration::from_secs(600),
+    )
+    .await
+    .unwrap();
+    let enroll = json!({"code": code, "deviceName": "iPhone", "platform": "ios"});
+    let token = phone["token"].as_str().unwrap();
+
+    accounts::suspend_user(&hub.state.db, from.org_id, from.user_id, "abuse")
+        .await
+        .unwrap();
+    assert_suspended(
+        &hub.stepped("POST", "/v1/enroll", Some(&enroll), token, None)
+            .await,
+    );
+
+    // Nothing was merged and the code was not spent.
+    accounts::resume_user(&hub.state.db, from.org_id, from.user_id)
+        .await
+        .unwrap();
+    let merged = hub
+        .stepped("POST", "/v1/enroll", Some(&enroll), token, None)
+        .await;
+    assert_eq!(merged.status, StatusCode::OK, "{}", merged.body);
+}

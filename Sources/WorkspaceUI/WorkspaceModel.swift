@@ -70,6 +70,8 @@ public struct ThreadDetail: Sendable, Equatable {
   public var requests: [RuntimeRequest]
   /// The thread's background tasks, sorted by `(startedAt, id)`.
   public var backgroundTasks: [BackgroundTask] = []
+  /// Where the transcript is. Unless it is `local`, no items does not mean no messages.
+  public var history: ThreadHistoryState = .local
 
   public var activeTurn: Turn? { turns.last { $0.status != .terminal } }
 
@@ -169,6 +171,17 @@ public final class WorkspaceModel {
   public private(set) var detail: ThreadDetail? {
     didSet { settle(from: oldValue) }
   }
+  /// The open thread's history as read from its Mac (`WorkspaceModel+History.swift`).
+  public internal(set) var remoteHistory: RemoteHistory = .none
+  /// The pages read, and the read that is out.
+  @ObservationIgnored var loadedHistory: LoadedHistory?
+  @ObservationIgnored var historyTask: Task<Void, Never>?
+  /// Whether the open thread's Mac was online when its history was last asked for or presence last changed.
+  @ObservationIgnored var historyMacOnline = false
+  /// The newest page is to be read again: messages may have ended on the Mac unheard since it was read.
+  @ObservationIgnored var newestHistoryOwed = false
+  /// The open thread's items whose start was heard live and whose end was not.
+  @ObservationIgnored var unfinishedItems: Set<String> = []
   /// The turn of the open thread that has just ended, while its card stands still before it closes
   /// (`CardMotion.settles`).
   private(set) var settling: String?
@@ -413,6 +426,8 @@ public final class WorkspaceModel {
       visibleReadTurnId = nil
       if selectedThreadId != oldValue {
         navigationGeneration += 1
+        forgetRemoteHistory()
+        unfinishedItems = []
         isLeavingForList = false
         if backgroundPage != nil { backgroundPage = nil }
         if let oldValue, hiddenQuestions[oldValue] != nil { hiddenQuestions[oldValue] = nil }
@@ -1673,12 +1688,15 @@ public final class WorkspaceModel {
       let requests = projectRequests(read, revision: requestRevision)
       let thread = mergingReadMarker(read.thread, markerAtStart: markerAtStart)
       let next = ThreadDetail(
-        thread: thread, turns: read.turns, items: read.items, requests: requests,
-        backgroundTasks: readBackgroundTasks(read.backgroundTasks, threadId: id))
+        thread: thread, turns: read.turns, items: transcriptItems(of: read), requests: requests,
+        backgroundTasks: readBackgroundTasks(read.backgroundTasks, threadId: id), history: read.history)
       // A reload of the open thread mid-reply keeps the text streamed so far: the next delta appends
       // to it, and only a completion or the turn's end ends it, as without the reload.
       keepStreams(from: detail, to: next)
+      let before = detail?.thread.id == id ? detail?.turns : nil
       detail = next
+      followHistory(read.history, retrying: true)
+      if let before { readHistoryIfATurnEnded(since: before) }
       if draftReadsOwed.contains(id) { reloadRemoteDraftIfIdle(threadId: id) }
       store(thread)
       resolvePendingSends(with: read.turns)
@@ -1787,8 +1805,8 @@ public final class WorkspaceModel {
     noteThreadList()
     if detail?.thread.id == id {
       let next = ThreadDetail(
-        thread: read.thread, turns: read.turns, items: read.items, requests: requests,
-        backgroundTasks: readBackgroundTasks(read.backgroundTasks, threadId: id))
+        thread: read.thread, turns: read.turns, items: transcriptItems(of: read), requests: requests,
+        backgroundTasks: readBackgroundTasks(read.backgroundTasks, threadId: id), history: read.history)
       keepStreams(from: detail, to: next)
       detail = next
     }
@@ -2154,6 +2172,13 @@ public final class WorkspaceModel {
     detail = current
   }
 
+  /// Changes the open thread's items when `threadId` is the open thread.
+  func patchItems(of threadId: String, _ change: ([DisplayItem]) -> [DisplayItem]) {
+    guard var current = detail, current.thread.id == threadId else { return }
+    current.items = change(current.items)
+    detail = current
+  }
+
   /// Re-read one thread shortly after an event about it, so its `activity` (and the open thread's
   /// turns and requests) are current. The first event opens a window; the rest join its one read.
   func scheduleRefetch(threadId: String) {
@@ -2216,12 +2241,14 @@ public final class WorkspaceModel {
       showNeighbour(
         ThreadDetail(
           thread: thread, turns: read.turns, items: read.items, requests: requests,
-          backgroundTasks: ThreadDetail.ordered(read.backgroundTasks)),
+          backgroundTasks: ThreadDetail.ordered(read.backgroundTasks), history: read.history),
         for: threadId, serial: neighbourSerial)
     }
     if !peek, var current = detail, current.thread.id == threadId, selectedThreadId == threadId {
+      let before = current.turns
       current.turns = read.turns
-      current.items = read.items
+      current.items = transcriptItems(of: read)
+      current.history = read.history
       current.requests = requests
       current.backgroundTasks = readBackgroundTasks(read.backgroundTasks, threadId: threadId)
       // No turn runs any more: a stream whose `turn.finished` never arrived does not stay live. A
@@ -2230,6 +2257,8 @@ public final class WorkspaceModel {
         streams.turnFinished()
       }
       detail = current
+      followHistory(read.history, retrying: false)
+      readHistoryIfATurnEnded(since: before)
       activeTurns[threadId] = read.turns.last { $0.status != .terminal }
       prunePendingSends()
     }
@@ -2816,6 +2845,7 @@ public final class WorkspaceModel {
     case .messageStarted, .messageCompleted, .toolStarted, .toolCompleted:
       if let item = try? event.payload["displayItem"]?.decode(DisplayItem.self) {
         current.upsert(item)
+        noteUnfinished(item, event)
         if event.kind == .messageCompleted, let nativeId = item.nativeItemId {
           streams.complete(nativeId, finalText: item.payload["text"]?.stringValue ?? "")
         }
@@ -2857,7 +2887,9 @@ public final class WorkspaceModel {
     default:
       break
     }
+    let turns = detail?.turns ?? []
     detail = current
+    readHistoryIfATurnEnded(since: turns)
     prunePendingSends()
   }
 

@@ -157,10 +157,10 @@ mod tests {
         }
     }
 
-    /// Starts collecting this thread's JSON log lines. `#[tokio::test]` drives the request on the
-    /// test thread, so every line the request produces lands in the returned buffer and nowhere
-    /// else.
-    fn json_buffer() -> (Buffer, Capture) {
+    /// Installs the process-wide subscriber. Every test that runs the middleware must do so first,
+    /// one that reads no log line too: otherwise it may be the first to reach a callsite, with no
+    /// subscriber yet, and that callsite's `Interest` can be cached as `never` for the others.
+    fn install_subscriber() {
         static INSTALLED: OnceLock<()> = OnceLock::new();
         INSTALLED.get_or_init(|| {
             let subscriber = tracing_subscriber::fmt()
@@ -173,6 +173,13 @@ mod tests {
             tracing::subscriber::set_global_default(subscriber)
                 .expect("no other test in this binary installs a global subscriber");
         });
+    }
+
+    /// Starts collecting this thread's JSON log lines. `#[tokio::test]` drives the request on the
+    /// test thread, so every line the request produces lands in the returned buffer and nowhere
+    /// else.
+    fn json_buffer() -> (Buffer, Capture) {
+        install_subscriber();
         let buffer = Buffer::default();
         SINK.with(|sink| *sink.borrow_mut() = Some(buffer.clone()));
         (buffer, Capture)
@@ -188,6 +195,7 @@ mod tests {
     }
 
     fn router() -> Router {
+        install_subscriber();
         Router::new()
             .route("/items/{id}", get(|| async { "ok" }))
             .layer(middleware::from_fn(trace_request))

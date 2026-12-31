@@ -13,7 +13,7 @@ use serde_json::Value;
 use sqlx::types::Uuid;
 
 use crate::devices::AuthedDevice;
-use crate::{Db, Result};
+use crate::{window, Db, Result};
 
 /// The clock of a row that no clocked column ever set: the earliest possible one, owned by the
 /// row's owner, so any later change of the row wins over it.
@@ -21,15 +21,48 @@ fn zero_clock(owner: Uuid) -> String {
     format!("000000000000-0000-{owner}")
 }
 
+/// The insert that stands for a row as the hub holds it: `value` is its Mac columns and `clock` the
+/// greatest clock of its columns, if any.
+pub(crate) fn synthetic_insert(
+    table: &str,
+    row_id: String,
+    owner: Uuid,
+    value: Value,
+    clock: Option<String>,
+) -> StoredChange {
+    StoredChange {
+        hub_seq: 0,
+        device_id: owner,
+        device_seq: 0,
+        wall: 0,
+        table: table.to_string(),
+        row_id,
+        op: ChangeOp::Insert,
+        column: None,
+        value: Some(value),
+        hlc: clock.unwrap_or_else(|| zero_clock(owner)),
+    }
+}
+
 /// The Mac's columns are the table's own; these are the hub's.
-const HUB_COLUMNS: &str = "{org_id,user_id,device_id,owner_device_id,deleted_at}";
+pub(crate) const HUB_COLUMNS: &str = "{org_id,user_id,device_id,owner_device_id,deleted_at}";
+
+/// True for a row `t` of `displayItems` whose thread's transcript is withheld.
+const WITHHELD_ITEM: &str = "EXISTS (SELECT 1 FROM thread_window w \
+     WHERE w.org_id = t.org_id AND w.user_id = t.user_id AND w.thread_id = t.\"threadId\" \
+           AND NOT w.served)";
 
 /// Reads `auth`'s user's state. `changes` lists every row of every synced table that is not
 /// deleted, in dependency order, as an `insert` with `hubSeq` 0, `deviceSeq` 0, `deviceId` the
 /// row's owner, `value` the Mac columns only, and `hlc` the greatest clock of the row's columns
 /// (the zero clock of its owner if none). `clocks` lists every column clock of those rows. `next`
 /// is the highest `hubSeq` the org's feed had at that instant, or its horizon if pruning has
-/// emptied the feed, so a pull from `next` is neither stale nor missing a change.
+/// emptied the feed, so a pull from `next` is neither stale nor missing a change; or the org's
+/// newest change of a thread's state (`thread_window`) if that is higher, so the pull does not
+/// report a state the snapshot already reflects.
+///
+/// The `displayItems` rows of threads whose transcript is withheld are left out, and `window`
+/// lists those threads.
 ///
 /// The user's settings row, stored as `view:<userId>`, is served under its wire id `view` (the
 /// row id, the value's `id`, and its clocks' row ids). Any other settings row of the user, and
@@ -56,13 +89,18 @@ pub async fn take_for_protocol(
         let spec = table_spec(name).expect("a synced table has a spec");
         let table = quote(spec.name);
         let key = quote(spec.key);
+        let withheld = if spec.name == "displayItems" {
+            WITHHELD_ITEM
+        } else {
+            "false"
+        };
         // Names reach SQL only from the static spec.
         let rows: Vec<(String, Uuid, Value, Option<String>)> = sqlx::query_as(&format!(
             "SELECT t.{key}, t.owner_device_id, to_jsonb(t) - '{HUB_COLUMNS}'::text[], \
                     (SELECT max(c.hlc COLLATE \"C\") FROM column_clocks c \
                      WHERE c.org_id = t.org_id AND c.\"table\" = $3 AND c.row_id = t.{key}) \
              FROM {table} t \
-             WHERE t.org_id = $1 AND t.user_id = $2 AND t.deleted_at IS NULL \
+             WHERE t.org_id = $1 AND t.user_id = $2 AND t.deleted_at IS NULL AND NOT {withheld} \
              ORDER BY t.{key} COLLATE \"C\""
         ))
         .bind(auth.org_id)
@@ -87,18 +125,7 @@ pub async fn take_for_protocol(
                     }
                 }
             }
-            changes.push(StoredChange {
-                hub_seq: 0,
-                device_id: owner,
-                device_seq: 0,
-                wall: 0,
-                table: spec.name.to_string(),
-                row_id,
-                op: ChangeOp::Insert,
-                column: None,
-                value: Some(value),
-                hlc: clock.unwrap_or_else(|| zero_clock(owner)),
-            });
+            changes.push(synthetic_insert(spec.name, row_id, owner, value, clock));
         }
 
         let table_clocks: Vec<(String, String, String)> = sqlx::query_as(&format!(
@@ -128,16 +155,20 @@ pub async fn take_for_protocol(
 
     let next: i64 = sqlx::query_scalar(
         "SELECT GREATEST(COALESCE((SELECT max(hub_seq) FROM changes WHERE org_id = $1), 0), \
-                         COALESCE((SELECT horizon FROM org_sync_horizons WHERE org_id = $1), 0))",
+                         COALESCE((SELECT horizon FROM org_sync_horizons WHERE org_id = $1), 0), \
+                         COALESCE((SELECT max(changed_seq) FROM thread_window \
+                                   WHERE org_id = $1), 0))",
     )
     .bind(auth.org_id)
     .fetch_one(&mut *tx)
     .await?;
+    let window = window::withheld_entries(&mut tx, auth.org_id, auth.user_id).await?;
     tx.commit().await?;
     Ok(Snapshot {
         changes,
         clocks,
         next,
+        window,
     })
 }
 

@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import Testing
 import WorkspaceProtocol
+import WorkspaceSync
 
 @testable import WorkspaceStorage
 
@@ -650,6 +651,35 @@ private func storedView(_ db: WorkspaceDatabase, _ column: String) throws -> Str
     #expect(try db.hubLink()?.lastError == "boom")
     try db.setHubCursor(50)
     #expect(try db.hubLink()?.cursor == 50)
+  }
+
+  /// The hub's `window` entries say which transcripts it serves the phone. They are no change to a row, so
+  /// a page that holds nothing else merges nothing and only moves the cursor.
+  @Test func windowEntriesMergeNothing() throws {
+    let db = try WorkspaceDatabase.temporary()
+    try seed(db)
+    let item = try db.insertDisplayItem(
+      DisplayItem(
+        id: "i1", threadId: "t1", role: .assistant, type: "agentMessage", payload: ["text": "Kept"],
+        sequence: 0, provenance: .live))
+    let thread = try db.thread(id: "t1")
+    let logged = try db.changes(after: 0).count
+    let window = #""window":[{"threadId":"t1","served":false,"hasTranscript":true}]"#
+    let page = try JSONCoding.decoder.decode(
+      PullResponse.self, from: Data(#"{"changes":[],"next":11,"more":false,\#(window)}"#.utf8))
+    let snapshot = try JSONCoding.decoder.decode(
+      SnapshotResponse.self, from: Data(#"{"changes":[],"clocks":[],"next":12,\#(window)}"#.utf8))
+    for (changes, next) in [(page.changes, page.next), (snapshot.changes, snapshot.next)] {
+      let applied = try db.applyRemote(
+        changes.map {
+          remote($0.deviceId, $0.hlc, $0.table, $0.rowId, $0.op, column: $0.column, value: $0.value)
+        }, ownDeviceId: mac, macDeviceIds: [mac], cursor: next)
+      #expect(applied == RemoteApplied())
+      #expect(try db.hubLink()?.cursor == next)
+    }
+    #expect(try db.thread(id: "t1") == thread)
+    #expect(try db.displayItems(threadId: "t1") == [item])
+    #expect(try db.changes(after: 0).count == logged)
   }
 
   @Test func replaySkipsAMissingParentInsteadOfFailing() throws {

@@ -466,7 +466,8 @@ For operator enrollment, run `b4hub enroll` in the admin task's `hub` container.
    `admin-shell.sh` from this revision for operator work. Verify no extra
    serving instance registers and no administrative task remains afterward.
    Confirm both serving tasks, target health, relay, readiness and
-   minimum protocol 1 before continuing.
+   minimum protocol 2 (production's since 2026-12-21,
+   [record](../docs/verification/2026-12-21-production-hub-protocol.md)) before continuing.
 4. **Verify scheduled recovery.** With Python 3 and boto3 in an authenticated
    operator environment, run `python3 Infra/scripts/hub_recovery.py prod YYYY-MM-DD`
    for the completed UTC schedule date. Use `test` for the test account.
@@ -833,3 +834,279 @@ What a rolling deploy looks like afterwards. ECS starts the new tasks first; eac
 4. The devices reconnect (their cookie names a deregistered target, so the ALB picks a live one), reach a new task, and are claimed there at once.
 
 Nothing is down at any point: each device reconnects about once per deploy, as before, and resumes from its cursor. Before D-172 the old task kept its users' claims until SIGTERM, so reconnects were refused for those 16 s and devices were offline 17 to 35 s. A task that crashes instead of draining keeps its users for up to 20 s (four heartbeats), after which the next link of each user is claimed by a live task; until then those devices see `409 relocated` and back off.
+
+### 14. Entitlements, usage, the storage ceiling and the recent window
+
+The hub counts the bytes it stores for each user and can refuse a Mac's pushes once its user reaches a ceiling ([D-424](../docs/decisions/D-424-hub-entitlements-and-metering.md)). It can also limit an account's devices to its recent transcripts ([the recent window](#the-recent-window), [D-426](../docs/decisions/D-426-hub-recent-window.md)). **Until an entitlement is set, every account is unlimited and nothing is refused or withheld.** Setting defaults is an operator action on each hub, recorded in `docs/verification/`; it is never part of a deploy.
+
+Every command below runs in the admin task's `hub` container:
+
+```bash
+Infra/scripts/admin-shell.sh $ENV hub
+```
+
+Say who you are once in that shell:
+
+```sh
+export B4HUB_OPERATOR=<your name>
+```
+
+The commands that change an assignment or a default (`entitlements assign`, `remove`, `defaults set` and `defaults clear`) refuse to run without it, or without `--operator <name>`, and record the change under that name ([the operator record](#the-operator-record)). Add `--json` to any command here to get one JSON document instead of text.
+
+**Deploying migration 0027.** Deploy it in a quiet window, on the test hub first.
+
+- It creates a trigger on each of the eleven synced tables and fills `user_usage` from their rows in one transaction, holding locks on them. The hub's reads and writes of those tables wait until it commits. How long that takes on a hosted hub's data has not been measured.
+- It waits at most 10 seconds for each lock, so a long query on one of those tables fails the migration instead of stalling sync behind it. The deploy log then shows `canceling statement due to lock timeout`. It can also deadlock with a push in flight (`deadlock detected`). Either way it rolls back whole, the migrate task fails and the deploy stops before the service is touched. Nothing retries it: once the long query has ended, dispatch the deploy again ([runbook 5](#5-deploy-a-given-digest-or-roll-back)). If PostgreSQL ends the push in a deadlock instead, that request fails and the device retries it.
+- Afterwards an image without 0027 cannot be deployed as a rollback (runbook 5).
+- From then on every insert or update of a synced row also serialises the row to measure it, twice on an update. The cost on the hosted hubs has not been measured: after the deploy, watch the `rds-cpu` alarm's metric and `elapsed_ms` on the `POST /v1/changes` lines in the hub log.
+
+**Read usage.**
+
+```sh
+b4hub usage top                              # the 20 users with the most stored bytes; --limit <n> for more
+b4hub usage show --org <slug> --user <username>
+```
+
+`top` prints `<org> <username> <bytes>` per line, largest first. `show` prints `storedBytes <n>` and `recountedAt <time>` (or `never`).
+
+**The live gate.** Pass it on a hub before setting any default there, on test first, and record it in `docs/verification/`.
+
+1. Usage for a known account matches a recount. A test account given a ceiling below its usage is refused from its Mac and still works from a phone, and raising the assignment drains the Mac's queue.
+2. That refusal, with a backlog of several megabytes on the Mac, goes through the load balancer: the Mac shows the notice, and the load balancer's 5xx count (`HTTPCode_ELB_5XX_Count`, which the `alb-5xx` alarm does not watch) stays flat. The hub answers before it has read the body, and that has only been proven in-process.
+3. The migration's lock time. `SELECT execution_time / 1e9 FROM _sqlx_migrations WHERE version = 27` is the seconds the whole migration took, its waits for locks included, so the locks were held no longer than that.
+4. `elapsed_ms` on the `POST /v1/changes` lines in the hub log, before and after the deploy.
+5. How long one `b4hub usage recount --org <slug>` takes on the largest organisation.
+
+**Required before defaults are set or accounts grow:** the recount must skip organisations recounted recently. Today every instance recounts every organisation when it starts, holding each one's push lock while it does, so every deploy makes every organisation's pushes wait once per instance. The recompute of the recent window follows each recount on the same terms, and the skip must cover it too.
+
+**Set the defaults.** They apply to every account with no assignment of its own or its org's: `storage.retainedBytes` from its next request, the two history keys when its window is next decided ([below](#the-recent-window)). Choose them from `usage top` on that hub, on test first, then on production once the owner approves. The numbers in the design (30 days, 1 GiB served, 25 GiB retained) are placeholders; do not set them unmeasured.
+
+```sh
+b4hub entitlements defaults show
+b4hub entitlements defaults set --key storage.retainedBytes --value <bytes>
+b4hub entitlements defaults clear --key storage.retainedBytes
+```
+
+`show` prints `<key> <value> <source>` for each key, where the source is `default` or, with none set, `fallback`. `storage.retainedBytes` is the ceiling; `history.servedDays` and `history.servedBytes` are the recent window. Read [the recent window](#the-recent-window) before you set either.
+
+Never edit the setting (`default_entitlements` in `hub_settings`) by hand. A malformed value is not read as unlimited: it is an error, so `GET /v1/me` and every Mac push answer 500 until it is fixed. `defaults show` fails too, which is how to check. If one key's value is malformed, `defaults set` replaces it and `defaults clear` removes it. If the whole setting is not a JSON object, both refuse and leave it as it is, and no command repairs it: the row has to be corrected in SQL as the owner role.
+
+**Change one account.**
+
+```sh
+b4hub entitlements show --org <slug> --user <username>
+b4hub entitlements assign --org <slug> --user <username> --key storage.retainedBytes \
+  --value <bytes> --expires-in-days 30 --note "<why>"
+b4hub entitlements remove --org <slug> --user <username> --key storage.retainedBytes
+```
+
+- `show` prints what applies, with its source (`user`, `org`, `default` or `fallback`), then each stored assignment, or `no assignments`. An expired one is still listed, marked `expired`, and does not apply.
+- **Without `--user`, `assign` and `remove` act on the whole organisation.** The most specific value wins, not the largest: a user's own assignment beats the org's, which beats the default, so an assignment can also lower one account.
+- `assign` replaces the subject's assignment of that key whole. Leaving out `--expires-in-days` or `--note` clears the old one.
+- For `assign` and `defaults set`, `--key` accepts only the three keys this build knows. `remove` and `defaults clear` accept any key, so one that a later build retired can be cleared; until it is, the hub logs a warning each time it resolves the account. When there was nothing to remove they change nothing, record nothing and say so: `no default was set for <key>`, or `no assignment of <key> for ...`. Then check the spelling.
+- Only these commands write assignments. They connect as the owner role; the hub's serving role can read and delete them (deleting an account does), but not insert or update them.
+- `--value` is `unlimited` or a whole number from 0 to 9223372036854775807. `--expires-in-days` is 1 to 36500; without it the assignment never expires. `--note` is trimmed and must not be empty. `show` prints it and the operator record keeps it for good, so keep secrets and email addresses out of it.
+
+**A Mac was refused.** The hub logs this `WARN` line at most once per user per hour on each instance, however often the Mac retries:
+
+```
+fields @timestamp, org, user, device, stored_bytes, ceiling
+| filter message = "refused a push at the storage ceiling"
+| sort @timestamp desc
+```
+
+`org`, `user` and `device` are ids, not names. `stored_bytes` and `ceiling` are the numbers at the refusal. The client got `403 storage_ceiling` (`Hub/API.md`). Nothing was lost: the Mac keeps its unsent changes, says that the hub is not accepting more history, and keeps pulling, and the phone still works.
+
+1. Find the account: `b4hub accounts find <user>`, with the whole id from the log line, prints its `<org>/<username>` ([runbook 15](#15-accounts-find-suspend-sign-out-delete)).
+2. Decide whether the use is real. If the number looks wrong, recount the org first (below).
+3. If it is, `entitlements assign` a larger `storage.retainedBytes`, or `unlimited`. Nothing else clears it: the hub never deletes synced rows to make room (D-089).
+4. The Mac pushes its backlog by itself once its hold passes, up to an hour after its last refusal.
+
+A Mac build that predates this does not know the error and retries every 30 seconds and after each local write. That is expected, and is why the hub refuses before reading the body.
+
+**Recount.** Every instance recounts every organisation when it starts, so on every deploy, and then every 24 hours. To do it now:
+
+```sh
+b4hub usage recount --org <slug>             # every org without --org
+```
+
+It prints `corrected <org> <username> from <recorded> to <actual>` for each wrong number, then `<n> corrected`. An org that fails prints `failed <org>: <error>`, the others still run, and the command exits 1.
+
+- A recount reads every synced row of the organisation while that organisation's pushes wait. The time on a large one has not been measured, so prefer `--org` and a quiet moment.
+- Stored bytes can be wrong, even negative, between a write the hub did not count (a migration, or SQL by hand) and the next recount.
+- The hub's own recount logs `corrected a user's stored bytes` at `WARN` for each correction, with `org`, `user`, `recorded` and `actual`, and `recounting stored bytes failed` at `ERROR` with `org` and `error`. In these two lines `org` is the slug, not the id. A correction nobody can explain by a migration or hand-written SQL means a write path is miscounting; investigate it. A failure can be an account deleted while it was being counted: that org is skipped until the next pass, so act only if it repeats.
+
+On a Compose host the same commands run through the `migrate` service, as for maintenance mode: `docker compose run --rm migrate usage top`. For one that changes something, pass the name: `docker compose run --rm -e B4HUB_OPERATOR=<your name> migrate entitlements ...`.
+
+#### The recent window
+
+With `history.servedDays` or `history.servedBytes` set for an account, the hub serves its devices the transcripts of its pinned and recent threads only, and withholds the rest (`Hub/API.md`, *The recent window*). It deletes nothing: the threads stay listed, and the phone reads an older one from its Mac. No history entitlement is set on any hub. Set none on production until the owner says so.
+
+**The order.** Deploy the hub, let the first recompute complete, update the Mac and the iPhone, and only then set a history entitlement. Nothing refuses an older build: there is no protocol raise for this. An older iPhone would show "No messages yet" for a withheld thread, and an older Mac cannot answer the phone's request for its history. The deploy alone withholds nothing. Before anyone but the owner has a device signed in to an account with a history entitlement, this has to be decided again (D-426).
+
+**Deploying migration 0028.** What is said of 0027 above holds for it too: a quiet window, test first, 10 seconds at most for each lock, a failure rolls back whole, and an image without it cannot be deployed as a rollback. It locks `displayItems`, `orgs` and `users` against writes, not reads, while it builds an index on `displayItems`, and it measures no transcript. How long that takes on a hosted hub's data has not been measured.
+
+**The first recompute fills the sizes, and a history limit is refused until it has.** The migration leaves `thread_window` empty. Each new instance fills it when it starts, one organisation at a time, holding that organisation's push lock while it reads its transcripts. Until then the hub does not know the threads' sizes and dates, so a limit would be applied wrongly. The commands check this (migration 0029), for a number given to `history.servedDays` or `history.servedBytes`:
+
+- `entitlements assign` answers `` org <slug> has not been measured: run `b4hub window recompute --org <slug>` first ``.
+- `entitlements defaults set` answers `` <n> orgs have not been measured: run `b4hub window recompute` first `` while any organisation is unmeasured (`1 org has not been measured` for one).
+
+Both exit 1 and change nothing. `unlimited` and `storage.retainedBytes` are never refused this way. Every organisation that exists when 0029 is applied starts unmeasured, even if it was recomputed before. A recompute that completes marks it measured, whether you ran it or an instance did in its own pass. An organisation created later starts measured.
+
+The first pass logs `corrected a thread's transcript bytes` once for every thread that has a transcript, with `recorded` 0; that is expected this once. To have it done now, run `b4hub window recompute` for every organisation after the deploy. If it exits 0 with no `failed` line, every organisation is measured. Lines that say `corrected ... from 0` mean that it did the filling itself.
+
+**When a limit takes effect.** Setting, changing or removing an assignment or a default does not move the window by itself, and neither does an expiry. The window is decided in the user's next push, in the daily pass, or at once by:
+
+```sh
+b4hub window recompute --org <slug>          # every org without --org
+```
+
+- It recomputes each thread's numbers from the rows, decides again and prints `corrected <org> <username> <thread id> from <recorded> to <actual>` for each wrong transcript size, `changed <org> <username>: <n> now served, <n> now withheld` for each user with a change, then `<n> changed, <n> corrected`. An org that fails prints `failed <org>: <error>`, the others still run, and the command exits 1.
+- It holds the organisation's push lock while it reads every transcript, as the recount does. The time on a large one has not been measured, so prefer `--org` and a quiet moment.
+- The daily pass does the same after the recount, for every organisation on every instance, also when an instance starts, so on every deploy. It is how a thread leaves the window by age, so one can be served for up to a day past its limit. It logs `corrected a thread's transcript bytes` at `WARN`, with `org` (the slug), `user`, `thread`, `recorded` and `actual`, and `recomputing the recent window failed` at `ERROR`. It does not log which threads changed.
+- Neither wakes a device's open long-poll. A device that is polling sees the change at its next poll, 25 seconds later at most.
+
+**See what an account is served.**
+
+```sh
+b4hub window show --org <slug> --user <username>
+b4hub window show --org <slug> --user <username> --thread <thread id>
+```
+
+Without `--thread` it prints the two limits as `<key> <value> <source>`, then `threads served <n>`, `threads withheld <n>` (deleted threads included) and `bytes served <n> of <limit>`. With `--thread` it prints one of:
+
+| Answer | Meaning |
+| --- | --- |
+| `served` | Devices get its transcript. |
+| `withheld: deleted` | The thread is deleted. |
+| `withheld: outside the days` | It is not pinned and was last active before `history.servedDays`. |
+| `withheld: does not fit the size` | What the threads before it left of `history.servedBytes` is too small for it. |
+| `withheld` | It is withheld, but the rule would serve it now, so there is no reason to give. The second line below always follows. |
+
+The first word is the state devices follow. When it and the rule disagree, because a limit, a pin or the time changed since the last decision, a second line says so: `out of date: now <served, or withheld and why>; the next push or recompute will change it`. When the thread is stored as served, the first line is then just `served`. Threads are named by id only. A thread the window has no row for is an error (`no thread <id> for user ...`).
+
+**The live gate.** Not run on any hub. Run it on the test hub, then on production when the owner approves, before setting a history default there, and fill in [its record](../docs/verification/2026-12-30-hub-recent-window.md), which has the setup and the numbers to take. Use a test account with an updated Mac and iPhone.
+
+1. A phone that holds every transcript, after the account gets a small window, ends holding only the window.
+2. An older thread loads from the Mac, and with the Mac asleep shows the notice that says where its history is.
+3. Sending in an older thread brings its transcript back to the phone.
+4. Pinning an older thread that fits does the same.
+5. Removing the assignment restores every transcript.
+6. `elapsed_ms` on the `POST /v1/changes` lines during a streaming reply is not measurably worse than before the deploy.
+
+The 30 days and 1 GiB in the design are placeholders. Measure on the hub first, then choose.
+
+### 15. Accounts: find, suspend, sign out, delete
+
+What an operator needs to do for an account, without a database shell ([D-429](../docs/decisions/D-429-hub-operator-cli.md)). Every command below runs in the admin task's `hub` container:
+
+```bash
+Infra/scripts/admin-shell.sh $ENV hub
+```
+
+Say who you are once in that shell:
+
+```sh
+export B4HUB_OPERATOR=<your name>
+```
+
+A command that changes an account refuses to run without a name (`name the operator with --operator <name> or B4HUB_OPERATOR`, exit status 2). It is at most 64 characters, and it is recorded as you type it: do not use an email address. The commands that only read need no name. Add `--json` to any command here to get one JSON document instead of text; errors still go to stderr, with the same exit status.
+
+`suspend`, `resume`, `sign-out`, `devices revoke` and `delete` do not check [maintenance mode](#9-incident-basics): they work while it is on.
+
+**Deploying migration 0029.** Deploy it in a quiet window, on the test hub first.
+
+- It adds two empty columns to `users` and three to `orgs`, gives one of them a default for organisations created later, and creates the `operator_actions` table. It rewrites no row and builds no index on an existing table.
+- It locks `orgs` and `users` completely until it commits: reads of them wait as well as writes, and most requests read them. It should be short, because nothing is rewritten, but how long it holds the locks on a hosted hub has not been measured.
+- It waits at most 10 seconds for each lock. A failure rolls back whole and stops the deploy before the service is touched, as described for 0027 in [runbook 14](#14-entitlements-usage-the-storage-ceiling-and-the-recent-window).
+- Afterwards an image without 0029 cannot be deployed as a rollback ([runbook 5](#5-deploy-a-given-digest-or-roll-back)).
+- Every organisation then counts as unmeasured until its next recompute, so a history limit is refused until then ([the recent window](#the-recent-window)).
+
+**Find an account, then read it.**
+
+```sh
+b4hub accounts find <text>
+b4hub accounts show --org <slug> --user <username>
+b4hub accounts list                          # the 50 newest; --org <slug> for one org, --limit <n> for more
+```
+
+- `<text>` is part of an email address (the account's own or the one Apple gave), a username, a display name, an org's slug or name, or a device's name, in any case. The whole id of a user, an org or a device works too.
+- `find` and `list` print a line for each account, newest first: `<org>/<username>  <email>  <created>`, then `suspended` if it is, and for `find` what matched (`matched: device name`). An account that signed up in an app has no email of its own, so its Apple email is shown, or `-` with none.
+- `find` prints at most 50 and `list` its `--limit`. When there were more, the last line says `showing the first <n>`. With no match they print `no accounts`.
+- `show` prints the account and its ids, any suspension with its reason, the ways it signs in, its devices, its stored bytes and its entitlements. No command prints a token or a passkey.
+- `find`, and `list` without `--org`, read one organisation at a time, so they slow down as the number of organisations grows. That has not been measured.
+
+**Suspend an account, and resume it.**
+
+```sh
+b4hub accounts suspend --org <slug> --user <username> --reason "<why>"
+b4hub accounts show --org <slug> --user <username>       # suspended: since <time> (<why>)
+b4hub accounts resume --org <slug> --user <username>
+```
+
+**Without `--user`, both act on the whole organisation.** An account is suspended while its user or its org is. Resuming a user in a suspended org leaves the account suspended, and resuming an org leaves suspended the users who were suspended on their own. The command says so on a second line (`org <slug> is still suspended`, or `<n> users in org <slug> are still suspended`, `1 user in org <slug> is still suspended` for one). Suspending a whole org prints `suspended org <slug> (<n> users)`, or `(1 user)`. Suspending again changes nothing, and the first reason stays.
+
+**Before you rely on a suspension, confirm that every serving task runs an image that includes migration 0029.** A task on an older image does not know about suspensions and serves a suspended account in full. That can happen while a deploy is still rolling out, or after ECS rolls one back by itself ([runbook 5](#5-deploy-a-given-digest-or-roll-back), which also shows how to read the running image).
+
+With `--json`, both print `changed`, `org`, `username` (null for a whole org) and `suspended`, which after a resume says whether the account, or the org, still is. For a user they add `orgSuspended`. For a whole org `suspend` adds `users`, how many it has, and `resume` adds `usersStillSuspended`. A value is null when it could not be read once the change was made; the text then leaves it out, and a warning goes to stderr.
+
+- A suspension keeps all data. Nothing is deleted, nobody is signed out, and every token works again after the resume.
+- While it lasts, the hub answers every authenticated request `403 account_suspended` (`Hub/API.md`, *A suspended account*). That includes deleting the account from the app; an operator still can.
+- Open links are closed with close code 4004 and new ones are refused. The apps keep retrying, so they reconnect by themselves after a resume. If the signal to the instances is lost, a link closes at its own check, within a minute.
+- A long-poll that was already waiting can still finish, up to about 25 seconds later.
+- Signing in still succeeds, and so does redeeming an enrollment or pairing code minted earlier. The token they give is refused like the others.
+- **What the person sees.** The Mac and iPhone apps have no screen for a suspended account yet. How they present the refusal has not been checked, so tell the person yourself.
+
+**Sign an account out everywhere.**
+
+```sh
+b4hub accounts sign-out --org <slug> --user <username>   # signed <org>/<username> out of <n> sessions (1 session)
+```
+
+It ends every session, and the account's open links close. The devices stay registered and can sign in again. An unused pairing or enrollment code minted earlier still works until it expires. To keep a person out, suspend the account.
+
+**Revoke one device.**
+
+```sh
+b4hub devices list --org <slug> --user <username>
+b4hub devices revoke --org <slug> --device <device id>
+```
+
+`list` prints `<id>  <name>  <platform>  last seen <time, or never>`, then `revoked` for a revoked one. `revoke` does what the person's own removal of a device does: it ends the device's session, closes its link and withdraws the unused pairing codes it minted. The device must be enrolled again. What it uploaded stays. For a device that is already revoked it says so and changes nothing.
+
+**Delete an account. This cannot be undone.**
+
+```sh
+b4hub accounts find <text>                               # be sure whose it is
+b4hub accounts show --org <slug> --user <username>
+b4hub accounts delete --org <slug> --user <username> --confirm <username>
+```
+
+`--confirm` must repeat the username, or nothing happens (`--confirm must repeat the username`). The command does what deleting the account in the app does:
+
+1. It revokes the account's Apple sign-in tokens at Apple. If a token cannot be opened, or Apple cannot be reached or refuses, it stops with `could not delete <org>/<username>: <cause>` and exit status 1, and deletes nothing. When a stored token cannot be opened, none of the tokens found with it is revoked. When Apple refuses one, those before it may already be revoked; run the command again later.
+2. It deletes the user, their sign-in methods and devices, their personal org and everything the hub stores for it, and prints `deleted <org>/<username>`.
+
+- **Only the owner of a personal org can be deleted.** For an account in a shared org, which includes every one made with `b4hub seed`, it answers `could not delete <org>/<username>: the account belongs to a shared org` and changes nothing. Suspend it instead.
+- It needs `B4HUB_SECRET_KEY` for any account, and the `B4HUB_APPLE_*` settings for one that holds an Apple token. The admin task has them while `INCLUDE_SIGNIN_SECRETS=1`. With none of the Apple settings such an account is not deleted, and the line ends with `Sign in with Apple is not configured on this hub`, even if only this shell lacks them. With some of them but not all, `accounts delete` stops for every account with a configuration error (exit status 2).
+- A suspended account can be deleted.
+- It has not been run against Apple's real service.
+
+#### The operator record
+
+```sh
+b4hub operator log                           # the 50 newest changes; --limit <n> for more
+b4hub operator log --org <slug> [--user <username>]
+```
+
+It prints `<time>  <operator>  <action>  <org>/<username>  <detail>` for each change, newest first, with only `<org>` for a change to a whole org and `-` for a change to the hub's defaults, or `no actions recorded`.
+
+- **Recorded:** `accounts suspend`, `resume`, `sign-out` and `delete`; `devices revoke`; `entitlements assign`, `remove`, `defaults set` and `defaults clear`. One that finds nothing to change records nothing, except `sign-out`, which records `0` sessions.
+- **Not recorded:** `maintenance`, `protocol`, `seed`, `enroll`, `prune`, `usage recount` and `window recompute`.
+- The record is written after the change. If that fails the command prints `the change was made but could not be recorded: <action>` and exits 1. **The change stands.** Do not repeat the command to get a record; note the change in the incident or ticket instead.
+- A record outlives its account, so `--org` and `--user` still find a deleted one by its old names.
+- The hub never copies an account's email address into the record. It does keep the username, the org's slug and the name of a revoked device. What you type is kept as you type it: your name, a suspension's reason, an assignment's note. Keep email addresses and secrets out of them.
+
+On a Compose host the same commands run through the `migrate` service: `docker compose run --rm -e B4HUB_OPERATOR=<your name> migrate accounts suspend ...`. That service has no `B4HUB_SECRET_KEY`, so `accounts delete` stops there with a configuration error until it is given the secret.
+
+**The live gate.** Not run on any hub. [Its record](../docs/verification/2026-12-31-hub-operator-cli.md) has the steps. Run it with a throwaway account on the test hub first, then on production when the owner approves.

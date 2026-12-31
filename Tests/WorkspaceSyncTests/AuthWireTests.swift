@@ -115,6 +115,67 @@ import WorkspaceProtocol
     #expect(me.orgId == nil && me.userId == nil)
   }
 
+  @Test func meDecodesWithAndWithoutEntitlementsAndUsage() throws {
+    let account = #"""
+      "deviceId":"d","deviceName":"Mac","platform":"macos","org":{"slug":"o","name":"O"},
+      "user":{"username":"u","displayName":"U"},"createdAt":"2026-12-30T12:00:00.000000Z"
+      """#
+    let older = try JSONCoding.decoder.decode(MeResponse.self, from: Data("{\(account)}".utf8))
+    #expect(older.entitlements == nil && older.usage == nil)
+
+    let json = Data(
+      """
+      {\(account),
+       "entitlements":{"storage.retainedBytes":26843545600,"history.servedDays":null},
+       "usage":{"storedBytes":1234,"recountedAt":"2026-12-30T11:00:00.000000Z"}}
+      """.utf8)
+    let me = try JSONCoding.decoder.decode(MeResponse.self, from: json)
+    #expect(me.entitlements?["storage.retainedBytes"] == .some(.some(26_843_545_600)))
+    // Present and null (no limit), which is not the same as absent.
+    #expect(me.entitlements?["history.servedDays"] == .some(.none))
+    #expect(me.entitlements?.keys.contains("history.servedDays") == true)
+    #expect(me.usage?.storedBytes == 1234)
+    #expect(me.usage?.recountedAt == "2026-12-30T11:00:00.000000Z")
+    #expect(try JSONCoding.decoder.decode(MeResponse.self, from: JSONCoding.encoder.encode(me)) == me)
+
+    let neverRecounted = Data(#"{\#(account),"usage":{"storedBytes":0,"recountedAt":null}}"#.utf8)
+    let fresh = try JSONCoding.decoder.decode(MeResponse.self, from: neverRecounted)
+    #expect(fresh.usage == MeResponse.Usage(storedBytes: 0, recountedAt: nil))
+  }
+
+  /// `me()` admits the Mac's sync, so a value this build cannot read must not fail the answer.
+  @Test(
+    arguments: [
+      // A value that is neither an integer nor null is dropped; the others stay, null included.
+      (#""entitlements":{"a":1.5,"b":2,"c":null}"#, ["b": 2, "c": nil], nil),
+      (#""entitlements":{"a":9223372036854775808,"b":9223372036854775807}"#, ["b": Int.max], nil),
+      (#""entitlements":{"a":"12","b":2,"d":{},"e":true}"#, ["b": 2], nil),
+      (#""entitlements":[1,2],"usage":{"storedBytes":7}"#, nil, MeResponse.Usage(storedBytes: 7)),
+      (#""entitlements":{"b":2},"usage":{"storedBytes":"7"}"#, ["b": 2], nil),
+      (#""entitlements":null,"usage":[]"#, nil, nil),
+      // Drift can take the number below zero.
+      (#""usage":{"storedBytes":-5}"#, nil, MeResponse.Usage(storedBytes: -5)),
+    ] as [(String, [String: Int?]?, MeResponse.Usage?)])
+  func meDecodesWhateverEntitlementsAndUsageHold(
+    fields: String, entitlements: [String: Int?]?, usage: MeResponse.Usage?
+  ) throws {
+    let json = Data(
+      """
+      {\(fields),"deviceId":"d","userId":"id-1","orgId":"org-1","deviceName":"Mac","platform":"macos",
+       "org":{"slug":"o","name":"O"},"user":{"username":"u","displayName":"U","fullName":"Una"},
+       "createdAt":"2026-12-30T12:00:00.000000Z","onboarded":false,
+       "identities":[{"id":"i","kind":"passkey","name":null,
+         "createdAt":"2026-12-30T12:00:00.000000Z","lastUsedAt":null}]}
+      """.utf8)
+    let me = try JSONCoding.decoder.decode(MeResponse.self, from: json)
+    #expect(me.entitlements == entitlements)
+    #expect(me.usage == usage)
+    #expect(me.deviceId == "d" && me.userId == "id-1" && me.orgId == "org-1")
+    #expect(me.deviceName == "Mac" && me.platform == "macos" && me.org.slug == "o")
+    #expect(me.user.username == "u" && me.fullName == "Una" && !me.onboarded)
+    #expect(me.identities.map(\.id) == ["i"])
+  }
+
   @Test func identityRoundTrips() throws {
     let identity = try roundTrips(Identity.self, "identity")
     #expect(identity.kind == "passkey" && identity.lastUsedAt == nil)

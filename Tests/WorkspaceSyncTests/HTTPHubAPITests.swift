@@ -652,6 +652,51 @@ final class TokenSequence: @unchecked Sendable {
     #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer t0k")
   }
 
+  @Test func transcriptCarriesThePositionOrNothing() async throws {
+    let recorder = Recorder()
+    let api = make(host: "transcript.test") { captured in
+      recorder.add(captured)
+      return .json(
+        200,
+        #"""
+        {"changes":[{"hubSeq":0,"deviceId":"d","deviceSeq":0,"wall":0,"table":"displayItems","rowId":"i1",
+          "op":"insert","column":null,"value":{"id":"i1","sequence":3},"hlc":"000000000000-0000-d"}],
+         "more":true}
+        """#)
+    }
+
+    let page = try await api.transcript(threadId: "t 1", after: nil)
+    _ = try await api.transcript(threadId: "t1", after: (sequence: -3, id: "a+b&c"))
+
+    #expect(page.more && page.changes.map(\.rowId) == ["i1"])
+    let requests = recorder.all.map(\.request)
+    #expect(requests.map { $0.url?.path } == ["/v1/threads/t 1/transcript", "/v1/threads/t1/transcript"])
+    #expect(requests.allSatisfy { $0.httpMethod == "GET" && $0.timeoutInterval == 30 })
+    #expect(requests[0].url?.query == nil)
+    #expect(queryItems(requests[1]) == ["afterSequence": "-3", "afterId": "a+b&c"])
+    // The hub reads the query as a form, where a bare `+` is a space.
+    #expect(requests[1].url?.absoluteString.contains("a%2Bb%26c") == true)
+  }
+
+  @Test func aWithheldTranscriptIsAHubErrorWithItsCode() async {
+    let api = make(host: "transcript-withheld.test") { _ in
+      .json(
+        403,
+        #"{"error":{"kind":"request_error","message":"no","details":{"code":"transcript_withheld"}}}"#)
+    }
+    let error = await #expect(throws: HubError.self) {
+      _ = try await api.transcript(threadId: "t1", after: nil)
+    }
+    #expect(error?.code == "transcript_withheld" && error?.status == 403)
+    // An id that would name another route is never sent.
+    for id in ["", "..", "a/b"] {
+      let refused = await #expect(throws: HubError.self) {
+        _ = try await api.transcript(threadId: id, after: nil)
+      }
+      #expect(refused?.code == "invalid_request")
+    }
+  }
+
   @Test func pullTimeoutIsWaitPlusFive() async throws {
     let recorder = Recorder()
     let api = make(host: "pull-timeout.test") { captured in

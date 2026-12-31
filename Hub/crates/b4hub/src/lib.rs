@@ -7,6 +7,7 @@ pub mod auth;
 pub mod auth_limits;
 pub mod cli;
 pub mod config;
+pub mod deletion;
 pub mod error;
 pub mod instances;
 pub mod logging;

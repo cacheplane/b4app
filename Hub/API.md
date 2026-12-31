@@ -24,6 +24,18 @@ request is refused without its body being consumed. A missing header, another sc
 token, an unknown token, and a revoked device all answer the same `401 unauthorized`, so a caller
 learns nothing about which it was.
 
+**A suspended account.** The operator can suspend a user, or an org and with it every user in it.
+While either is suspended, every request with one of the account's tokens is `403
+account_suspended`: every route that takes a bearer token, the relay upgrade included, and `POST
+/v1/enroll` when it carries the account's token to merge it (the code is not spent). The account's
+open links are closed with code 4004. This is not a `401`: the token is still valid and works again
+as soon as the account is resumed, so a client keeps it, does not sign out, and goes on retrying
+with its usual backoff. Sign-in is unchanged: it succeeds, with a token that is refused the same
+way. Nothing is deleted or withdrawn, and a user resumed inside a suspended org stays suspended.
+Routes that take no token answer as always, so an enrollment or pairing code minted earlier can still
+be redeemed, for a token that is refused. A `GET /v1/changes` that was already waiting when the
+account was suspended can finish normally, within its `wait` of at most 25 seconds.
+
 The principal (org, user, device) comes only from the verified token. Nothing in a request body or
 query can name a different one, and the wire `Change` carries no device id: the hub attributes
 every change to the authenticated device.
@@ -50,21 +62,24 @@ Every error uses B4's envelope:
 `execution_error` (the hub could not do what was asked). `details.code` is the stable,
 machine-readable part; `message` is fixed human-readable text and may change. Messages never
 contain SQL, panic text, or another tenant's data. A missing resource and an inaccessible one
-answer the same generic `404 not_found`. `rate_limited` alone adds a field,
+answer the same generic `404 not_found`. `rate_limited` and `storage_ceiling` add a field,
 `details.retryAfterMs` (milliseconds until the client may try again), and a `Retry-After` header
 in whole seconds.
 
 | HTTP | `details.code` | `kind` | When |
 | --- | --- | --- | --- |
 | 400 | `ceremony_expired` | request | A sign-in ceremony that is unknown, expired (5 minutes), already finished, of another kind or another user, or (for a sign-up) was begun while sign-up was closed; or a handoff that is unknown, expired (2 minutes), spent, or presented with the wrong verifier. The cases are indistinguishable. Begin again. |
-| 400 | `invalid_request` | request | The body is not valid JSON for the endpoint (malformed JSON, an unknown or missing field, a wrong value type, a missing or wrong `Content-Type`); a `deviceName`, `platform`, or `fullName` that fails validation; a push token, environment, or bundle id that fails validation; a push with more than 1000 changes; a non-numeric `after`, `limit`, or `wait`; a link request that is not a WebSocket upgrade or whose `B4-Protocol` is not a whole number. |
+| 400 | `invalid_request` | request | The body is not valid JSON for the endpoint (malformed JSON, an unknown or missing field, a wrong value type, a missing or wrong `Content-Type`); a `deviceName`, `platform`, or `fullName` that fails validation; a push token, environment, or bundle id that fails validation; a push with more than 1000 changes; a non-numeric `after`, `limit`, `wait`, or `afterSequence`; only one of `afterSequence` and `afterId`; a link request that is not a WebSocket upgrade or whose `B4-Protocol` is not a whole number. |
 | 401 | `unauthorized` | request | The bearer token is missing, malformed, unknown, or belongs to a revoked device. |
 | 401 | `invalid_code` | request | The enrollment code is wrong, expired, or already used (the three are indistinguishable); at `POST /v1/me/step-up/code`, also a pairing code or another user's code. `POST /v1/pairing-codes/check` answers it for the same codes `POST /v1/enroll` would. |
 | 401 | `credential_rejected` | request | A sign-in credential failed verification: a malformed WebAuthn response, a wrong origin or relying party, a bad signature, a passkey no account has, a user handle that is not the passkey's, a counter that went backwards, or a new passkey that already belongs to an account; any failed Apple check (see *Sign in with Apple*); a link's handoff at `POST /v1/auth/handoff`, or one presented by another account's device. Deliberately vague, except that a passkey sign-in whose credential no account has says `details.reason: "unknown_credential"` (see `POST /v1/auth/passkey/finish`). |
+| 403 | `account_suspended` | request | Any authenticated route, the relay upgrade, or `POST /v1/enroll` with a token to merge: the token is valid, but its user or org is suspended. Keep the token and retry with backoff; do not sign out. On the link it can also be a `reply`'s `error`, just before the close with code 4004 (see *Commands*). See *A suspended account*. |
 | 403 | `forbidden` | request | The device is authenticated but may not do this: `POST /v1/devices/self/push-token` from a device that is not `ios`. |
 | 403 | `signup_closed` | request | A sign-up (a passkey `attestation`, or an Apple ID no account has) while the hub's sign-up policy is `closed`. |
 | 403 | `step_up_required` | request | A change that needs a step-up (`POST /v1/me/passkeys/begin`, `POST /v1/me/apple`, `DELETE /v1/me/identities/{id}`, `DELETE /v1/me`) without a live grant in `B4-Step-Up`: none, unknown, expired, already used, or earned by another device or user (indistinguishable). `details.methods` lists the kinds of sign-in method the account can step up with, `passkey` before `apple`. See *Step-up*. |
-| 404 | `not_found` | request | No such route, or a resource that does not exist or is not yours (including another account's identity id); `POST /v1/pairing-codes` from a device that is not `macos`, and `POST /v1/pairing-codes/check` from one that is not `ios`. |
+| 403 | `storage_ceiling` | request | `POST /v1/changes` from a `macos` device whose user already stores as much as their `storage.retainedBytes` entitlement allows. The whole request is refused and nothing is recorded. `details` also carries `storedBytes`, `ceilingBytes`, and `retryAfterMs`. See `POST /v1/changes`, *The storage ceiling*. |
+| 403 | `transcript_withheld` | request | `GET /v1/threads/{id}/transcript` for a thread whose transcript is outside the history the hub serves the account now. The feed reports when that changes. See *The recent window*. |
+| 404 | `not_found` | request | No such route, or a resource that does not exist or is not yours (including another account's identity id); `POST /v1/pairing-codes` from a device that is not `macos`, and `POST /v1/pairing-codes/check` from one that is not `ios`; `GET /v1/threads/{id}/transcript` for a deleted thread. |
 | 405 | `method_not_allowed` | request | The route exists but not for that method. |
 | 409 | `last_identity` | request | `DELETE /v1/me/identities/{id}` of the account's only sign-in method, which would leave it unable to sign in. Add another first. |
 | 409 | `apple_linked` | request | `POST /v1/me/apple`, `/v1/me/apple/native`, or `/v1/me/apple/handoff` (or a link's callback) for an account that already has an Apple ID: an account links at most one. |
@@ -99,6 +114,8 @@ frame (a problem with the link or a frame) or in a `reply`'s `error` (a problem 
 | Push body | 32 MiB | `POST /v1/changes`; over it, `413 payload_too_large` |
 | `MAX_PUSH_CHANGES` | 1000 changes | one push; over it, `400 invalid_request` |
 | Pull page | 1000 changes (`limit` is clamped to 1 to 1000; default 1000), and 8 MiB (8,388,608 bytes) of `value` summed over the page (each sized when pushed, as PostgreSQL's `jsonb` text, a few bytes more than compact JSON); whichever comes first, and always at least one change | `GET /v1/changes` |
+| Transcript page | 1000 items and 8 MiB of `value` summed over the page, whichever comes first, and always at least one item when any is left | `GET /v1/threads/{id}/transcript` |
+| History reads | 600 `thread.history` commands per client device per minute | the link; over it, `rate_limited` (see *Link*, *Commands*) |
 | Retention | `B4HUB_RETENTION_DAYS`, default 30 | how long the hub keeps the change log (see *Horizon*) |
 | Long-poll `wait` | 25 seconds | `GET /v1/changes`; a larger `wait` is clamped to 25 |
 | Other request bodies | 2 MiB (axum's default) | `POST /v1/enroll`, `POST /v1/auth/passkey/finish`, `PUT /v1/me/profile`, `POST /v1/me/passkeys/finish`, and the Apple routes |
@@ -115,12 +132,14 @@ broken or hostile client's change. The hub rejects; it never truncates.
 
 ### Protocol version
 
-`GET /readyz` reports the database-authoritative `minClientProtocol`, initially `1`, and
-`supportedClientProtocol`, currently `2`. Support advertisement does not activate protocol 2.
+`GET /readyz` reports the database-authoritative `minClientProtocol`, the floor, and
+`supportedClientProtocol`, currently `2`. A new hub starts at floor `1`; support advertisement does
+not raise it. Both hosted hubs are at floor `2`, production since 2026-12-21
+([record](../docs/verification/2026-12-21-production-hub-protocol.md)).
 A client below the effective minimum must refuse the hub. Missing, malformed or unsupported
 stored floors fail readiness rather than silently reverting to 1.
 
-Authenticated change pushes, pulls and snapshots accept `B4-Protocol`; missing means 1 and a
+Authenticated change pushes, pulls, snapshots and transcript reads accept `B4-Protocol`; missing means 1 and a
 malformed value is `400 invalid_request`. Authentication retains precedence. A client below the
 floor receives `409 request_error` with `details.code: "client_too_old"` and
 `details.minClientProtocol`. The actual sync transaction rechecks admission, including empty
@@ -131,10 +150,8 @@ state have no sync representation.
 
 Owner CLI `b4hub protocol status` reads the floor. `b4hub protocol raise 2` is monotonic and
 requires all registered instances to have left normally; stale heartbeat expiry is not proof
-of shutdown. The first production cut also requires a verified finite fleet/rollback inventory,
-ingress freeze and completed HTTP/link/command drain. This intermediate branch still lacks the
-relay, client and Mirror activation integration; raising the production floor remains held until
-those gates qualify. No operator HTTP endpoint is added.
+of shutdown. Raising a hosted hub's floor also requires a verified finite fleet/rollback inventory,
+ingress freeze and completed HTTP/link/command drain. There is no operator HTTP endpoint for it.
 
 ## Routes
 
@@ -234,7 +251,8 @@ as above, for the code's account. If any step fails nothing has changed: a wrong
 code is `401 invalid_code` and the phone's account and token are untouched.
 
 - A header that is present but not a valid token (another scheme, malformed, unknown, revoked) is
-  `401 unauthorized`, before the code is looked at.
+  `401 unauthorized`, before the code is looked at; the token of a suspended account is `403
+  account_suspended`, likewise.
 - A token whose account is in the code's own org, belongs to a shared org, or has (or had) a
   `macos` device is `409 merge_refused` with `details.reason` `same_account`, `shared_org`, or
   `has_mac`, and the code stays redeemable. The code is checked first: a wrong, expired, or used
@@ -632,7 +650,13 @@ The authenticated device, the org and user it belongs to, and the account's sign
      "createdAt": "2026-11-01T09:00:00.000000Z", "lastUsedAt": "2026-11-01T10:00:00.000000Z"},
     {"id": "019a...", "kind": "apple", "name": "x7k2@privaterelay.appleid.com",
      "createdAt": "2026-11-01T11:00:00.000000Z", "lastUsedAt": null}
-  ]
+  ],
+  "entitlements": {
+    "history.servedDays": null,
+    "history.servedBytes": null,
+    "storage.retainedBytes": 5000000000
+  },
+  "usage": {"storedBytes": 1234567, "recountedAt": "2026-12-30T09:00:00.000000Z"}
 }
 ```
 
@@ -647,6 +671,18 @@ The authenticated device, the org and user it belongs to, and the account's sign
   (often relay) email, or `null`; `lastUsedAt` is
   `null` for one never used to sign in. An operator-enrolled user may have none. No credential
   id, stored passkey, Apple `sub`, or refresh token is ever included.
+- `entitlements` is what the user is allowed: every entitlement this hub knows, each a whole number
+  or `null` for unlimited. `history.servedDays` (days) and `history.servedBytes` (bytes) decide
+  which transcripts the hub serves (see *The recent window*); `storage.retainedBytes` (bytes) is the
+  ceiling `POST /v1/changes` holds a Mac to. A hub whose operator has set nothing answers `null` for all three.
+- `usage.storedBytes` is the bytes the hub stores for the user across the synced tables, deleted
+  rows included, since the hub keeps them. `usage.recountedAt` is when that number was last
+  recomputed from the rows, or `null` if it never was; every hub instance does that when it starts,
+  so on every deploy, and then daily. After a write the hub did not count, such as a migration's,
+  the number can be wrong, even negative, until the next recount: decode it as a signed integer.
+
+`entitlements` and `usage` are additive, as is the `storage_ceiling` error: a client that predates
+them ignores the fields, and none of the three needs a `B4-Protocol` change.
 
 Timestamps are RFC 3339 in UTC with microseconds. Errors: `401 unauthorized`.
 
@@ -1187,8 +1223,31 @@ row.
 
 **Refusals**, before anything is stored: `401 unauthorized`; `400 invalid_request` for a body that
 is not `{"changes": [...]}` or has more than 1000 changes; `413 payload_too_large` for a body over
-32 MiB. (A single change whose `value` is over 2 MiB is not a 413: it is a per-change `rejected`
-entry.) Pushes to one org are serialised, so commit order is `hubSeq` order.
+32 MiB; `403 storage_ceiling` for a Mac at its ceiling (below). (A single change whose `value` is
+over 2 MiB is not a 413: it is a per-change `rejected` entry.) Pushes to one org are serialised, so
+commit order is `hubSeq` order.
+
+**The storage ceiling.** A push from a `macos` device is refused whole while its user's stored bytes
+are at or above their `storage.retainedBytes` entitlement (both in `GET /v1/me`):
+
+```json
+{"error": {"kind": "request_error", "message": "this account has reached the hub's storage ceiling",
+  "details": {"code": "storage_ceiling", "storedBytes": 5000000123, "ceilingBytes": 5000000000,
+              "retryAfterMs": 3600000}}}
+```
+
+with status `403` and `Retry-After: 3600`. Nothing is recorded: no feed entry, no `hubSeq`, no
+applied row. It is not a per-change rejection, so the client must keep every change of the batch
+queued and may push again once the hint has passed. The hub never removes a synced row to bring a
+user under the ceiling (D-089), so pushes land again only once an operator allows the user more.
+
+- The check is "already at the ceiling", not "this push would cross it". A push that starts below the
+  ceiling lands in full, so a user can end above it by up to one push.
+- It is made twice: before the body is read (after the token, `B4-Protocol`, and maintenance checks,
+  whose refusals win), so a Mac that keeps retrying does not upload its batch each time; and again
+  under the org's push lock, which decides.
+- `ios` and `cli` devices are never refused for it. Pulls, snapshots, the link, and sign-in are
+  unaffected for every device.
 
 **Clocks and the write rule.** Every change may carry an `hlc`, a hybrid logical clock written
 `<12 lowercase hex digits of epoch milliseconds>-<4 hex digits of counter>-<device id>` (for
@@ -1247,24 +1306,32 @@ A non-numeric value for any of the three is `400 invalid_request`. Unknown param
 {"changes": [ <StoredChange>, ... ], "next": 12, "more": false}
 ```
 
-- `next` is the cursor for the next request; always pass it back as `after`. When `more` is true
-  it is the last returned `hubSeq`. Otherwise the page reached the end of your feed and `next` is
-  the highest `hubSeq` the org has recorded (at least the requested `after`), even when that is
-  another user's change: none of yours lies in between, because pushes commit in `hubSeq` order.
+- `next` is the cursor for the next request; always pass it back as `after`, and never work it out
+  from `changes`. When `more` is true it is the `hubSeq` of the last change the page covered, which
+  is past the last one returned when that one was left out (see *The recent window*). Otherwise the
+  page reached the end of your feed and `next` is the highest `hubSeq` the org has recorded, or the
+  number of its newest window change if that is higher (at least the requested `after`), even when
+  that is another user's change: none of yours lies in between, because pushes commit in `hubSeq` order.
   So a user with nothing new still moves forward and is not left behind the retention horizon by
   other users' activity.
 - `more` is `true` when another page follows immediately; ask again with `wait=0`. A page ends
   early, with `more` true, when it holds `limit` changes or when adding the next change would take
   the page's summed `value` sizes (as stored with each change, 0 for no value) past 8 MiB; it always
-  holds at least one change, so a page of one 2 MiB change still makes progress.
+  covers at least one change, so a page of one 2 MiB change still makes progress. The page is cut
+  before withheld changes are left out, so `changes` can be short, or empty with `more` true.
+- `window` lists the threads whose transcript the hub began or stopped serving between `after` and
+  `next`, and the withheld ones that got a first item or lost their last. The field is absent when there are none. See *The recent window*.
 
 **Long-poll.** With `wait > 0` and nothing newer than `after`, the hub holds the request until a
 push to the same org commits, `wait` seconds pass (never more than 25), or the hub begins to shut
 down, and then answers with whatever the feed holds at that moment. That may be an empty page
 (`changes: []`, `next` at least `after`): a push by another user of the org wakes the poll without
 adding anything visible to this user, and a timeout is simply an empty page. Clients repeat the
-request with the same cursor. The hub registers the waiter before it checks the feed, so a push
-that commits between the check and the wait cannot be missed.
+request with `next`. A page without changes but with `more` true or a `window` is news, and is
+answered at once. A window change made by the daily pass or by `b4hub window recompute` wakes no poll:
+it is seen when the poll's `wait` ends, at most 25 seconds later for a client that is polling. The hub
+registers the waiter before it checks the feed, so a push that commits between the check and the wait
+cannot be missed.
 
 **Horizon.** The hub keeps the feed for a retention period (`B4HUB_RETENTION_DAYS`, default 30;
 a value that is not a whole number of days of at least 1 is a configuration error and `serve`
@@ -1307,8 +1374,12 @@ appear, and no deleted row or its clocks. `200`:
   wins over it.
 - `clocks` lists every per-column clock of those rows (`table`, `rowId`, `column`, `hlc`), so the
   client can keep merging by clock after restoring.
+- `window` lists every thread whose transcript is withheld (each with `served: false`); their
+  `displayItems` rows are not in `changes`. The field is absent when there are none. See *The recent
+  window*.
 - `next` is the cursor to pull from afterwards: the highest `hubSeq` the org's feed had at that
-  instant (or the horizon, if pruning has emptied the feed). `GET /v1/changes?after=<next>` is
+  instant (or the horizon, if pruning has emptied the feed; or the number of the org's newest window
+  change, if that is higher). `GET /v1/changes?after=<next>` is
   then valid and returns what was pushed since.
 
 The response is one JSON document holding the user's whole mirror; the hub does not page it.
@@ -1317,6 +1388,90 @@ Errors: `401 unauthorized`.
 **Shutdown.** When the hub receives SIGTERM, every open long-poll is told at once and returns its
 current page (typically empty) instead of waiting out its timeout; a long-poll that arrives after
 that does not wait at all. The client simply reconnects, normally to the replacement instance.
+
+### The recent window
+
+An account can be limited to its recent history (D-426). A thread's *transcript* is its
+`displayItems` rows. While `history.servedDays` or `history.servedBytes` is set for the user, the hub
+serves the transcripts of the threads inside the window and withholds the others. With neither set
+nothing is withheld, once the hub has next decided: setting, changing or removing a limit takes effect
+in the user's next push, in the daily pass, or at `b4hub window recompute`. A snapshot then has no
+`window` field, and neither has a pull, unless its cursor is older than the change that served a thread
+again. The `window` field, the transcript endpoint and `transcript_withheld` are additions within
+protocol 2, and no version check refuses a client that does not know them.
+
+**What is withheld.** Only `displayItems`. Thread rows, turns, runtime requests, background tasks,
+drafts and everything else are always served. The hub deletes and truncates nothing. The window is one
+per user and holds for every device's pulls and snapshots, a Mac's too.
+
+**Which threads are served.** A thread is a candidate when it is not deleted (by a `delete` change or
+by `userDeletedAt`) and is pinned or was last active within `history.servedDays`. Last activity is the
+newest of the thread's `createdAt`, the `updatedAt` of its latest turn (greatest `createdAt`, then
+`id`) and the greatest `updatedAt` of its runtime requests, never the thread's own `updatedAt`. Pinned
+candidates are taken first, then the rest, each newest first. Each is served when its transcript fits in
+what is left of `history.servedBytes`; one that does not fit is passed over and the next is tried. The
+hub decides again in every push, for the pushing user, and in the daily pass every instance runs, also
+when it starts.
+
+**The state on the wire.** `window`, in a pull and in a snapshot, is an array of:
+
+```json
+{"threadId": "thread-1", "served": false, "hasTranscript": true}
+```
+
+- A thread the client has no entry for is served.
+- `served: false`: drop the thread's `displayItems` rows. This is not a deletion by the user, so push
+  nothing for it.
+- `served: true`: the feed will not send the missing rows again. Fetch the transcript from
+  `GET /v1/threads/{id}/transcript`.
+- `hasTranscript` says whether the hub holds a transcript for the thread, so that a withheld one is not
+  shown as a thread without messages. While a thread stays withheld, its first item and the deletion of
+  its last one are changes of state too, stamped like a change of `served`: the entry comes again with
+  `served: false` and the new `hasTranscript`. They are found at the end of each push, so a thread whose
+  row and first item come in separate pushes is reported twice, and in the daily pass or
+  `b4hub window recompute` when they correct a size from or to zero. Nothing else about a withheld
+  thread's items is reported.
+- A pull gives each thread's state as it is now, once, however often it changed between the cursors. So
+  a device that pulls from an old cursor can get `served: true` for a thread it never saw withheld. It
+  fetches the transcript all the same.
+- An entry can name a thread the client does not hold, such as a deleted one. Ignore it.
+
+**Filtering.** A pull leaves out changes to `displayItems` rows whose thread is withheld when the page
+is read. The state change itself comes in the page whose cursors enclose it, which can be a later one:
+a page read from far behind may already lack a thread's items without saying so. That is why a client
+refetches the whole transcript on `served: true` rather than relying on what it holds.
+
+### `GET /v1/threads/{id}/transcript`
+
+One thread's transcript, for a device whose copy was dropped while the thread was withheld. Reads the
+authenticated user's threads only.
+
+| Query | Meaning |
+| --- | --- |
+| `afterSequence`, `afterId` | The position to continue after: the `sequence` and row id of the last change of the page before. Send both, or neither for the start. |
+
+One without the other, or an `afterSequence` that is not a whole number, is `400 invalid_request`.
+Unknown parameters are ignored. `200`:
+
+```json
+{"changes": [ <StoredChange>, ... ], "more": false}
+```
+
+- `changes` are the thread's `displayItems` rows that are not deleted, as the synthetic `insert`s a
+  snapshot has, by `sequence` and then by id (bytewise). A thread without items answers an empty page.
+- A row whose `sequence` is `null` is ordered as 0. When the last change of a page has a null
+  `sequence`, continue with `afterSequence=0` and its id.
+- `more` is true when another page follows (see *Limits* for the page size).
+
+**Order against the feed.** A page carries no feed position, and `displayItems` have no column clocks:
+the last write a client applies wins. So a client must request and apply every page after its last pull
+was applied and before it requests its next pull. The next pull then brings again whatever changed
+since the cursor, and the client ends on the newest rows. A page fetched beside a pull can leave an
+older row in place for good. A fetch that fails is still owed; start it again from the first page.
+
+Errors: `400 invalid_request`; `401 unauthorized`; `403 transcript_withheld` when the thread is
+withheld now, even in the middle of a read that began while it was served; `404 not_found` for a thread
+that does not exist, is not yours, or is deleted; `409 client_too_old`.
 
 ## Types
 
@@ -1451,7 +1606,8 @@ Upgrade: websocket
 ```
 
 Authentication happens before the upgrade, so a bad token is the usual `401 unauthorized` and no
-socket. A request that is not a WebSocket upgrade is `400 invalid_request`. A device may attempt
+socket, and a suspended account's is `403 account_suspended` and no socket: retry with backoff. A
+request that is not a WebSocket upgrade is `400 invalid_request`. A device may attempt
 10 upgrades a minute (a sliding window per device, counted after authentication); the 11th is
 `429 rate_limited` with `retryAfterMs` and no socket. During shutdown the answer is
 `503 shutting_down`.
@@ -1514,9 +1670,11 @@ events, holds, and presence never cross instances; no frame is ever forwarded be
   any reconnect, every long-poll there is woken and every link's session checked again.
 - **Sessions end on every instance.** A link remembers the session (token) it was opened with.
   After a log-out, a revocation, an account deletion, or a merge, the instance that made the change
-  checks the user's links it serves and asks the others, over `LISTEN` / `NOTIFY`, to check theirs;
+  checks the user's links it serves and asks the others, over `LISTEN` / `NOTIFY`, to check theirs.
+  An operator's command that suspends, signs out, revokes or deletes asks every instance the same way;
   a link whose token is gone, whose device is revoked, or whose token now names another device or
-  account is closed with code 4001. Every link also checks its own session once a minute, so it
+  account is closed with code 4001. The same check closes a link whose account is suspended, with
+  code 4004. Every link also checks its own session once a minute, so it
   closes within a minute even if that request is lost.
 
 ### Frames in this version
@@ -1594,6 +1752,7 @@ ids it routes by, nor `result` at all.
 | `turn.send` | `params.threadId` | the thread |
 | `turn.interrupt` | `params.threadId` | the thread |
 | `turn.lookup` | `params.threadId` | the thread |
+| `thread.history` | `params.threadId` | the thread |
 | `request.respond` | `params.requestId` | the runtime request's thread (`"runtimeRequests"."threadId"`) |
 | `backgroundTask.stop` | `params.taskId`, else `params.threadId` | the task's thread, read from the hub's own `"backgroundTasks"."threadId"` row when `taskId` is given |
 | `thread.start` | `params.environmentId`, or `params.deviceId` when there is none | the environment, or that device itself (a thread with no folder) |
@@ -1612,12 +1771,16 @@ params unchanged, including any `threadId` beside it: the Mac must act on `taskI
 trust `threadId` for that. A `taskId` the hub has no live row for is `not_found`, even with a valid
 `threadId`. `{ threadId, all: true }` with no `taskId` routes by the thread. The phone renames an
 environment through the change log
-(`environments.name` is phone-writable), never over the link. The hub checks, in this order:
+(`environments.name` is phone-writable), never over the link. A `thread.history` carries
+`{ threadId, before, offset, digest? }` and reads one piece of the thread's transcript from the Mac
+(see *Reading history from the Mac* below); the hub routes by `threadId` and interprets neither the
+other params nor the result. The hub checks, in this order:
 
-1. **Role and method.** A `command` from a host link, or with a method outside the nine, is
+1. **Role and method.** A `command` from a host link, or with a method outside the ten, is
    `not_found` (a host never sends commands; an unknown method answers by the frame's `id`).
 2. **Limits.** (A resend of a command still in flight is not counted; see *In flight*.) A client device may send 60 commands a minute (a sliding window), in bursts of at
-   most 20 (after a burst, one a second). A user's `turn.send` and `thread.start` together are
+   most 20 (after a burst, one a second). `thread.history` is counted apart, and not among those 60:
+   600 a minute for each client device, with no burst limit. A user's `turn.send` and `thread.start` together are
    limited to 20 a minute across all of their devices. Over a limit the answer is `rate_limited`
    with `details.retryAfterMs`. A command refused by the user's limit still counts toward the
    device's. Limits are in memory and per hub process. Before any of this, a link may have at
@@ -1637,7 +1800,8 @@ environment through the change log
      `command_expired`) and `from` (the calling device's id and name). If the Mac's link dropped
      meanwhile the answer is `device_offline`; if its outbound queue stays full for 5 seconds the
      answer is `relay_timeout` (the Mac is online but not taking frames in time).
-   - **Owner offline, `turn.send`, `thread.start`, `turn.lookup`, or an environment edit:**
+   - **Owner offline, `turn.send`, `thread.start`, `turn.lookup`, `thread.history`, or an
+     environment edit:**
      `device_offline` at once,
      with `details: { deviceId, deviceName, lastSeenAt }` (`lastSeenAt` omitted for a Mac never
      seen). These are never held.
@@ -1656,6 +1820,35 @@ know (a newer phone through a newer hub) answers at once with a `reply` whose er
 `unsupported_capability`, `details: { reason: "unknown_method", method }`, rather than leaving the
 hub to answer `relay_timeout`. Any other frame a device cannot read is skipped, and the link stays up.
 
+**Reading history from the Mac.** `thread.history` lets a phone show a thread whose transcript the hub
+withholds. It works whatever the account's entitlements, and it is read-only: neither the hub nor the
+phone stores or logs what it carries. The Mac answers from its own database, in pages, each read in
+chunks because a page can be larger than a host frame.
+
+Params: `threadId`; `before`, an item `sequence` or `null`; `offset`, a byte position in the page; and
+`digest`, left out of a page's first request. Result:
+
+```json
+{"total": 180233, "offset": 0, "chunk": "<base64>", "digest": "<64 lowercase hex digits>"}
+```
+
+- A page is the JSON `{ "items": [...], "next": 41 }`: the newest items whose `sequence` is below
+  `before` (the newest of all when it is `null`), oldest first. `next` is the `before` of the next older
+  page, and is absent at the start of the thread. A page holds up to 196,608 bytes of items
+  (`pageBytes`), or one item when that alone is larger. An item's payload over 1 MiB is replaced by the
+  same `{"truncated": true, "bytes": n}` as in sync.
+- `chunk` is up to 131,072 bytes (`chunkBytes`) of that JSON from `offset`, in base64; `total` is the
+  length of all of it, and `digest` the SHA-256 of all of it.
+- Each later request sends the `digest` it was given. The Mac holds up to 4 encoded pages in memory,
+  each for 60 seconds after it was last served, and answers a held digest from the same bytes whatever
+  the thread does meanwhile. With no digest, or one it does not hold, it encodes the page as it is now
+  and answers with that page's digest.
+- An answer with another digest is from another version of the page: discard the chunks so far and begin
+  again at offset 0. An `offset` outside the page is `protocol_invalid` with `details: { reason:
+  "offset_out_of_range", total, digest }`; begin again there too. The phone begins one page again at
+  most 3 times, and checks the assembled bytes against the digest.
+- A thread the Mac does not have, or that the user deleted, is `not_found`.
+
 **In flight.** A command is in flight from when it arrives (before the limits) until its answer is
 queued for the caller, keyed by the calling *device* and the `id`. A second command with the same
 key while the first is in flight attaches to it: it is not counted against the limits, not
@@ -1668,7 +1861,7 @@ forwarded to the Mac again, and the Mac recognises it.
 
 **A thread just started.** When the hub forwards `thread.start`, it remembers for 5 minutes that
 `params.threadId` belongs to that Mac, for that user, and consults this before the thread lookup.
-So `turn.send` (and `turn.interrupt`, `turn.lookup`) reach the new thread before the Mac's next
+So `turn.send` (and `turn.interrupt`, `turn.lookup`, `thread.history`) reach the new thread before the Mac's next
 push brings its row. Another user's command for that thread id is still `not_found`.
 
 A host answers each forwarded command once with `reply { id, result }` or
@@ -1685,6 +1878,7 @@ its params, its result, or a token.
 | `device_offline` | step 5; `details: { deviceId, deviceName, lastSeenAt? }` |
 | `relay_timeout` | step 6, or step 5 when the Mac's queue stays full for 5 seconds |
 | `internal_error` | the hub could not read the database to route the command |
+| `account_suspended` | the caller's account was suspended while its link was open. The link closes with code 4004, which may come first. A `watch` sent then has no answer but the close |
 
 ### Watching and live events
 
@@ -1764,6 +1958,7 @@ replies and errors wait for room, and presence is kept as described under *Prese
 | 4001 | the device was revoked, or the token the link was opened with is no longer valid (log-out, account deleted or merged) | stop until it joins or signs in again |
 | 4002 | `client_too_old` | stop and update |
 | 4003 | no frame for 30 seconds | reconnect with backoff |
+| 4004 | the account is suspended; the token is still valid | keep the token and reconnect with backoff (each upgrade is `403 account_suspended` until the account is resumed) |
 
 Reconnect backoff is 1 second doubling to 30 (15 on the phone) with full jitter, reset after a
 link has stayed up for 60 seconds. An upgrade refused `429 rate_limited` waits at least its
@@ -1837,15 +2032,15 @@ sign-in begin writes a ceremony, so it is refused too; `GET /v1/auth/config` and
 
 before the body is read; on the authenticated routes after the token is checked (a bad token is
 still `401`), on `POST /v1/enroll` before the code is checked, and on the sign-in routes after
-their rate limit. Reads (`GET /v1/changes`, `GET /v1/snapshot`, `GET /v1/me`,
-`GET /v1/devices`), `/healthz`, and `/readyz` are unchanged, except that `/readyz` reports
+their rate limit. Reads (`GET /v1/changes`, `GET /v1/snapshot`,
+`GET /v1/threads/{id}/transcript`, `GET /v1/me`, `GET /v1/devices`), `/healthz`, and `/readyz` are unchanged, except that `/readyz` reports
 `"maintenance": "read_only"`. A client treats `maintenance` like a transient failure: keep the
 outbox, retry after the header's delay.
 
 Over the link, a client's `turn.send`, `thread.start`, `request.respond`, `environment.create`,
 `environment.update`, `environment.delete`, and `backgroundTask.stop` are answered at once
 with a `reply` whose error is `maintenance` and the same message, and are not forwarded.
-`turn.lookup`, `turn.interrupt`, and `watch` continue.
+`turn.lookup`, `thread.history`, `turn.interrupt`, and `watch` continue.
 
 ## Logging
 

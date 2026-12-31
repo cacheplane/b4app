@@ -8,6 +8,7 @@ public enum RelayMethod: String, Codable, Sendable, CaseIterable {
   case requestRespond = "request.respond"
   case threadStart = "thread.start"
   case turnLookup = "turn.lookup"
+  case threadHistory = "thread.history"
   case environmentCreate = "environment.create"
   case environmentUpdate = "environment.update"
   case environmentDelete = "environment.delete"

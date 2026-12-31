@@ -97,8 +97,8 @@ private func writeVersion1File(_ path: String) throws {
     let raw = try RawSQLite(path: path)
     defer { raw.close() }
     #expect(try raw.integer("PRAGMA user_version") == MirrorSchema.version)
-    #expect(MirrorSchema.version == 14)
-    #expect(MirrorSchema.migrations.map(\.version) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14])
+    #expect(MirrorSchema.version == 15)
+    #expect(MirrorSchema.migrations.map(\.version) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
     for table in ["environments", "environmentFolders", "devices", "outbox", "columnClocks"] {
       #expect(try raw.integer("SELECT count(*) FROM sqlite_master WHERE name = '\(table)'") == 1, "\(table)")
     }
@@ -337,7 +337,7 @@ private func writeVersion1File(_ path: String) throws {
       try raw.exec("PRAGMA user_version = 7")
       try raw.exec("COMMIT")
     }
-    #expect(MirrorSchema.version == 14)
+    #expect(MirrorSchema.version == 15)
 
     let store = try MirrorStore(path: path)
     #expect(try store.thread(id: "thread-1")?.title == "Kept")
@@ -446,7 +446,7 @@ private func writeVersion1File(_ path: String) throws {
     }
     let raw = try RawSQLite(path: path)
     defer { raw.close() }
-    #expect(try raw.integer("PRAGMA user_version") == 14)
+    #expect(try raw.integer("PRAGMA user_version") == 15)
   }
 
   /// A version 9 file with no view settings row opens at version 10 with none, and an empty outbox.
@@ -560,6 +560,32 @@ private func writeVersion1File(_ path: String) throws {
     _ = try store.applySnapshot(
       SnapshotResponse(changes: [fixture[0], fixture[1], fixture[15]], clocks: [], next: 90))
     #expect(try store.stillOutstanding(keys: ["task:unknown"]).isEmpty)
+  }
+
+  /// A version 14 file gains an empty `threadWindow` in place, keeping its rows and cursor: every thread
+  /// is as it was, and no snapshot is owed.
+  @Test func migrationFifteenAddsTheTable() throws {
+    let path = temporaryPath()
+    defer { MirrorStoreTests.remove(path) }
+    try writeVersion12File(path, cursor: 87)
+    do {
+      let raw = try RawSQLite(path: path)
+      defer { raw.close() }
+      try raw.exec("BEGIN")
+      for statement in MirrorSchema.version13 + MirrorSchema.version14 { try raw.exec(statement) }
+      try raw.exec(#"UPDATE "syncState" SET "snapshotOwed" = 0"#)
+      try raw.exec("PRAGMA user_version = 14")
+      try raw.exec("COMMIT")
+    }
+    let store = try MirrorStore(path: path)
+    #expect(store.cursor == 87 && !store.snapshotOwed)
+    #expect(try store.thread(id: "thread-1") != nil)
+    #expect(try store.historyState(threadId: "thread-1") == .local)
+    #expect(try store.owedTranscripts().isEmpty)
+    #expect(!MirrorSchema.syncedTables.contains { $0.table == "threadWindow" })
+    try store.applyWindow([WindowEntry(threadId: "thread-1", served: false, hasTranscript: true)])
+    // The state is stored, so it survives the app.
+    #expect(try MirrorStore(path: path).historyState(threadId: "thread-1") == .onMac)
   }
 
   @Test func aNewFileOwesNoSnapshot() throws {

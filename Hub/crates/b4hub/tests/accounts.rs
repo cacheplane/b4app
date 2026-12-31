@@ -14,9 +14,10 @@ use b4hub::apple::{seal_refresh_token, AppleGrant, AppleRevoker, RevokeError};
 use b4hub::config::Signup;
 use b4hub::serve::AppState;
 use b4hub_core::change::{Change, ChangeOp};
+use b4hub_core::entitlements::{Allowance, HISTORY_SERVED_DAYS};
 use b4hub_db::accounts::{self, Identity, Principal};
 use b4hub_db::settings::{Maintenance, MaintenanceMode};
-use b4hub_db::{changes, devices, orgs, Db};
+use b4hub_db::{changes, devices, entitlements, orgs, usage, Db};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use common::authenticator::{decode, Authenticator};
@@ -392,6 +393,107 @@ async fn me_lists_identities(pool: PgPool) {
     sign_in(hub, &mut authenticator, 0, device("iPhone", "ios")).await;
     let me = hub.get("/v1/me", Some(t)).await;
     assert!(me.body["identities"][0]["lastUsedAt"].is_string());
+}
+
+#[sqlx::test(migrations = false)]
+async fn me_reports_entitlements_and_usage(pool: PgPool) {
+    let setup = setup(&pool).await;
+    let hub = &setup.hub;
+    let (_, blove) = enrolled_blove(&setup).await;
+    let t = token(&blove);
+
+    let before = hub.get("/v1/me", Some(t)).await;
+    assert_eq!(before.status, StatusCode::OK, "{}", before.body);
+    assert_eq!(
+        before.body["entitlements"],
+        json!({
+            "history.servedDays": null,
+            "history.servedBytes": null,
+            "storage.retainedBytes": null,
+        })
+    );
+    assert_eq!(
+        before.body["usage"],
+        json!({"storedBytes": 0, "recountedAt": null})
+    );
+    let mut keys: Vec<&str> = before
+        .body
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "createdAt",
+            "deviceId",
+            "deviceName",
+            "entitlements",
+            "identities",
+            "onboarded",
+            "org",
+            "orgId",
+            "platform",
+            "usage",
+            "user",
+            "userId",
+        ]
+    );
+
+    entitlements::set_default(
+        &setup.admin,
+        HISTORY_SERVED_DAYS,
+        Some(Allowance::Limit(30)),
+    )
+    .await
+    .unwrap();
+    let push = json!({"changes": [{
+        "deviceSeq": 1, "wall": 1_761_900_000_000_i64, "table": "connections",
+        "rowId": "conn-1", "op": "insert", "column": null,
+        "value": {"id": "conn-1", "kind": "codex", "label": "x"},
+    }]});
+    let pushed = call(hub, "POST", "/v1/changes", Some(&push), t).await;
+    assert_eq!(pushed.status, StatusCode::OK, "{}", pushed.body);
+
+    let mut after = hub.get("/v1/me", Some(t)).await.body;
+    assert_eq!(
+        after["entitlements"],
+        json!({
+            "history.servedDays": 30,
+            "history.servedBytes": null,
+            "storage.retainedBytes": null,
+        })
+    );
+    assert!(after["usage"]["storedBytes"].as_i64().unwrap() > 0);
+    assert_eq!(after["usage"]["recountedAt"], Value::Null);
+
+    let who = principal(hub, t).await;
+    usage::recount(&hub.state.db, who.org_id).await.unwrap();
+    let recounted = hub.get("/v1/me", Some(t)).await.body;
+    assert!(recounted["usage"]["recountedAt"]
+        .as_str()
+        .is_some_and(|at| at.ends_with('Z')));
+    assert_eq!(
+        recounted["usage"]["storedBytes"],
+        after["usage"]["storedBytes"]
+    );
+
+    // Every other field is as it was.
+    for field in ["entitlements", "usage"] {
+        after[field] = before.body[field].clone();
+    }
+    assert_eq!(after, before.body);
+
+    // A malformed stored default is an error, never "unlimited".
+    sqlx::query("UPDATE hub_settings SET value = '[]' WHERE key = 'default_entitlements'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let broken = hub.get("/v1/me", Some(t)).await;
+    assert_eq!(broken.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(broken.code(), "internal_error");
 }
 
 // ---- Adding a passkey ----

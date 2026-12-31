@@ -162,6 +162,25 @@ private func seeded() throws -> WorkspaceDatabase {
     #expect(try db.displayItems(turnId: "none").isEmpty)
   }
 
+  @Test func pagedItemsAreTheNewestBelowBefore() throws {
+    let db = try twoTurns()
+    defer { try? db.close() }
+    let all = try db.displayItems(threadId: "t1")
+    let sequences = all.map(\.sequence)
+    #expect(sequences.count > 4)
+    // The newest, returned oldest first.
+    #expect(try db.displayItems(threadId: "t1", before: nil, limit: 3) == Array(all.suffix(3)))
+    // `before` itself is left out.
+    let boundary = sequences[4]
+    #expect(try db.displayItems(threadId: "t1", before: boundary, limit: 2) == Array(all[2..<4]))
+    // Fewer than `limit` remain.
+    #expect(try db.displayItems(threadId: "t1", before: sequences[1], limit: 5) == [all[0]])
+    #expect(try db.displayItems(threadId: "t1", before: Int.max, limit: 100) == all)
+    #expect(try db.displayItems(threadId: "t1", before: sequences[0], limit: 5).isEmpty)
+    #expect(try db.displayItems(threadId: "t1", before: -5, limit: 5).isEmpty)
+    #expect(try db.displayItems(threadId: "none", before: nil, limit: 5).isEmpty)
+  }
+
   @Test func theLatestReplyIsTheLastReadableOneOfTheThreadsOwn() throws {
     let db = try twoTurns()
     defer { try? db.close() }

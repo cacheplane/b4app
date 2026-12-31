@@ -246,7 +246,7 @@ public enum Coordinator {
       defer { scope.leave() }
       await scope.hub.reconnectLink()
       _ = await scope.sessions.reconcileAll(reason: "wake")
-      _ = try? await scope.hub.pushNow()
+      await scope.hub.backgroundPush(reason: "wake")
     }
     await sleepWatcher.start()
     logger.info(

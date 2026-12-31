@@ -116,6 +116,18 @@ const PINNED: &[(&str, &str)] = &[
         "0026_device_lifecycle.sql",
         "ba58441c80f587eabcbd687e36e44b05821c5b469489d74205434e2aaa338f19",
     ),
+    (
+        "0027_entitlements.sql",
+        "bbb1c02ad95a4b0b2d1a1e576c4bc4ab629138dc76f0603c75b147a9197e3e6e",
+    ),
+    (
+        "0028_thread_window.sql",
+        "9af31ce3e25387aaeaf840cc0bf94897e51e83db00b7f3a2b346b78f176b6ad3",
+    ),
+    (
+        "0029_operator.sql",
+        "9e998580194de10e8456a4d0677475033fc5be38bfa27735aac32a401bc8342e",
+    ),
 ];
 
 #[test]

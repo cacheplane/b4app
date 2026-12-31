@@ -10,8 +10,11 @@ pub mod accounts;
 pub mod ceremonies;
 pub mod changes;
 pub mod devices;
+pub mod directory;
+pub mod entitlements;
 pub mod instances;
 pub mod migrate;
+pub mod operator;
 pub mod orgs;
 pub mod prune;
 pub mod push;
@@ -20,6 +23,8 @@ pub mod settings;
 pub mod signals;
 pub mod snapshot;
 mod tenant;
+pub mod usage;
+pub mod window;
 
 /// Everything that can go wrong in this crate. Messages never include a connection URL.
 #[derive(Debug, thiserror::Error)]
@@ -79,6 +84,22 @@ pub enum Error {
     /// Deleting a user is only implemented for the owner of a personal org.
     #[error("the account belongs to a shared org")]
     SharedOrg,
+    /// An entitlement key this build does not define.
+    #[error("unknown entitlement {0}")]
+    UnknownEntitlement(String),
+    /// A Mac's push while its account stores at least as much as `storage.retainedBytes` allows;
+    /// nothing of the push was recorded.
+    #[error("the account stores {stored_bytes} bytes, at or over its ceiling of {ceiling}")]
+    StorageCeiling { stored_bytes: i64, ceiling: u64 },
+    /// The user has no thread of that id, or it is deleted.
+    #[error("no such thread")]
+    ThreadNotFound,
+    /// The thread's transcript is outside the account's window (`thread_window`).
+    #[error("the thread's transcript is withheld")]
+    TranscriptWithheld,
+    /// The session is live, but its user or org is suspended.
+    #[error("this account is suspended")]
+    AccountSuspended,
 }
 
 /// Why [`Error::MergeRefused`] refused, as `merge_refused`'s `details.reason` names it.

@@ -438,6 +438,7 @@ async fn serve_link<S: LinkSocket>(
     }
     let ended = !probe && !signals::check_session(&relay, &link.state.db, &link.handle).await;
     let close = if ended {
+        // Only a candidate: a cause `check_session` retained (a suspension's 4004) wins at the end.
         Some(Close::session_ended())
     } else {
         link.run(&mut socket, &mut outbound, &mut closing).await
@@ -805,7 +806,7 @@ impl Link {
                 id, method, params, ..
             } => {
                 // While maintenance is on, a client's commands that change something answer as
-                // the HTTP write routes do; `turn.lookup` and `watch` continue.
+                // the HTTP write routes do; `turn.lookup`, `thread.history`, and `watch` continue.
                 if role == Role::Client && writes(method) {
                     if let Some(paused) = self.state.maintenance.current() {
                         tracing::info!(
@@ -1079,9 +1080,9 @@ async fn hub_stopping(stopping: &mut tokio::sync::watch::Receiver<bool>) {
 
 /// The commands that change something on the Mac, refused while maintenance is on: `turn.send`,
 /// `thread.start`, `request.respond`, the environment edits, and `backgroundTask.stop`.
-/// `turn.lookup` is a read, and `turn.interrupt` stops work rather than starting it, so both
-/// continue; a task stop is refused in maintenance by the spec's rule although `turn.interrupt` is
-/// not.
+/// `turn.lookup` and `thread.history` are reads, and `turn.interrupt` stops work rather than
+/// starting it, so they continue; a task stop is refused in maintenance by the spec's rule although
+/// `turn.interrupt` is not.
 fn writes(method: RelayMethod) -> bool {
     matches!(
         method,

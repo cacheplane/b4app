@@ -299,11 +299,28 @@ public struct MeResponse: Codable, Sendable, Equatable {
   public var onboarded: Bool
   /// Every sign-in method of the user, oldest first.
   public var identities: [Identity]
+  /// What the account may use, by key (`storage.retainedBytes`); a `null` value is no limit. Nil from a
+  /// hub older than entitlements. A value that is neither an integer nor `null` is left out: neither
+  /// this nor `usage` can fail the answer, which sync waits for.
+  public var entitlements: [String: Int?]?
+  /// What the account uses now. Nil from a hub older than metering, or when it cannot be read.
+  public var usage: Usage?
+
+  public struct Usage: Codable, Sendable, Equatable {
+    public var storedBytes: Int
+    /// When the hub last recounted `storedBytes`, exactly as it sent it; nil when it never has.
+    public var recountedAt: String?
+
+    public init(storedBytes: Int, recountedAt: String? = nil) {
+      self.storedBytes = storedBytes
+      self.recountedAt = recountedAt
+    }
+  }
 
   public init(
     deviceId: String, deviceName: String, platform: String, org: OrgInfo, user: UserInfo, createdAt: String,
     fullName: String? = nil, onboarded: Bool = true, identities: [Identity] = [], userId: String? = nil,
-    orgId: String? = nil
+    orgId: String? = nil, entitlements: [String: Int?]? = nil, usage: Usage? = nil
   ) {
     self.deviceId = deviceId
     self.userId = userId
@@ -316,13 +333,32 @@ public struct MeResponse: Codable, Sendable, Equatable {
     self.createdAt = createdAt
     self.onboarded = onboarded
     self.identities = identities
+    self.entitlements = entitlements
+    self.usage = usage
   }
 
   private enum CodingKeys: String, CodingKey {
     case deviceId, userId, orgId, deviceName, platform, org, user, createdAt, onboarded, identities
+    case entitlements, usage
   }
 
   private enum UserKeys: String, CodingKey { case username, displayName, fullName }
+
+  /// One entitlement's value: `.some(nil)` for `null`, nil for one that is not an integer.
+  private struct Limit: Decodable {
+    let value: Int??
+
+    init(from decoder: Decoder) throws {
+      let container = try decoder.singleValueContainer()
+      if container.decodeNil() {
+        value = .some(nil)
+      } else if let limit = try? container.decode(Int.self) {
+        value = .some(limit)
+      } else {
+        value = nil
+      }
+    }
+  }
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -340,6 +376,9 @@ public struct MeResponse: Codable, Sendable, Equatable {
     createdAt = try container.decode(String.self, forKey: .createdAt)
     onboarded = try container.decodeIfPresent(Bool.self, forKey: .onboarded) ?? true
     identities = try container.decodeIfPresent([Identity].self, forKey: .identities) ?? []
+    entitlements = (try? container.decodeIfPresent([String: Limit].self, forKey: .entitlements))?
+      .compactMapValues(\.value)
+    usage = try? container.decodeIfPresent(Usage.self, forKey: .usage)
   }
 
   /// Writes `fullName` as `null` when unset, as the hub does.
@@ -358,6 +397,8 @@ public struct MeResponse: Codable, Sendable, Equatable {
     try container.encode(createdAt, forKey: .createdAt)
     try container.encode(onboarded, forKey: .onboarded)
     try container.encode(identities, forKey: .identities)
+    try container.encodeIfPresent(entitlements, forKey: .entitlements)
+    try container.encodeIfPresent(usage, forKey: .usage)
   }
 }
 
@@ -399,14 +440,62 @@ public struct PushResponse: Codable, Sendable, Equatable {
   }
 }
 
+/// Whether the hub serves a thread's transcript (its `displayItems`) to this account's devices, and
+/// whether it holds any of one. Everything else of a thread is always served.
+public struct WindowEntry: Codable, Sendable, Equatable {
+  public var threadId: String
+  public var served: Bool
+  public var hasTranscript: Bool
+
+  public init(threadId: String, served: Bool, hasTranscript: Bool) {
+    self.threadId = threadId
+    self.served = served
+    self.hasTranscript = hasTranscript
+  }
+}
+
 public struct PullResponse: Codable, Sendable, Equatable {
   public var changes: [StoredChange]
   public var next: Int
   public var more: Bool
+  /// The threads whose transcript began or stopped being served in this page's range, as they are now.
+  /// The hub omits the key when there are none, and so does the encoder.
+  public var window: [WindowEntry]
 
-  public init(changes: [StoredChange], next: Int, more: Bool) {
+  public init(changes: [StoredChange], next: Int, more: Bool, window: [WindowEntry] = []) {
     self.changes = changes
     self.next = next
+    self.more = more
+    self.window = window
+  }
+
+  private enum CodingKeys: String, CodingKey { case changes, next, more, window }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    changes = try container.decode([StoredChange].self, forKey: .changes)
+    next = try container.decode(Int.self, forKey: .next)
+    more = try container.decode(Bool.self, forKey: .more)
+    window = try container.decodeIfPresent([WindowEntry].self, forKey: .window) ?? []
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(changes, forKey: .changes)
+    try container.encode(next, forKey: .next)
+    try container.encode(more, forKey: .more)
+    if !window.isEmpty { try container.encode(window, forKey: .window) }
+  }
+}
+
+/// `GET /v1/threads/{id}/transcript`: a page of one thread's items as synthetic inserts, by `sequence`
+/// and then id. It is the thread as it was when it was read and names no position in the feed.
+public struct TranscriptPage: Codable, Sendable {
+  public var changes: [StoredChange]
+  public var more: Bool
+
+  public init(changes: [StoredChange], more: Bool) {
+    self.changes = changes
     self.more = more
   }
 }
@@ -433,11 +522,32 @@ public struct SnapshotResponse: Codable, Sendable, Equatable {
   public var changes: [StoredChange]
   public var clocks: [ColumnClock]
   public var next: Int
+  /// Every thread whose transcript the snapshot leaves out. Absent when there are none, as in a pull.
+  public var window: [WindowEntry]
 
-  public init(changes: [StoredChange], clocks: [ColumnClock], next: Int) {
+  public init(changes: [StoredChange], clocks: [ColumnClock], next: Int, window: [WindowEntry] = []) {
     self.changes = changes
     self.clocks = clocks
     self.next = next
+    self.window = window
+  }
+
+  private enum CodingKeys: String, CodingKey { case changes, clocks, next, window }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    changes = try container.decode([StoredChange].self, forKey: .changes)
+    clocks = try container.decode([ColumnClock].self, forKey: .clocks)
+    next = try container.decode(Int.self, forKey: .next)
+    window = try container.decodeIfPresent([WindowEntry].self, forKey: .window) ?? []
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(changes, forKey: .changes)
+    try container.encode(clocks, forKey: .clocks)
+    try container.encode(next, forKey: .next)
+    if !window.isEmpty { try container.encode(window, forKey: .window) }
   }
 }
 
@@ -530,7 +640,7 @@ public struct HubError: Error, Sendable, Equatable, CustomStringConvertible {
   public var code: String
   public var message: String
   public var status: Int
-  /// How long the hub asks the caller to wait, on a `rate_limited` answer.
+  /// How long the hub asks the caller to wait, on a `rate_limited` or `storage_ceiling` answer.
   public var retryAfterMs: Int?
   /// `details.reason`: on a `merge_refused` answer `same_account`, `has_mac`, or `shared_org`; on a
   /// passkey sign-in's `credential_rejected`, `unknownCredential` or nothing.
@@ -540,6 +650,8 @@ public struct HubError: Error, Sendable, Equatable, CustomStringConvertible {
 
   /// The `credential_rejected` reason that says no account holds the asserted passkey.
   public static let unknownCredential = "unknown_credential"
+  /// The code of a push refused (403) because the account is at its storage ceiling.
+  public static let storageCeiling = "storage_ceiling"
 
   public init(
     kind: String, code: String, message: String, status: Int, retryAfterMs: Int? = nil, reason: String? = nil,

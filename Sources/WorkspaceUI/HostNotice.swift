@@ -102,11 +102,16 @@ extension WorkspaceModel {
 
   func offlineNotice(deviceId: String?, fallbackName: String?) -> HostNoticeMessage? {
     guard case .disconnected(let seen) = hostPhase(deviceId: deviceId) else { return nil }
-    let named = deviceId.flatMap { hostPresence[$0]?.name }.flatMap { $0.isEmpty ? nil : $0 }
-    let name = named ?? fallbackName ?? "Your Mac"
+    let name = hostName(deviceId: deviceId, fallbackName: fallbackName)
     let text =
       seen.map { HostNoticeMessage.offline(name: name, lastSeen: $0, now: now()) } ?? "\(name) is offline"
     return HostNoticeMessage(kind: .offline, text: text)
+  }
+
+  /// The Mac's name as presence gives it, else as the thread's row does.
+  func hostName(deviceId: String?, fallbackName: String?) -> String {
+    deviceId.flatMap { hostPresence[$0]?.name }.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackName
+      ?? "Your Mac"
   }
 
   /// Why the composer, Stop, and approvals are off for this thread: its Mac is offline or left the
@@ -191,6 +196,7 @@ extension WorkspaceModel {
     guard relaysThroughHub else { return }
     if !wasConnected, hubLinkPhase == .connected { retryLostSends() }
     advancePendingSends()
+    readHistoryIfMacReturned()
   }
 
   /// Redraw when the first reconnecting Mac's grace runs out, on the model's clock.
@@ -217,11 +223,13 @@ extension WorkspaceModel {
 
 /// A notice about the Mac, at the top of the thread list and of a thread. Reconnecting is one quiet
 /// muted line with a small spinner; offline and left-the-hub are a persistent line on the raised
-/// surface with a danger dot, like the sync banner. Never interactive: it explains why controls are off.
+/// surface with a danger dot, like the sync banner. Not interactive, since it explains why controls are
+/// off, unless there is something to try again (`retry`).
 /// The surface goes across the page unless `box` says otherwise, as the thread list's does.
 struct HostNotice: View {
   let message: HostNoticeMessage
   var box = NoticeBox.page
+  var retry: (() -> Void)?
 
   var body: some View {
     HStack(spacing: LLA.Space.s) {
@@ -235,9 +243,12 @@ struct HostNotice: View {
         .foregroundStyle(message.kind == .reconnecting ? LLA.Color.muted : LLA.Color.ink)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
+      if let retry {
+        Button("Retry", action: retry).buttonStyle(.llaLink)
+      }
     }
     .modifier(InNoticeBox(box: box, fill: message.kind == .reconnecting ? .clear : LLA.Color.surfaceRaised))
-    .accessibilityElement(children: .combine)
+    .accessibilityElement(children: retry == nil ? .combine : .contain)
     .accessibilityIdentifier("host-notice")
   }
 }

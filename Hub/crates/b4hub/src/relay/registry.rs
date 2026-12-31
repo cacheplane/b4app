@@ -75,6 +75,18 @@ impl Close {
         }
     }
 
+    /// The account was suspended. Its tokens are still good, so unlike [`Close::session_ended`] the
+    /// device keeps its session and reconnects with backoff, as after [`Close::silent`]; its
+    /// upgrades are refused until the account is resumed.
+    pub fn suspended() -> Close {
+        Close {
+            disposition: CloseDisposition::Terminal,
+            code: close_code::SUSPENDED,
+            reason: "account suspended",
+            error: None,
+        }
+    }
+
     /// The hub is shutting down.
     pub fn shutdown() -> Close {
         Close {
@@ -2256,6 +2268,35 @@ mod tests {
         ] {
             assert_eq!(close.disposition, CloseDisposition::Fence);
         }
+    }
+
+    #[test]
+    fn a_suspension_closes_like_the_other_closes_the_apps_retry() {
+        let suspended = Close::suspended();
+        assert_eq!(suspended.disposition, Close::silent().disposition);
+        for stops in [
+            Close::replaced(),
+            Close::revoked(),
+            Close::session_ended(),
+            Close::client_too_old(2),
+        ] {
+            assert_ne!(suspended.code, stops.code);
+        }
+    }
+
+    /// A link that finds its account suspended at its first check ends with `session_ended` as its
+    /// candidate. The apps would take that code for a dead token, so the suspension's must win.
+    #[test]
+    fn a_retained_suspension_beats_the_session_ended_candidate() {
+        let relay = Relay::new();
+        let link = relay.register_synthetic_model(identity(1, Role::Host));
+        assert!(relay.close_generation(
+            link.handle.device_id,
+            link.handle.generation,
+            Close::suspended(),
+        ));
+        let (close, _, _) = relay.finish_close(&link.handle, Some(Close::session_ended()));
+        assert_eq!(close.unwrap().code, 4004);
     }
 
     #[test]

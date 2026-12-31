@@ -9,7 +9,8 @@ import WorkspaceStorage
 /// Every method that reads or writes the store runs on the signed-in account's scope, resolved per
 /// command (`needsAccount`); with nobody signed in it answers `signed_out` before its params are read.
 /// `system.*`, `diagnostics.read`, `events.replay` (the shared event log, which carries
-/// `account.changed`), and the relay-only `turn.lookup` need no account; `hub.join` signs in when nobody is.
+/// `account.changed`), and the relay-only `turn.lookup` and `thread.history` need no account; `hub.join`
+/// signs in when nobody is.
 /// `account.*` is routed to the account manager without an account; the commands that act on the
 /// signed-in one answer `signed_out` themselves, and `account.logout` and `account.delete` (like
 /// `hub.leave`) run outside the scope's gate, since closing the scope waits for what is inside it.
@@ -144,7 +145,7 @@ public actor Router {
   /// purpose: a new method has to be put in one group or the other.
   static func needsAccount(_ method: WorkspaceProtocol.Method) -> Bool {
     switch method {
-    case .systemPing, .diagnosticsRead, .eventsReplay, .hubJoin, .turnLookup, .accountStatus,
+    case .systemPing, .diagnosticsRead, .eventsReplay, .hubJoin, .turnLookup, .threadHistory, .accountStatus,
       .accountPasskeyBegin, .accountPasskeyFinish, .accountAppleStart, .accountAppleFinish,
       .accountCompleteProfile, .accountLogout, .accountIdentities, .accountDevices, .accountRevokeDevice,
       .accountAddPasskeyBegin,
@@ -207,7 +208,7 @@ public actor Router {
           details: ["epoch": .string(events.epoch), "sequence": .number(Double(await events.sequence))])
       }
       return try JSONValue(encoding: EventsReplay.Result(events: replayed))
-    case .turnLookup:
+    case .turnLookup, .threadHistory:
       throw WorkspaceError(.unsupportedCapability, "Only relayed from the hub.")
     case .hubJoin:
       let params = try command.params(for: HubJoin.self)
@@ -282,7 +283,7 @@ public actor Router {
     let sessions = scope.sessions
     let servers = scope.servers
     switch command.method {
-    case .systemPing, .diagnosticsRead, .eventsReplay, .hubJoin, .turnLookup, .accountStatus,
+    case .systemPing, .diagnosticsRead, .eventsReplay, .hubJoin, .turnLookup, .threadHistory, .accountStatus,
       .accountPasskeyBegin, .accountPasskeyFinish, .accountAppleStart, .accountAppleFinish,
       .accountCompleteProfile, .accountLogout, .accountIdentities, .accountDevices, .accountRevokeDevice,
       .accountAddPasskeyBegin,

@@ -1,9 +1,10 @@
 //! Command line, environment settings, and the commands (`serve`, `migrate`, `seed`, `enroll`,
-//! `prune`, `maintenance`).
+//! `prune`, `maintenance`, `accounts`, `devices`, `entitlements`, `usage`, `window`, `operator`).
 //!
 //! A missing or malformed setting is a [`ConfigError`] that names the setting and never echoes
 //! its value (the database URLs carry passwords); `main` prints it on one line and exits 2.
-//! Everything else that fails exits 1.
+//! So do [`CliError::OperatorRequired`] and [`CliError::NotConfirmed`]. Everything else that fails
+//! exits 1.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -13,19 +14,35 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
+use serde_json::json;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 use url::Url;
 
 use b4hub_db::orgs::{self, OrgChoice};
 use b4hub_db::settings::Maintenance;
-use b4hub_db::{devices, Db};
+use b4hub_db::Db;
 
 use crate::config::{self, Config};
+use crate::deletion::{AppleAccess, DeleteError};
 use crate::instances::InstancesState;
 use crate::maintenance;
 use crate::push::{ApnsConfig, ApnsSender, PushError, PushSender, SpoolSender};
 use crate::serve::{self, AppState};
+
+mod accounts;
+mod devices;
+mod entitlements;
+mod operator;
+mod report;
+mod window;
+
+pub use accounts::{run_accounts, AccountsAction};
+pub use devices::{run_devices, DevicesAction};
+pub use entitlements::{run_entitlements, run_usage, EntitlementsAction, UsageAction};
+pub use operator::{operator, run_operator, Operator, OperatorAction};
+pub use report::Report;
+pub use window::{run_window, WindowAction};
 
 const DEFAULT_PORT: u16 = 8080;
 const DEFAULT_SHUTDOWN_WAIT_MS: u64 = 30_000;
@@ -44,6 +61,14 @@ const ENROLLMENT_TTL: Duration = Duration::from_secs(600);
     about = "The Personal Agent Workspace sync hub"
 )]
 pub struct Cli {
+    /// Print one JSON document instead of text. `serve`, `migrate`, `seed`, `enroll` and `prune`
+    /// ignore it.
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Your name, recorded with each change to an account or a limit; at most 64 characters.
+    /// Defaults to B4HUB_OPERATOR. Other commands ignore it.
+    #[arg(long, global = true, value_name = "name")]
+    pub operator: Option<String>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -75,6 +100,38 @@ pub enum Command {
     Maintenance {
         #[command(subcommand)]
         action: MaintenanceAction,
+    },
+    /// List accounts, find the one a person means, show what the hub holds for it, sign it out,
+    /// suspend or resume it, and delete it (connects with DATABASE_ADMIN_URL).
+    Accounts {
+        #[command(subcommand)]
+        action: AccountsAction,
+    },
+    /// List a user's devices and revoke one (connects with DATABASE_ADMIN_URL).
+    Devices {
+        #[command(subcommand)]
+        action: DevicesAction,
+    },
+    /// Read and change what accounts are allowed (connects with DATABASE_ADMIN_URL).
+    Entitlements {
+        #[command(subcommand)]
+        action: EntitlementsAction,
+    },
+    /// Read and recount the bytes stored for each user (connects with DATABASE_ADMIN_URL).
+    Usage {
+        #[command(subcommand)]
+        action: UsageAction,
+    },
+    /// Read and recompute which threads' transcripts are served to devices (connects with
+    /// DATABASE_ADMIN_URL).
+    Window {
+        #[command(subcommand)]
+        action: WindowAction,
+    },
+    /// Read the record of what operators changed (connects with DATABASE_ADMIN_URL).
+    Operator {
+        #[command(subcommand)]
+        action: OperatorAction,
     },
 }
 
@@ -204,13 +261,53 @@ pub enum CliError {
     /// Exit status 1: the push sender cannot start.
     #[error("{0}")]
     Push(#[from] PushError),
+    /// Exit status 2: a command that changes an account or a limit was not told, in at most 64
+    /// characters, who runs it. Nothing was changed.
+    #[error("name the operator with --operator <name> or B4HUB_OPERATOR")]
+    OperatorRequired,
+    /// Exit status 2: `accounts delete` was not given the same username twice. Nothing was changed.
+    #[error("--confirm must repeat the username")]
+    NotConfirmed,
+    /// Exit status 1: `accounts delete` stopped and the account is still there. `account` is
+    /// `org/username`.
+    #[error("could not delete {account}: {cause}")]
+    NotDeleted { account: String, cause: DeleteError },
+    /// Exit status 1: a history limit was refused, because the sizes it would act on may be missing.
+    /// The text says of what, and the command to run first. Nothing was changed.
+    #[error("{0}")]
+    NotMeasured(String),
+    /// Exit status 1: the change stands, but `operator log` will not show it.
+    #[error("the change was made but could not be recorded: {action}")]
+    NotRecorded { action: String },
+    /// Exit status 1: `usage recount` did not finish every org. `report` is what it prints,
+    /// with a line for each org that failed.
+    #[error("{failed} of {total} orgs could not be recounted")]
+    RecountIncomplete {
+        failed: usize,
+        total: usize,
+        report: Report,
+    },
+    /// Exit status 1: `window recompute` did not finish every org. `report` is as above.
+    #[error("{failed} of {total} orgs could not be recomputed")]
+    RecomputeIncomplete {
+        failed: usize,
+        total: usize,
+        report: Report,
+    },
 }
 
 impl CliError {
     pub fn exit_code(&self) -> u8 {
         match self {
-            CliError::Config(_) => 2,
-            CliError::Db(_) | CliError::Io(_) | CliError::Push(_) => 1,
+            CliError::Config(_) | CliError::OperatorRequired | CliError::NotConfirmed => 2,
+            CliError::Db(_)
+            | CliError::Io(_)
+            | CliError::Push(_)
+            | CliError::NotDeleted { .. }
+            | CliError::NotMeasured(_)
+            | CliError::NotRecorded { .. }
+            | CliError::RecountIncomplete { .. }
+            | CliError::RecomputeIncomplete { .. } => 1,
         }
     }
 }
@@ -519,54 +616,135 @@ impl Settings {
 
 /// Runs a parsed command.
 pub async fn run(cli: Cli, settings: &Settings) -> Result<(), CliError> {
+    let json = cli.json;
     match cli.command {
         Command::Serve { bind } => serve_command(bind, settings).await,
         Command::Migrate => migrate_command(settings).await,
         Command::Seed(args) => seed_command(args, settings).await,
         Command::Enroll(args) => enroll_command(args, settings).await,
         Command::Prune(args) => prune_command(args, settings).await,
-        Command::Maintenance { action } => maintenance_command(action, settings).await,
-        Command::Protocol { action } => protocol_command(action, settings).await,
+        Command::Maintenance { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            print(run_maintenance(action, &db).await, json)
+        }
+        Command::Protocol { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            print(run_protocol(action, &db).await, json)
+        }
+        Command::Accounts { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            let operator = operator(cli.operator.as_deref(), settings).ok();
+            let apple = || AppleAccess::from_settings(settings);
+            print(
+                run_accounts(action, &db, operator.as_ref(), apple).await,
+                json,
+            )
+        }
+        Command::Devices { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            let operator = operator(cli.operator.as_deref(), settings).ok();
+            print(run_devices(action, &db, operator.as_ref()).await, json)
+        }
+        Command::Entitlements { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            // Only the commands that change something need one, and they refuse without it.
+            let operator = operator(cli.operator.as_deref(), settings).ok();
+            print(run_entitlements(action, &db, operator.as_ref()).await, json)
+        }
+        Command::Usage { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            print(run_usage(action, &db).await, json)
+        }
+        Command::Window { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            print(run_window(action, &db).await, json)
+        }
+        Command::Operator { action } => {
+            let db = Db::connect(&settings.admin_url()?).await?;
+            print(run_operator(action, &db).await, json)
+        }
     }
 }
 
-async fn protocol_command(action: ProtocolAction, settings: &Settings) -> Result<(), CliError> {
-    let db = Db::connect(&settings.admin_url()?).await?;
-    let floor = match action {
-        ProtocolAction::Status => b4hub_db::settings::protocol_floor(&db).await?,
-        ProtocolAction::Raise { minimum } => {
-            b4hub_db::settings::raise_protocol_floor(&db, minimum).await?
-        }
-    };
-    println!(
-        "minClientProtocol: {} (binary supports {})",
-        floor.minimum(),
-        b4hub_core::protocol::ClientProtocol::SUPPORTED.value()
-    );
-    Ok(())
+/// Prints the report of a command, also when it did not finish every org.
+fn print(outcome: Result<Report, CliError>, json: bool) -> Result<(), CliError> {
+    if let Ok(report)
+    | Err(
+        CliError::RecountIncomplete { report, .. } | CliError::RecomputeIncomplete { report, .. },
+    ) = &outcome
+    {
+        println!("{}", report.render(json));
+    }
+    outcome.map(|_| ())
 }
 
-async fn maintenance_command(
-    action: MaintenanceAction,
-    settings: &Settings,
-) -> Result<(), CliError> {
-    let db = Db::connect(&settings.admin_url()?).await?;
-    match action {
+/// Runs a `protocol` command and returns what it prints.
+pub async fn run_protocol(action: ProtocolAction, db: &Db) -> Result<Report, CliError> {
+    let current = b4hub_db::settings::protocol_floor(db).await?;
+    let supported = b4hub_core::protocol::ClientProtocol::SUPPORTED.value();
+    let text = |minimum: u32| format!("minClientProtocol: {minimum} (binary supports {supported})");
+    Ok(match action {
+        ProtocolAction::Status => Report {
+            text: text(current.minimum()),
+            json: json!({
+                "minClientProtocol": current.minimum(),
+                "supportedProtocol": supported,
+            }),
+        },
+        ProtocolAction::Raise { minimum } => {
+            let floor = b4hub_db::settings::raise_protocol_floor(db, minimum).await?;
+            Report {
+                text: text(floor.minimum()),
+                json: json!({
+                    "changed": floor != current,
+                    "minClientProtocol": floor.minimum(),
+                    "supportedProtocol": supported,
+                }),
+            }
+        }
+    })
+}
+
+/// Runs a `maintenance` command and returns what it prints.
+pub async fn run_maintenance(action: MaintenanceAction, db: &Db) -> Result<Report, CliError> {
+    Ok(match action {
         MaintenanceAction::On { message } => {
             let maintenance = Maintenance::read_only(message);
-            b4hub_db::settings::set_maintenance(&db, Some(&maintenance)).await?;
-            println!("maintenance on: {}", describe_maintenance(&maintenance));
+            b4hub_db::settings::set_maintenance(db, Some(&maintenance)).await?;
+            Report {
+                text: format!("maintenance on: {}", describe_maintenance(&maintenance)),
+                json: json!({
+                    "changed": true,
+                    "on": true,
+                    "since": maintenance.since,
+                    "message": maintenance.message,
+                }),
+            }
         }
         MaintenanceAction::Off => {
-            b4hub_db::settings::set_maintenance(&db, None).await?;
-            println!("maintenance off: writes resume as each instance polls");
+            // A stored value that cannot be read must not stop `off`, which removes it.
+            let was_on = !matches!(b4hub_db::settings::maintenance(db).await, Ok(None));
+            b4hub_db::settings::set_maintenance(db, None).await?;
+            Report {
+                text: "maintenance off: writes resume as each instance polls".to_string(),
+                json: json!({ "changed": was_on, "on": false }),
+            }
         }
-        MaintenanceAction::Status => match b4hub_db::settings::maintenance(&db).await? {
-            Some(maintenance) => println!("maintenance on: {}", describe_maintenance(&maintenance)),
-            None => println!("maintenance off"),
+        MaintenanceAction::Status => match b4hub_db::settings::maintenance(db).await? {
+            Some(maintenance) => Report {
+                text: format!("maintenance on: {}", describe_maintenance(&maintenance)),
+                json: json!({
+                    "on": true,
+                    "since": maintenance.since,
+                    "message": maintenance.message,
+                }),
+            },
+            None => Report {
+                text: "maintenance off".to_string(),
+                json: json!({ "on": false, "since": null, "message": null }),
+            },
         },
-    }
-    Ok(())
+    })
 }
 
 fn describe_maintenance(maintenance: &Maintenance) -> String {
@@ -766,7 +944,7 @@ pub async fn issue_enrollment_code(
     let user_id = orgs::find_user(db, org_id, username)
         .await?
         .ok_or_else(|| ConfigError::new("--user", "no such user in that org"))?;
-    Ok(devices::create_enrollment_code(db, org_id, user_id, ENROLLMENT_TTL).await?)
+    Ok(b4hub_db::devices::create_enrollment_code(db, org_id, user_id, ENROLLMENT_TTL).await?)
 }
 
 #[cfg(test)]
@@ -1264,5 +1442,84 @@ mod tests {
         assert!(parse_email("brian@example.com").is_ok());
         assert!(parse_email("brian").is_err());
         assert!(parse_non_empty("  ").is_err());
+    }
+
+    #[test]
+    fn entitlement_arguments_are_validated() {
+        let parses = |line: &str| {
+            Cli::try_parse_from(["b4hub"].into_iter().chain(line.split_whitespace())).is_ok()
+        };
+        let assign = "entitlements assign --org o --key storage.retainedBytes";
+        let set = "entitlements defaults set --key storage.retainedBytes";
+        // Both write paths take the same values.
+        for command in [assign, set] {
+            for good in ["unlimited", "0", "1", "9223372036854775807"] {
+                assert!(parses(&format!("{command} --value {good}")), "{good}");
+            }
+            for bad in ["-1", "+1", "1.5", "9223372036854775808", "Unlimited", "5GB"] {
+                assert!(!parses(&format!("{command} --value={bad}")), "{bad}");
+            }
+            assert!(!parses(&format!("{command} --value -1")));
+            assert!(!parses(command));
+        }
+        for line in [
+            "entitlements assign --org o --key nope.x --value 1",
+            "entitlements defaults set --key nope.x --value 1",
+            "entitlements defaults clear --key=",
+            "entitlements remove --org o --key=",
+            "entitlements assign --key storage.retainedBytes --value 1",
+            "entitlements remove --key storage.retainedBytes",
+            "entitlements show --org o",
+            "usage show --org o",
+        ] {
+            assert!(!parses(line), "{line}");
+        }
+        // What a later build no longer knows can still be cleared.
+        for line in [
+            "entitlements defaults clear --key nope.x",
+            "entitlements remove --org o --key nope.x",
+        ] {
+            assert!(parses(line), "{line}");
+        }
+        for (days, ok) in [("0", false), ("1", true), ("36500", true), ("36501", false)] {
+            assert_eq!(
+                parses(&format!("{assign} --value 1 --expires-in-days {days}")),
+                ok,
+                "{days}"
+            );
+        }
+        assert!(parses(&format!("{assign} --value 1 --note trial")));
+        assert!(!parses(&format!("{assign} --value 1 --note=")));
+        assert!(parses("usage top"));
+        assert!(parses("usage top --limit 1"));
+        assert!(!parses("usage top --limit 0"));
+        assert!(parses("usage recount"));
+    }
+
+    #[test]
+    fn window_arguments_are_validated() {
+        let parses = |line: &str| {
+            Cli::try_parse_from(["b4hub"].into_iter().chain(line.split_whitespace())).is_ok()
+        };
+        for line in [
+            "window show --org o --user ada",
+            "window show --org o --user ada --thread thread-1",
+            "window recompute",
+            "window recompute --org o",
+        ] {
+            assert!(parses(line), "{line}");
+        }
+        for line in [
+            "window",
+            "window show",
+            "window show --org o",
+            "window show --user ada",
+            "window show --org O --user ada",
+            "window show --org o --user ada --thread=",
+            "window recompute --org O",
+            "window recompute --user ada",
+        ] {
+            assert!(!parses(line), "{line}");
+        }
     }
 }

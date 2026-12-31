@@ -117,6 +117,8 @@ pub struct Commands {
     /// for it to reach zero before it closes the links.
     holding: watch::Sender<usize>,
     per_device: RateWithBurst,
+    /// `thread.history`, counted here instead of in `per_device`.
+    history_per_device: SlidingWindow,
     per_user: SlidingWindow,
 }
 
@@ -129,6 +131,7 @@ impl Default for Commands {
             holds_released: watch::channel(false).0,
             holding: watch::channel(0).0,
             per_device: RateWithBurst::commands(),
+            history_per_device: SlidingWindow::history(),
             per_user: SlidingWindow::new(STARTS_PER_WINDOW, COMMAND_WINDOW),
         }
     }
@@ -143,9 +146,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Commands {
     /// Counts the command against the caller device's limit and, for `turn.send` and
     /// `thread.start`, its user's. `Err` is how long to wait. A command the user's limit refuses
-    /// has still been counted against the device's.
+    /// has still been counted against the device's. `thread.history` has a device limit of its own
+    /// and is counted against no other.
     fn check_limits(&self, caller: &LinkHandle, method: RelayMethod) -> Result<(), Duration> {
         let now = Instant::now();
+        if method == RelayMethod::ThreadHistory {
+            return self.history_per_device.hit(caller.device_id, now);
+        }
         self.per_device.hit(caller.device_id, now)?;
         if starts_a_turn(method) {
             self.per_user.hit(caller.user_id, now)?;
@@ -728,7 +735,10 @@ async fn find_target(
     }
     let mut required = public_requirement(params);
     let owner = match method {
-        RelayMethod::TurnSend | RelayMethod::TurnInterrupt | RelayMethod::TurnLookup => {
+        RelayMethod::TurnSend
+        | RelayMethod::TurnInterrupt
+        | RelayMethod::TurnLookup
+        | RelayMethod::ThreadHistory => {
             let found = thread_target(relay, checked, caller, param(params, "threadId")?).await?;
             required = required.max(found.required);
             found.owner

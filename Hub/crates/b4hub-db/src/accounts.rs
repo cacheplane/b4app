@@ -748,7 +748,10 @@ async fn owns_personal_org(
 /// reference. `users` and `orgs` follow. A table added later must be added here too; the test
 /// `delete_user_removes_every_tenant_row` lists the tables from the catalogue and fails until it
 /// is.
-const ORG_TABLES: [&str; 23] = [
+const ORG_TABLES: [&str; 26] = [
+    "thread_window",
+    "entitlement_assignments",
+    "user_usage",
     "notifications_sent",
     "changes",
     "column_clocks",
@@ -948,4 +951,118 @@ pub(crate) async fn create_session(
     .execute(&mut **tx)
     .await?;
     Ok(Session { device_id, token })
+}
+
+/// Why an account is suspended: its user's own suspension, or its org's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suspension {
+    /// RFC 3339 in UTC, with microseconds.
+    pub at: String,
+    /// The operator's text.
+    pub reason: String,
+    /// The org is suspended and the user is not, so resuming the user would change nothing.
+    pub by_org: bool,
+}
+
+/// Suspends the user: every session of theirs is refused until [`resume_user`]
+/// ([`crate::devices::Session`]), and nothing is deleted or withdrawn. False when the user was
+/// already suspended, whose first reason and time are kept, or is not in the org.
+pub async fn suspend_user(db: &Db, org_id: Uuid, user_id: Uuid, reason: &str) -> Result<bool> {
+    let mut tx = db.tenant_tx(org_id).await?;
+    let changed = sqlx::query(
+        "UPDATE users SET suspended_at = now(), suspended_reason = $3 \
+         WHERE org_id = $1 AND id = $2 AND suspended_at IS NULL",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .bind(reason)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(changed > 0)
+}
+
+/// Lifts the user's own suspension; in a suspended org the account stays suspended. False when
+/// the user was not suspended.
+pub async fn resume_user(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<bool> {
+    let mut tx = db.tenant_tx(org_id).await?;
+    let changed = sqlx::query(
+        "UPDATE users SET suspended_at = NULL, suspended_reason = NULL \
+         WHERE org_id = $1 AND id = $2 AND suspended_at IS NOT NULL",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(changed > 0)
+}
+
+/// [`suspend_user`] for every user of the org, whoever joins later included.
+pub async fn suspend_org(db: &Db, org_id: Uuid, reason: &str) -> Result<bool> {
+    let mut tx = db.tenant_tx(org_id).await?;
+    let changed = sqlx::query(
+        "UPDATE orgs SET suspended_at = now(), suspended_reason = $2 \
+         WHERE id = $1 AND suspended_at IS NULL",
+    )
+    .bind(org_id)
+    .bind(reason)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(changed > 0)
+}
+
+/// Lifts the org's suspension; a user suspended on their own stays suspended. False when the org
+/// was not suspended.
+pub async fn resume_org(db: &Db, org_id: Uuid) -> Result<bool> {
+    let mut tx = db.tenant_tx(org_id).await?;
+    let changed = sqlx::query(
+        "UPDATE orgs SET suspended_at = NULL, suspended_reason = NULL \
+         WHERE id = $1 AND suspended_at IS NOT NULL",
+    )
+    .bind(org_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(changed > 0)
+}
+
+/// Whether the org itself is suspended. [`suspension`] cannot tell for a user who is suspended on
+/// their own too, because it reports that one.
+pub async fn org_suspended(db: &Db, org_id: Uuid) -> Result<bool> {
+    let mut tx = db.tenant_tx(org_id).await?;
+    let suspended: Option<bool> =
+        sqlx::query_scalar("SELECT suspended_at IS NOT NULL FROM orgs WHERE id = $1")
+            .bind(org_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok(suspended.unwrap_or(false))
+}
+
+/// Why the user's account is suspended: their own suspension when there is one, otherwise their
+/// org's. `None` when neither is suspended, or the org has no such user.
+pub async fn suspension(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Option<Suspension>> {
+    let mut tx = db.tenant_tx(org_id).await?;
+    let found: Option<(String, String, bool)> = sqlx::query_as(
+        "SELECT to_char(s.at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), \
+                COALESCE(s.reason, ''), s.by_org \
+         FROM users u JOIN orgs o ON o.id = u.org_id \
+         CROSS JOIN LATERAL (VALUES (u.suspended_at, u.suspended_reason, false), \
+                                    (o.suspended_at, o.suspended_reason, true)) \
+              AS s (at, reason, by_org) \
+         WHERE u.org_id = $1 AND u.id = $2 AND s.at IS NOT NULL \
+         ORDER BY s.by_org LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(found.map(|(at, reason, by_org)| Suspension { at, reason, by_org }))
 }

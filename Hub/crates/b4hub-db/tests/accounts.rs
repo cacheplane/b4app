@@ -928,9 +928,10 @@ async fn remove_last_identity_refused(pool: PgPool) {
     );
 }
 
-/// Every table with an `org_id` column. A new one fails `delete_user_removes_every_tenant_row`
-/// until it is listed here and `delete_user` clears it.
-const ORG_TABLES: [&str; 24] = [
+/// Every table with an `org_id` column, except `operator_actions`, whose records outlive the account
+/// they name. A new one fails `delete_user_removes_every_tenant_row` until it is listed here and
+/// `delete_user` clears it.
+const ORG_TABLES: [&str; 27] = [
     "auth_handoffs",
     "backgroundTasks",
     "changes",
@@ -942,6 +943,7 @@ const ORG_TABLES: [&str; 24] = [
     "displayItems",
     "drafts",
     "enrollment_codes",
+    "entitlement_assignments",
     "notifications_sent",
     "org_sync_horizons",
     "pairing_mints",
@@ -950,9 +952,11 @@ const ORG_TABLES: [&str; 24] = [
     "push_tokens",
     "runtimeRequests",
     "step_up_grants",
+    "thread_window",
     "threads",
     "turns",
     "user_identities",
+    "user_usage",
     "users",
     "viewSettings",
 ];
@@ -988,7 +992,8 @@ fn insert(seq: i64, table: &str, row: &str, value: serde_json::Value) -> Change 
 
 /// Fills every org table for `who`'s org: the fixture (feed, mirror, clocks, the view settings
 /// row), an environment and its folder, a draft, a connection's usage, an enrollment code, a pairing
-/// code (and its mint), a handoff, and a horizon.
+/// code (and its mint), a handoff, a horizon, and an entitlement assignment. The push itself writes
+/// the usage row.
 async fn fill_org(admin: &Db, app: &Db, pool: &PgPool, created: &accounts::Created) {
     let who = authed(app, &created.token).await;
     let mut batch = common::filtered_fixture();
@@ -1054,6 +1059,7 @@ async fn fill_org(admin: &Db, app: &Db, pool: &PgPool, created: &accounts::Creat
     .execute(pool)
     .await
     .unwrap();
+    common::assign_user_ceiling(admin, &who, i64::MAX).await;
 }
 
 /// Gives `user_id` a relay link claim (`user_links`), as an instance serving its links writes.
@@ -1078,10 +1084,11 @@ async fn has_link_claim(pool: &PgPool, user_id: Uuid) -> bool {
 async fn delete_user_removes_every_tenant_row(pool: PgPool) {
     let (admin, app) = common::migrated(&pool).await;
 
-    // The list above is every table with an `org_id` column.
+    // The list above is every table with an `org_id` column but the operator record.
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.columns \
-         WHERE table_schema = 'public' AND column_name = 'org_id' ORDER BY table_name COLLATE \"C\"",
+         WHERE table_schema = 'public' AND column_name = 'org_id' \
+           AND table_name <> 'operator_actions' ORDER BY table_name COLLATE \"C\"",
     )
     .fetch_all(&pool)
     .await
@@ -1178,6 +1185,34 @@ async fn delete_user_removes_every_tenant_row(pool: PgPool) {
     accounts::create_personal(&app, apple("001.gone"), device("Mac", Platform::Macos))
         .await
         .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn previous_release_org_delete_still_succeeds(pool: PgPool) {
+    // The 23 tables the previous release knew, then users and orgs, with rows in every table added
+    // since.
+    let (admin, app) = common::migrated(&pool).await;
+    let device = common::enrolled(&admin, &app, "ada").await;
+    common::push_fixture(&app, &device).await;
+    common::assign_user_ceiling(&admin, &device, 1).await;
+    for table in ["user_usage", "entitlement_assignments", "thread_window"] {
+        assert_eq!(common::count_rows_any_tenant(&admin, table).await, 1);
+    }
+    common::delete_org_as_previous_release(&app, device.org_id)
+        .await
+        .unwrap();
+    for table in [
+        "user_usage",
+        "entitlement_assignments",
+        "thread_window",
+        "orgs",
+    ] {
+        assert_eq!(
+            common::count_rows_any_tenant(&admin, table).await,
+            0,
+            "{table}"
+        );
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -1545,4 +1580,102 @@ async fn account_summary_reports_onboarding(pool: PgPool) {
         user_id: Uuid::from_u128(9),
     };
     assert_eq!(accounts::account_summary(&app, nobody).await.unwrap(), None);
+}
+
+/// Enrolls another device for the user and returns its id and token.
+async fn enroll(admin: &Db, app: &Db, who: &orgs::SeedOutcome, name: &str) -> (Uuid, String) {
+    let ttl = Duration::from_secs(600);
+    let code = devices::create_enrollment_code(admin, who.org_id, who.user_id, ttl)
+        .await
+        .unwrap();
+    let enrolled = devices::redeem(app, &code, name, "macos").await.unwrap();
+    (enrolled.device_id, enrolled.token.clone())
+}
+
+#[sqlx::test(migrations = false)]
+async fn ending_all_sessions_removes_every_token_and_keeps_devices(pool: PgPool) {
+    let (admin, app) = common::migrated(&pool).await;
+    let ada = orgs::seed(&admin, "acme", "Acme", "ada", "Ada", "ada@example.com")
+        .await
+        .unwrap();
+    let (mac, mac_token) = enroll(&admin, &app, &ada, "Mac").await;
+    let (studio, studio_token) = enroll(&admin, &app, &ada, "Studio").await;
+
+    // As the role row-level security binds, like a hosted hub's owner.
+    let ended = devices::end_all_sessions(&app, ada.org_id, ada.user_id)
+        .await
+        .unwrap();
+    assert_eq!(ended, 2);
+    for token in [&mac_token, &studio_token] {
+        assert_eq!(devices::authenticate(&app, token).await.unwrap(), None);
+    }
+    assert_eq!(
+        common::count_rows_any_tenant(&admin, "device_tokens").await,
+        0
+    );
+    let kept = devices::list(&app, ada.org_id, ada.user_id).await.unwrap();
+    assert_eq!(kept.iter().map(|d| d.id).collect::<Vec<_>>(), [mac, studio]);
+    assert!(kept.iter().all(|d| d.revoked_at.is_none()));
+
+    let again = devices::end_all_sessions(&app, ada.org_id, ada.user_id)
+        .await
+        .unwrap();
+    assert_eq!(again, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn it_does_not_touch_another_users_sessions(pool: PgPool) {
+    let (admin, app) = common::migrated(&pool).await;
+    let mut users = Vec::new();
+    for (org, username) in [("acme", "ada"), ("acme", "bob"), ("other", "ada")] {
+        let who = orgs::seed(&admin, org, org, username, username, "someone@example.com")
+            .await
+            .unwrap();
+        let (_, token) = enroll(&admin, &app, &who, "Mac").await;
+        users.push((who, token));
+    }
+    let ada = &users[0].0;
+
+    // The superuser too, which row-level security does not stop: a user of another org is not
+    // reached by naming the wrong org.
+    let wrong_org = devices::end_all_sessions(&admin, users[2].0.org_id, ada.user_id)
+        .await
+        .unwrap();
+    assert_eq!(wrong_org, 0);
+    let ended = devices::end_all_sessions(&admin, ada.org_id, ada.user_id)
+        .await
+        .unwrap();
+    assert_eq!(ended, 1);
+    assert_eq!(
+        devices::authenticate(&app, &users[0].1).await.unwrap(),
+        None
+    );
+    for (who, token) in &users[1..] {
+        assert_eq!(authed(&app, token).await.user_id, who.user_id);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_devices_owner_is_found_only_in_its_own_org(pool: PgPool) {
+    let (admin, app) = common::migrated(&pool).await;
+    let ada = orgs::seed(&admin, "acme", "Acme", "ada", "Ada", "ada@example.com")
+        .await
+        .unwrap();
+    let bob = orgs::seed(&admin, "other", "Other", "bob", "Bob", "bob@example.com")
+        .await
+        .unwrap();
+    let (mac, _) = enroll(&admin, &app, &ada, "Mac").await;
+
+    for db in [&admin, &app] {
+        assert_eq!(devices::owner_of(db, bob.org_id, mac).await.unwrap(), None);
+    }
+    assert_eq!(
+        devices::owner_of(&app, ada.org_id, mac).await.unwrap(),
+        Some((ada.user_id, "Mac".to_string(), false))
+    );
+    devices::revoke_self(&app, ada.org_id, mac).await.unwrap();
+    assert_eq!(
+        devices::owner_of(&app, ada.org_id, mac).await.unwrap(),
+        Some((ada.user_id, "Mac".to_string(), true))
+    );
 }
