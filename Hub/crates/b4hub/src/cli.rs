@@ -3,7 +3,8 @@
 //!
 //! A missing or malformed setting is a [`ConfigError`] that names the setting and never echoes
 //! its value (the database URLs carry passwords); `main` prints it on one line and exits 2.
-//! Everything else that fails exits 1.
+//! So do [`CliError::OperatorRequired`] and [`CliError::NotConfirmed`]. Everything else that fails
+//! exits 1.
 
 use std::collections::HashMap;
 use std::fmt;

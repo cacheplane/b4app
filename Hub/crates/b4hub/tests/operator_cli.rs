@@ -172,7 +172,7 @@ async fn an_assignment_is_recorded_with_its_key_and_value(pool: PgPool) {
     );
     assert_eq!(
         recorded.detail,
-        json!({ "key": "storage.retainedBytes", "value": 5, "expiresDays": 30, "note": "trial" })
+        json!({ "key": "storage.retainedBytes", "value": 5, "expiresInDays": 30, "note": "trial" })
     );
 
     // For the whole org, and with nothing optional.
@@ -376,6 +376,38 @@ async fn the_log_still_finds_an_account_that_is_gone(pool: PgPool) {
         );
         assert_eq!(shown.lines().count(), 1);
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_log_of_a_user_whose_id_is_not_recorded_is_not_the_orgs(pool: PgPool) {
+    let (admin, _) = migrated(&pool).await;
+    let ada = seeded(&admin, "o", "ada").await;
+    text(&admin, &format!("{ASSIGN} --operator brian")).await;
+    let eve = |user_id: Option<Uuid>| Subject {
+        org_id: Some(ada.org_id),
+        org_slug: Some("o".to_string()),
+        user_id,
+        username: Some("eve".to_string()),
+    };
+    let record = async |action: &str, user_id: Option<Uuid>| {
+        operator::record(&admin, "brian", action, &eve(user_id), &json!({}))
+            .await
+            .unwrap();
+    };
+    record("without-id", None).await;
+    let log = "operator log --org o --user eve";
+    let report = run(&admin, log).await.unwrap();
+    assert_eq!(report.text, "no actions recorded");
+    assert_eq!(report.json, json!({ "actions": [] }));
+
+    // Another record that has the id is enough, even an older one than one without.
+    record("with-id", Some(Uuid::from_u128(2))).await;
+    record("without-id", None).await;
+    let shown = text(&admin, log).await;
+    assert!(
+        shown.contains("  with-id  ") && shown.lines().count() == 1,
+        "{shown}"
+    );
 }
 
 #[test]

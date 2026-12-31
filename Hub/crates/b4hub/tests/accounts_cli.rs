@@ -663,6 +663,9 @@ async fn suspending_an_org_suspends_and_signals_every_user(pool: PgPool) {
         assert_eq!(record.org_slug.as_deref(), Some("acme"));
         assert_eq!((record.user_id, &record.username), (None, &None));
     }
+
+    let report = suspend(&admin, &["--org", "other"], "x").await.unwrap();
+    assert_eq!(report.text, "suspended org other (1 user)");
 }
 
 #[sqlx::test(migrations = false)]
@@ -761,6 +764,7 @@ async fn resuming_an_org_says_how_many_users_are_still_suspended(pool: PgPool) {
     let bobs = ["--org", "acme", "--user", "bob"];
     let report = suspend(&admin, &bobs, "abuse").await.unwrap();
     assert_eq!(report.text, "suspended acme/bob");
+    assert_eq!(report.json["orgSuspended"], true);
     assert_eq!(records(&admin).await[0].user_id, Some(bob.user_id));
 
     let report = resume(&admin, &ACME).await.unwrap();
@@ -769,8 +773,17 @@ async fn resuming_an_org_says_how_many_users_are_still_suspended(pool: PgPool) {
         "resumed org acme\n2 users in org acme are still suspended"
     );
     assert_eq!(report.json["suspended"], false);
+    assert_eq!(report.json["usersStillSuspended"], 2);
     assert!(is_suspended(&app, &hers).await);
     assert!(!is_suspended(&app, &theirs).await);
+
+    resume(&admin, &bobs).await.unwrap();
+    let again = resume(&admin, &ACME).await.unwrap();
+    assert_eq!(
+        again.text,
+        "org acme was not suspended\n1 user in org acme is still suspended"
+    );
+    assert_eq!(again.json["usersStillSuspended"], 1);
 }
 
 #[sqlx::test(migrations = false)]
@@ -830,6 +843,79 @@ async fn the_link_signals_are_sent_even_when_the_record_fails(pool: PgPool) {
     }
 }
 
+/// A read that fails once the change is made leaves its value out of the report, no more.
+#[sqlx::test(migrations = false)]
+async fn a_change_is_reported_even_when_a_read_after_it_fails(pool: PgPool) {
+    let (admin, _) = migrated(&pool).await;
+    seeded(&admin, "acme", "ada").await;
+    // The change itself renames a column of the other table, which a read after it needs.
+    for (command, table, other, column, text, unread) in [
+        (
+            "suspend",
+            "users",
+            "orgs",
+            "suspended_at",
+            "suspended acme/ada",
+            &["orgSuspended"][..],
+        ),
+        (
+            "resume",
+            "users",
+            "orgs",
+            "suspended_reason",
+            "resumed acme/ada",
+            &["suspended", "orgSuspended"],
+        ),
+        (
+            "suspend",
+            "orgs",
+            "users",
+            "username",
+            "suspended org acme",
+            &["users"],
+        ),
+        (
+            "resume",
+            "orgs",
+            "users",
+            "username",
+            "resumed org acme",
+            &["usersStillSuspended"],
+        ),
+    ] {
+        sqlx::raw_sql(&format!(
+            "CREATE FUNCTION break() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN ALTER TABLE {other} RENAME COLUMN {column} TO gone; RETURN NULL; END $$; \
+             CREATE TRIGGER break AFTER UPDATE ON {table} \
+             FOR EACH STATEMENT EXECUTE FUNCTION break();"
+        ))
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+
+        let before = records(&admin).await.len();
+        let subject = if table == "users" { &ADA[..] } else { &ACME };
+        let report = match command {
+            "suspend" => suspend(&admin, subject, "x").await,
+            _ => resume(&admin, subject).await,
+        }
+        .unwrap();
+        assert_eq!(report.text, text);
+        assert_eq!(report.json["changed"], true);
+        for key in unread {
+            assert_eq!(report.json.get(key), Some(&Value::Null), "{text}: {key}");
+        }
+        assert_eq!(records(&admin).await.len(), before + 1);
+
+        sqlx::raw_sql(&format!(
+            "DROP FUNCTION break CASCADE; ALTER TABLE {other} RENAME COLUMN gone TO {column};"
+        ))
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    }
+}
+
 #[sqlx::test(migrations = false)]
 async fn suspend_prints_json(pool: PgPool) {
     let (admin, _) = migrated(&pool).await;
@@ -841,6 +927,7 @@ async fn suspend_prints_json(pool: PgPool) {
             "org": "acme",
             "username": "ada",
             "suspended": suspended,
+            "orgSuspended": false,
         })
     };
     let org = |changed: bool| {
@@ -873,6 +960,7 @@ async fn suspend_prints_json(pool: PgPool) {
                 "org": "acme",
                 "username": null,
                 "suspended": false,
+                "usersStillSuspended": 0,
             })
         );
     }

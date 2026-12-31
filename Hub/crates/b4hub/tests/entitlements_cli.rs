@@ -572,7 +572,10 @@ async fn a_history_default_is_refused_while_any_org_is_unmeasured(pool: PgPool) 
         );
     }
     text(&admin, "window recompute --org one").await.unwrap();
-    assert!(text(&admin, lines[0]).await.is_err());
+    assert_not_measured(
+        &text(&admin, lines[0]).await.unwrap_err(),
+        "1 org has not been measured: run `b4hub window recompute` first",
+    );
     assert!(entitlements::defaults(&admin).await.unwrap().is_empty());
     assert!(recorded(&admin).await.is_empty());
 

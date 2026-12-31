@@ -202,7 +202,16 @@ async fn revoking_twice_changes_nothing_and_records_once(pool: PgPool) {
 
     let again = run(&admin, &revoke("acme", mac)).await.unwrap();
     assert_eq!(again.text, format!("device {mac} was already revoked"));
-    assert_eq!(again.json, json!({ "changed": false }));
+    assert_eq!(
+        again.json,
+        json!({
+            "changed": false,
+            "org": "acme",
+            "username": "ada",
+            "deviceId": mac.to_string(),
+            "deviceName": "Mac",
+        })
+    );
     assert_eq!(
         devices::list(&app, ada.org_id, ada.user_id).await.unwrap(),
         before
@@ -252,13 +261,17 @@ async fn sign_out_ends_every_session_and_is_recorded(pool: PgPool) {
     let kept = devices::list(&app, ada.org_id, ada.user_id).await.unwrap();
     assert!(kept.len() == 2 && kept.iter().all(|d| d.revoked_at.is_none()));
 
+    enroll(&admin, &app, &ada, "Again").await;
+    let one = run(&admin, SIGN_OUT).await.unwrap();
+    assert_eq!(one.text, "signed acme/ada out of 1 session");
+
     // With nothing left to end it is still recorded.
     let none = run(&admin, SIGN_OUT).await.unwrap();
     assert_eq!(none.text, "signed acme/ada out of 0 sessions");
     assert_eq!(none.json["changed"], false);
     let records = records(&admin).await;
-    assert_eq!(records.len(), 2);
-    for (record, sessions) in records.iter().zip([0, 2]) {
+    assert_eq!(records.len(), 3);
+    for (record, sessions) in records.iter().zip([0, 1, 2]) {
         assert_eq!(record.action, "accounts.sign-out");
         assert_eq!(record.operator, "brian");
         assert_eq!(record.user_id, Some(ada.user_id));

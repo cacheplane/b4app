@@ -183,7 +183,7 @@ pub async fn run_entitlements(
             .await?;
             let mut detail = json!({ "key": args.key, "value": allowance_json(args.value) });
             if let Some(days) = args.expires_in_days {
-                detail["expiresDays"] = json!(days);
+                detail["expiresInDays"] = json!(days);
             }
             if let Some(note) = &args.note {
                 detail["note"] = json!(note);
@@ -263,6 +263,12 @@ pub async fn run_entitlements(
     }
 }
 
+/// `1 org`, `2 orgs`.
+pub(super) fn counted(n: usize, noun: &str) -> String {
+    let plural = if n == 1 { "" } else { "s" };
+    format!("{n} {noun}{plural}")
+}
+
 async fn run_defaults(
     action: DefaultsAction,
     db: &Db,
@@ -291,9 +297,10 @@ async fn run_defaults(
             if needs_measurement(key, value) {
                 let unmeasured = orgs::unmeasured(db).await?.len();
                 if unmeasured > 0 {
+                    let have = if unmeasured == 1 { "has" } else { "have" };
                     return Err(CliError::NotMeasured(format!(
-                        "{unmeasured} orgs have not been measured: \
-                         run `b4hub window recompute` first"
+                        "{} {have} not been measured: run `b4hub window recompute` first",
+                        counted(unmeasured, "org")
                     )));
                 }
             }

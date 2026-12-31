@@ -69,14 +69,13 @@ pub enum OperatorAction {
 /// Runs an `operator` command and returns what it prints.
 pub async fn run_operator(action: OperatorAction, db: &Db) -> Result<Report, CliError> {
     let OperatorAction::Log { org, user, limit } = action;
-    let (org_id, user_id) = match &org {
-        Some(slug) => {
-            let (org_id, user_id) = log_subject(db, slug, user.as_deref()).await?;
-            (Some(org_id), user_id)
-        }
-        None => (None, None),
+    let actions = match &org {
+        Some(slug) => match log_subject(db, slug, user.as_deref()).await? {
+            Some((org_id, user_id)) => operator::list(db, Some(org_id), user_id, limit).await?,
+            None => Vec::new(),
+        },
+        None => operator::list(db, None, None, limit).await?,
     };
-    let actions = operator::list(db, org_id, user_id, limit).await?;
     Ok(Report {
         text: if actions.is_empty() {
             "no actions recorded".to_string()
@@ -89,23 +88,30 @@ pub async fn run_operator(action: OperatorAction, db: &Db) -> Result<Report, Cli
 }
 
 /// The org, and the user in it when one is named. A record outlives its account, so one that no
-/// longer exists is looked up by the names in its latest record.
+/// longer exists is looked up by the names in its latest record that has the ids. `None` when records
+/// name the user but none has their id: listing by the org alone would show everyone's.
 async fn log_subject(
     db: &Db,
     slug: &str,
     username: Option<&str>,
-) -> Result<(Uuid, Option<Uuid>), CliError> {
+) -> Result<Option<(Uuid, Option<Uuid>)>, CliError> {
     let unknown = match subject(db, slug, username).await {
         Err(error @ CliError::Config(_)) => error,
-        found => return found,
+        found => return found.map(Some),
     };
-    operator::list(db, None, None, usize::MAX)
+    let mut named = operator::list(db, None, None, usize::MAX)
         .await?
         .into_iter()
         .filter(|a| a.org_slug.as_deref() == Some(slug))
         .filter(|a| username.is_none() || a.username.as_deref() == username)
-        .find_map(|a| Some((a.org_id?, username.and(a.user_id))))
-        .ok_or(unknown)
+        .peekable();
+    if named.peek().is_none() {
+        return Err(unknown);
+    }
+    Ok(named.find_map(|a| match username {
+        Some(_) => Some((a.org_id?, Some(a.user_id?))),
+        None => Some((a.org_id?, None)),
+    }))
 }
 
 fn describe_action(action: &Recorded) -> String {

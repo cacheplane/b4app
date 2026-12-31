@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use super::devices::{describe_device, device_json, recheck_links};
 use super::entitlements::{
-    account, describe_value, find_org, on_one_line, recorded_subject, subject, unknown_user,
-    value_json, AccountArgs,
+    account, counted, describe_value, find_org, on_one_line, recorded_subject, subject,
+    unknown_user, value_json, AccountArgs,
 };
 use super::operator::{record_action, Operator};
 use super::{parse_non_empty, parse_slug, CliError, ConfigError, Report};
@@ -170,8 +170,10 @@ async fn sign_out(db: &Db, operator: &Operator, args: &AccountArgs) -> Result<Re
     record_action(db, operator, "accounts.sign-out", &subject, detail).await?;
     Ok(Report {
         text: on_one_line(&format!(
-            "signed {}/{} out of {sessions} sessions",
-            args.org, args.user
+            "signed {}/{} out of {}",
+            args.org,
+            args.user,
+            counted(sessions as usize, "session")
         )),
         json: json!({
             "changed": sessions > 0,
@@ -194,8 +196,10 @@ async fn suspend(
         Some(user_id) => accounts::suspend_user(db, org_id, user_id, reason).await?,
         None => accounts::suspend_org(db, org_id, reason).await?,
     };
+    // The change is made: from here a read that fails leaves its value out of the report.
+    let users = org_users(db, org_id, user_id).await;
     if changed {
-        recheck_subject(db, org_id, user_id).await;
+        recheck_users(db, org_id, user_id, users.as_deref()).await;
         let subject = recorded_subject(org_id, org, user_id, user);
         let detail = json!({ "reason": reason });
         record_action(db, operator, "accounts.suspend", &subject, detail).await?;
@@ -212,11 +216,14 @@ async fn suspend(
         "username": user,
         "suspended": true,
     });
-    if user_id.is_none() {
-        let users = orgs::users_of(db, org_id).await?.len();
+    if user_id.is_some() {
+        // Not from `accounts::suspension`: that names the user's own, which now hides the org's.
+        json["orgSuspended"] = json!(for_report(accounts::org_suspended(db, org_id).await));
+    } else {
+        let users = users.map(|users| users.len());
         json["users"] = json!(users);
-        if changed {
-            text.push_str(&format!(" ({users} users)"));
+        if let Some(users) = users.filter(|_| changed) {
+            text.push_str(&format!(" ({})", counted(users, "user")));
         }
     }
     Ok(Report {
@@ -236,8 +243,10 @@ async fn resume(
         Some(user_id) => accounts::resume_user(db, org_id, user_id).await?,
         None => accounts::resume_org(db, org_id).await?,
     };
+    // The change is made: from here a read that fails leaves its value out of the report.
     if changed {
-        recheck_subject(db, org_id, user_id).await;
+        let users = org_users(db, org_id, user_id).await;
+        recheck_users(db, org_id, user_id, users.as_deref()).await;
         let subject = recorded_subject(org_id, org, user_id, user);
         record_action(db, operator, "accounts.resume", &subject, json!({})).await?;
     }
@@ -256,41 +265,58 @@ async fn resume(
     match user_id {
         Some(user_id) => {
             // The user's own suspension is lifted, so one that is left is the org's.
-            if accounts::suspension(db, org_id, user_id).await?.is_some() {
+            let left = for_report(accounts::suspension(db, org_id, user_id).await);
+            let by_org = left
+                .as_ref()
+                .map(|left| left.as_ref().is_some_and(|s| s.by_org));
+            json["suspended"] = json!(left.map(|left| left.is_some()));
+            json["orgSuspended"] = json!(by_org);
+            if by_org == Some(true) {
                 text.push_str(&format!("\norg {org} is still suspended"));
-                json["suspended"] = json!(true);
-                json["orgSuspended"] = json!(true);
             }
         }
         None => {
             // The org's suspension is lifted, so an account's that is left is its user's own.
-            let accounts = directory::list(db, Some(org_id), usize::MAX).await?;
-            let suspended = accounts.iter().filter(|a| a.suspended).count();
-            if suspended > 0 {
-                text.push_str(&format!(
-                    "\n{suspended} users in org {org} are still suspended"
-                ));
+            let accounts = for_report(directory::list(db, Some(org_id), usize::MAX).await);
+            let left = accounts.map(|all| all.iter().filter(|a| a.suspended).count());
+            json["usersStillSuspended"] = json!(left);
+            if let Some(left) = left.filter(|left| *left > 0) {
+                let are = if left == 1 { "is" } else { "are" };
+                let users = counted(left, "user");
+                text.push_str(&format!("\n{users} in org {org} {are} still suspended"));
             }
         }
     }
     Ok(Report { text, json })
 }
 
-/// [`recheck_links`] for the user, or for every user of the org when none is named. Like it, a
-/// failure is only logged: the change has been made and must still be recorded.
-async fn recheck_subject(db: &Db, org_id: Uuid, user_id: Option<Uuid>) {
-    if let Some(user_id) = user_id {
-        return recheck_links(db, org_id, user_id).await;
+/// What a command's report reads once its change is made; `None` when that failed. The change stands
+/// and must still be reported, so the failure is only logged.
+fn for_report<T>(read: b4hub_db::Result<T>) -> Option<T> {
+    read.inspect_err(|error| {
+        tracing::warn!(%error, "reading a value for a command's report failed");
+    })
+    .ok()
+}
+
+/// The org's users when no user is named, or `None` when one is or they could not be read.
+async fn org_users(db: &Db, org_id: Uuid, user_id: Option<Uuid>) -> Option<Vec<(Uuid, String)>> {
+    match user_id {
+        Some(_) => None,
+        None => for_report(orgs::users_of(db, org_id).await),
     }
-    match orgs::users_of(db, org_id).await {
-        Ok(users) => {
-            for (user_id, _) in users {
-                recheck_links(db, org_id, user_id).await;
-            }
-        }
-        Err(error) => {
-            tracing::warn!(%error, "reading an org's users to check their links failed");
-        }
+}
+
+/// [`recheck_links`] for the user, or for the org's `users` when none is named.
+async fn recheck_users(
+    db: &Db,
+    org_id: Uuid,
+    user_id: Option<Uuid>,
+    users: Option<&[(Uuid, String)]>,
+) {
+    let users = users.unwrap_or_default().iter().map(|(id, _)| *id);
+    for user_id in user_id.into_iter().chain(users) {
+        recheck_links(db, org_id, user_id).await;
     }
 }
 

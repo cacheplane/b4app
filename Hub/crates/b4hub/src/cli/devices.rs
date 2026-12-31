@@ -72,13 +72,22 @@ async fn revoke(
             .ok_or_else(|| {
                 ConfigError::new("--device", format!("no device {device_id} in org {org}"))
             })?;
+    let username = username(db, org_id, user_id).await;
+    let json = |changed: bool| {
+        json!({
+            "changed": changed,
+            "org": org,
+            "username": username,
+            "deviceId": device_id.to_string(),
+            "deviceName": name,
+        })
+    };
     if revoked {
         return Ok(Report {
             text: format!("device {device_id} was already revoked"),
-            json: json!({ "changed": false }),
+            json: json(false),
         });
     }
-    let username = username(db, org_id, user_id).await;
     devices::revoke_self(db, org_id, device_id).await?;
     // Before the record, so that the device's link closes even if that fails.
     recheck_links(db, org_id, user_id).await;
@@ -87,13 +96,7 @@ async fn revoke(
     record_action(db, operator, "devices.revoke", &subject, detail).await?;
     Ok(Report {
         text: on_one_line(&format!("revoked {name} ({device_id})")),
-        json: json!({
-            "changed": true,
-            "org": org,
-            "username": username,
-            "deviceId": device_id.to_string(),
-            "deviceName": name,
-        }),
+        json: json(true),
     })
 }
 
