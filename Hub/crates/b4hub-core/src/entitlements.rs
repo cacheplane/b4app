@@ -3,6 +3,8 @@
 pub const HISTORY_SERVED_DAYS: &str = "history.servedDays";
 pub const HISTORY_SERVED_BYTES: &str = "history.servedBytes";
 pub const STORAGE_RETAINED_BYTES: &str = "storage.retainedBytes";
+pub const PROJECTS_COUNT: &str = "projects.count";
+pub const PROJECTS_RETAINED_BYTES: &str = "projects.retainedBytes";
 
 /// The value of an entitlement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +28,7 @@ pub struct KeySpec {
     pub fallback: Allowance,
 }
 
-pub const KEYS: [KeySpec; 3] = [
+pub const KEYS: [KeySpec; 5] = [
     KeySpec {
         key: HISTORY_SERVED_DAYS,
         fallback: Allowance::Unlimited,
@@ -38,6 +40,14 @@ pub const KEYS: [KeySpec; 3] = [
     KeySpec {
         key: STORAGE_RETAINED_BYTES,
         fallback: Allowance::Unlimited,
+    },
+    KeySpec {
+        key: PROJECTS_COUNT,
+        fallback: Allowance::Limit(32),
+    },
+    KeySpec {
+        key: PROJECTS_RETAINED_BYTES,
+        fallback: Allowance::Limit(134_217_728),
     },
 ];
 
@@ -97,20 +107,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keys_are_the_three_limits_and_fall_back_to_unlimited() {
-        let keys: Vec<_> = KEYS.iter().map(|spec| spec.key).collect();
+    fn keys_are_listed_in_order_with_their_fallbacks() {
+        let keys: Vec<_> = KEYS.iter().map(|spec| (spec.key, spec.fallback)).collect();
         assert_eq!(
             keys,
             [
-                "history.servedDays",
-                "history.servedBytes",
-                "storage.retainedBytes"
+                ("history.servedDays", Allowance::Unlimited),
+                ("history.servedBytes", Allowance::Unlimited),
+                ("storage.retainedBytes", Allowance::Unlimited),
+                ("projects.count", Allowance::Limit(32)),
+                ("projects.retainedBytes", Allowance::Limit(134_217_728)),
             ]
         );
-        for key in keys {
-            assert_eq!(spec(key).unwrap().fallback, Allowance::Unlimited);
-        }
         assert!(spec("nope.x").is_none());
+    }
+
+    #[test]
+    fn project_keys_fall_back_to_a_limit() {
+        assert_eq!(
+            spec("projects.count").unwrap().fallback,
+            Allowance::Limit(32)
+        );
+        assert_eq!(
+            spec("projects.retainedBytes").unwrap().fallback,
+            Allowance::Limit(134_217_728)
+        );
     }
 
     #[test]

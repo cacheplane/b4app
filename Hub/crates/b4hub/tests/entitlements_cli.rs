@@ -105,6 +105,8 @@ async fn assign_show_remove_round_trip(pool: PgPool) {
         "history.servedDays unlimited fallback\n\
          history.servedBytes unlimited fallback\n\
          storage.retainedBytes 100 user\n\
+         projects.count 32 fallback\n\
+         projects.retainedBytes 134217728 fallback\n\
          assignment storage.retainedBytes 100 user"
     );
 
@@ -228,7 +230,9 @@ async fn defaults_are_shown_set_and_cleared(pool: PgPool) {
         text(&admin, show).await.unwrap(),
         "history.servedDays unlimited fallback\n\
          history.servedBytes unlimited fallback\n\
-         storage.retainedBytes unlimited fallback"
+         storage.retainedBytes unlimited fallback\n\
+         projects.count 32 fallback\n\
+         projects.retainedBytes 134217728 fallback"
     );
     // The largest value both write paths take.
     let max = i64::MAX;
@@ -252,7 +256,9 @@ async fn defaults_are_shown_set_and_cleared(pool: PgPool) {
         format!(
             "history.servedDays unlimited default\n\
              history.servedBytes unlimited fallback\n\
-             storage.retainedBytes {max} default"
+             storage.retainedBytes {max} default\n\
+             projects.count 32 fallback\n\
+             projects.retainedBytes 134217728 fallback"
         )
     );
     seeded(&admin, "o", "ada").await;

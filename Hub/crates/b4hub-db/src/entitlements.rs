@@ -45,7 +45,7 @@ pub async fn effective(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Vec<Effec
 }
 
 /// The user's allowance for `key`, read inside the caller's tenant transaction.
-pub(crate) async fn effective_in(
+pub async fn effective_in(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     user_id: Uuid,
