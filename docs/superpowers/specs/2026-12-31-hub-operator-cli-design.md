@@ -16,7 +16,7 @@ The customer console (org settings, teams, billing, analytics) is deferred. Memo
 4. Suspend and resume a user or a whole org. A suspended account keeps all its data.
 5. Delete an account as the operator, with the same effect as the person deleting it in the app.
 6. Record every operator change: who, when, what, to whom.
-7. Print JSON from every command with `--json`.
+7. Print JSON with `--json` from every command that reports something: all but `serve`, `migrate`, `seed`, `enroll` and `prune`, which accept the flag and ignore it.
 8. Refuse a history limit until the affected transcripts have been measured, and stop `defaults clear` claiming it cleared a default that was not set.
 
 ## Non-goals
@@ -90,13 +90,13 @@ While suspended:
 
 ### Operator record
 
-A new table `operator_actions`: when, operator, action, org id and slug, user id and username, and a JSON detail. It has no foreign keys, so a record outlives the account it names; it never holds an email address. The serving role cannot read or write it.
+A new table `operator_actions`: when, operator, action, org id and slug, user id and username, and a JSON detail. It has no foreign keys, so a record outlives the account it names. The hub never copies an account's email address into it, but what the operator types (the operator name, a suspension's reason, an assignment's note) is recorded as typed. The serving role cannot read or write it.
 
 Every command that changes an account or a limit requires an operator name and writes one row after the change succeeds: `accounts suspend / resume / sign-out / delete`, `devices revoke`, and `entitlements assign / remove / defaults set / defaults clear`. If the row cannot be written the command says the change was made but not recorded and exits non-zero. `maintenance`, `protocol`, `seed`, `enroll`, `prune`, `usage recount` and `window recompute` are not recorded here.
 
 ### JSON
 
-Every command builds one report that renders as today's text or, with `--json`, as one JSON document on stdout with camelCase keys. Errors stay on stderr with the same exit status. A command that partly fails (`usage recount`, `window recompute`) still prints its report as valid JSON.
+Every command except `serve`, `migrate`, `seed`, `enroll` and `prune` builds one report that renders as today's text or, with `--json`, as one JSON document on stdout with camelCase keys. Those five accept `--json` and ignore it. Errors stay on stderr with the same exit status. A command that partly fails (`usage recount`, `window recompute`) still prints its report as valid JSON.
 
 ### Guards
 

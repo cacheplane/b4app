@@ -32,7 +32,9 @@ open links are closed with code 4004. This is not a `401`: the token is still va
 as soon as the account is resumed, so a client keeps it, does not sign out, and goes on retrying
 with its usual backoff. Sign-in is unchanged: it succeeds, with a token that is refused the same
 way. Nothing is deleted or withdrawn, and a user resumed inside a suspended org stays suspended.
-Routes that take no token answer as always.
+Routes that take no token answer as always, so an enrollment or pairing code minted earlier can still
+be redeemed, for a token that is refused. A `GET /v1/changes` that was already waiting when the
+account was suspended can finish normally, within its `wait` of at most 25 seconds.
 
 The principal (org, user, device) comes only from the verified token. Nothing in a request body or
 query can name a different one, and the wire `Change` carries no device id: the hub attributes
@@ -1668,7 +1670,8 @@ events, holds, and presence never cross instances; no frame is ever forwarded be
   any reconnect, every long-poll there is woken and every link's session checked again.
 - **Sessions end on every instance.** A link remembers the session (token) it was opened with.
   After a log-out, a revocation, an account deletion, or a merge, the instance that made the change
-  checks the user's links it serves and asks the others, over `LISTEN` / `NOTIFY`, to check theirs;
+  checks the user's links it serves and asks the others, over `LISTEN` / `NOTIFY`, to check theirs.
+  An operator's command that suspends, signs out, revokes or deletes asks every instance the same way;
   a link whose token is gone, whose device is revoked, or whose token now names another device or
   account is closed with code 4001. The same check closes a link whose account is suspended, with
   code 4004. Every link also checks its own session once a minute, so it
