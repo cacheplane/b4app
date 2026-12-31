@@ -12,7 +12,7 @@ use b4hub_core::protocol::ClientProtocol;
 use b4hub_core::window::cutoff;
 use b4hub_db::accounts::{self, Deletion, DeviceSpec, Identity, Principal, SealedAppleTokens};
 use b4hub_db::devices::{self, AuthedDevice, Platform};
-use b4hub_db::window::{self, ThreadNumbers, Transition, WindowDrift};
+use b4hub_db::window::{self, Recomputed, ThreadNumbers, Transition, WindowDrift};
 use b4hub_db::{changes, entitlements, snapshot, Db, Error};
 use common::{delete, enrolled, enrolled_as, enrolled_in, insert, migrated, update};
 use serde_json::{json, Value};
@@ -706,15 +706,15 @@ async fn recompute_corrects_and_reports_bytes(pool: PgPool) {
     push(&app, &d, &[item(7, "gone", "a", json!("deleted"))]).await;
     push(&app, &d, &[delete(8, "displayItems", "gone")]).await;
     let right = numbers(&app, &d).await;
-    assert!(window::recompute(&app, d.org_id, now)
-        .await
-        .unwrap()
-        .is_empty());
+    assert_eq!(
+        window::recompute(&app, d.org_id, now).await.unwrap(),
+        Recomputed::default()
+    );
 
     overwrite(&admin, &d, "a", "transcript_bytes = -7").await;
     overwrite(&admin, &d, "b", "last_activity = ''").await;
     assert_eq!(
-        window::recompute(&app, d.org_id, now).await.unwrap(),
+        window::recompute(&app, d.org_id, now).await.unwrap().drift,
         [WindowDrift {
             user_id: d.user_id,
             thread_id: "a".into(),
@@ -723,10 +723,10 @@ async fn recompute_corrects_and_reports_bytes(pool: PgPool) {
         }]
     );
     assert_eq!(numbers(&app, &d).await, right);
-    assert!(window::recompute(&app, d.org_id, now)
-        .await
-        .unwrap()
-        .is_empty());
+    assert_eq!(
+        window::recompute(&app, d.org_id, now).await.unwrap(),
+        Recomputed::default()
+    );
 }
 
 #[sqlx::test(migrations = false)]
@@ -747,7 +747,7 @@ async fn recompute_creates_a_missing_row(pool: PgPool) {
         .await
         .unwrap();
 
-    let drift = window::recompute(&app, d.org_id, now).await.unwrap();
+    let drift = window::recompute(&app, d.org_id, now).await.unwrap().drift;
     assert_eq!(drift.len(), 1);
     assert_eq!(drift[0].recorded_bytes, 0);
     assert_eq!(numbers(&app, &d).await, right);
@@ -768,9 +768,22 @@ async fn recompute_ages_a_thread_out(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(state(&admin, &ada, "adas").await, (true, None));
-    window::recompute(&app, ada.org_id, later(31))
+    let recomputed = window::recompute(&app, ada.org_id, later(31))
         .await
         .unwrap();
+    let mut left = [(ada.user_id, "adas"), (bob.user_id, "bobs")].map(|(user, id)| {
+        let thread_id = id.to_string();
+        (
+            user,
+            Transition {
+                thread_id,
+                served: false,
+            },
+        )
+    });
+    left.sort_by_key(|(user, _)| *user);
+    assert_eq!(recomputed.transitions, left);
+    assert!(recomputed.drift.is_empty());
     // Every user of the org is decided.
     assert!(!state(&admin, &ada, "adas").await.0);
     assert!(!state(&admin, &bob, "bobs").await.0);

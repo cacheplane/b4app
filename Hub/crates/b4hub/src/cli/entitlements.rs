@@ -263,12 +263,7 @@ async fn recount(db: &Db, org: Option<String>) -> Result<String, CliError> {
         };
         corrected += drifts.len();
         for drift in drifts {
-            let user_id = drift.user_id;
-            // The correction is already stored, so a name that cannot be read must not lose it.
-            let user = match account_summary(db, Principal { org_id, user_id }).await {
-                Ok(Some(account)) => account.username,
-                _ => user_id.to_string(),
-            };
+            let user = username(db, org_id, drift.user_id).await;
             lines.push(format!(
                 "corrected {slug} {user} from {} to {}",
                 drift.recorded, drift.actual
@@ -287,7 +282,16 @@ async fn recount(db: &Db, org: Option<String>) -> Result<String, CliError> {
     Ok(report)
 }
 
-async fn find_org(db: &Db, slug: &str) -> Result<Uuid, CliError> {
+/// The user's name for a report, or the id when the name cannot be read: what the report says is
+/// already stored, so that must not lose it.
+pub(super) async fn username(db: &Db, org_id: Uuid, user_id: Uuid) -> String {
+    match account_summary(db, Principal { org_id, user_id }).await {
+        Ok(Some(account)) => account.username,
+        _ => user_id.to_string(),
+    }
+}
+
+pub(super) async fn find_org(db: &Db, slug: &str) -> Result<Uuid, CliError> {
     match orgs::resolve_org(db, Some(slug)).await? {
         OrgChoice::Found(id) => Ok(id),
         _ => Err(ConfigError::new("--org", format!("no org has the slug {slug}")).into()),
@@ -301,7 +305,7 @@ async fn find_user(db: &Db, org_id: Uuid, slug: &str, username: &str) -> Result<
         .ok_or_else(|| ConfigError::new("--user", reason()))?)
 }
 
-async fn account(db: &Db, args: &AccountArgs) -> Result<(Uuid, Uuid), CliError> {
+pub(super) async fn account(db: &Db, args: &AccountArgs) -> Result<(Uuid, Uuid), CliError> {
     let org_id = find_org(db, &args.org).await?;
     let user_id = find_user(db, org_id, &args.org, &args.user).await?;
     Ok((org_id, user_id))
@@ -328,14 +332,14 @@ fn describe_subject(slug: &str, username: Option<&str>) -> String {
     }
 }
 
-fn describe_allowance(value: Allowance) -> String {
+pub(super) fn describe_allowance(value: Allowance) -> String {
     match value {
         Allowance::Unlimited => "unlimited".to_string(),
         Allowance::Limit(limit) => limit.to_string(),
     }
 }
 
-fn describe_value(key: &str, value: Allowance, source: Source) -> String {
+pub(super) fn describe_value(key: &str, value: Allowance, source: Source) -> String {
     let source = match source {
         Source::User => "user",
         Source::Org => "org",
@@ -369,7 +373,7 @@ fn describe_assignment(assignment: &Assignment) -> String {
 }
 
 /// `text` with its control characters escaped, so a line break in it cannot start another line.
-fn on_one_line(text: &str) -> String {
+pub(super) fn on_one_line(text: &str) -> String {
     text.chars()
         .map(|c| match c.is_control() {
             true => c.escape_default().to_string(),

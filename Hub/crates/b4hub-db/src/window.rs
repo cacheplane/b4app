@@ -262,7 +262,7 @@ struct TranscriptRow {
     clock: Option<String>,
 }
 
-/// What [`decide`] reads of one thread.
+/// What the rule reads of one thread, and its recorded state.
 #[derive(FromRow)]
 struct Decidable {
     thread_id: String,
@@ -271,6 +271,110 @@ struct Decidable {
     last_activity: String,
     transcript_bytes: i64,
     served: bool,
+}
+
+impl Decidable {
+    fn candidate<'a>(&'a self, cutoff: Option<&'a str>) -> Candidate<'a> {
+        Candidate {
+            thread_id: &self.thread_id,
+            pinned: self.pinned,
+            deleted: self.deleted,
+            // Empty is unknown, not old: it counts as just inside the days.
+            last_activity: match self.last_activity.as_str() {
+                "" => cutoff.unwrap_or_default(),
+                known => known,
+            },
+            transcript_bytes: self.transcript_bytes,
+        }
+    }
+}
+
+/// The user's threads that have a row, by thread id.
+async fn decidable(conn: &mut PgConnection, org_id: Uuid, user_id: Uuid) -> Result<Vec<Decidable>> {
+    Ok(sqlx::query_as(
+        "SELECT w.thread_id, COALESCE(t.\"pinned\", false) AS pinned, \
+                (t.deleted_at IS NOT NULL OR t.\"userDeletedAt\" IS NOT NULL) AS deleted, \
+                w.last_activity, w.transcript_bytes, w.served \
+         FROM thread_window w \
+         JOIN \"threads\" t ON t.org_id = w.org_id AND t.\"id\" = w.thread_id \
+         WHERE w.org_id = $1 AND w.user_id = $2 ORDER BY w.thread_id COLLATE \"C\"",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_all(conn)
+    .await?)
+}
+
+/// The instant before which a thread is outside `days`.
+fn cutoff_of(days: Allowance, now_unix_seconds: i64) -> Option<String> {
+    match days {
+        Allowance::Unlimited => None,
+        Allowance::Limit(days) => Some(cutoff(now_unix_seconds, days)),
+    }
+}
+
+/// What the rule says of a thread: served, or the first reason that it is not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Served,
+    Deleted,
+    OutsideDays,
+    DoesNotFit,
+}
+
+/// A thread's recorded state beside what the rule says of it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Explained {
+    pub thread_id: String,
+    /// Below zero only when it drifted.
+    pub transcript_bytes: i64,
+    /// The recorded state, which pulls and snapshots follow.
+    pub served: bool,
+    /// What [`decide`] would record now.
+    pub verdict: Verdict,
+}
+
+/// Runs the rule of [`decide`] on the user's threads under the allowances given, and changes
+/// nothing. By thread id.
+pub async fn explain(
+    db: &Db,
+    org_id: Uuid,
+    user_id: Uuid,
+    days: Allowance,
+    bytes: Allowance,
+    now_unix_seconds: i64,
+) -> Result<Vec<Explained>> {
+    let mut tx = db.read_tx(org_id).await?;
+    let threads = decidable(&mut tx, org_id, user_id).await?;
+    tx.commit().await?;
+    let cutoff = cutoff_of(days, now_unix_seconds);
+    let candidates: Vec<_> = threads
+        .iter()
+        .map(|thread| thread.candidate(cutoff.as_deref()))
+        .collect();
+    let everything = (days, bytes) == (Allowance::Unlimited, Allowance::Unlimited);
+    let serve = served(&candidates, cutoff.as_deref(), bytes);
+    let verdict = |thread: &Candidate| {
+        if everything || serve.contains(thread.thread_id) {
+            Verdict::Served
+        } else if thread.deleted {
+            Verdict::Deleted
+        } else if !thread.pinned && cutoff.as_deref().is_some_and(|c| thread.last_activity < c) {
+            Verdict::OutsideDays
+        } else {
+            Verdict::DoesNotFit
+        }
+    };
+    Ok(threads
+        .iter()
+        .zip(&candidates)
+        .map(|(thread, candidate)| Explained {
+            thread_id: thread.thread_id.clone(),
+            transcript_bytes: thread.transcript_bytes,
+            served: thread.served,
+            verdict: verdict(candidate),
+        })
+        .collect())
 }
 
 /// Decides which of the user's threads are served under their allowances now, records it, and
@@ -290,10 +394,7 @@ pub async fn decide(
     let transitions = if (days, bytes) == (Allowance::Unlimited, Allowance::Unlimited) {
         withheld(tx, org_id, user_id).await?
     } else {
-        let cutoff = match days {
-            Allowance::Unlimited => None,
-            Allowance::Limit(days) => Some(cutoff(now_unix_seconds, days)),
-        };
+        let cutoff = cutoff_of(days, now_unix_seconds);
         changed(tx, org_id, user_id, cutoff.as_deref(), bytes).await?
     };
     if transitions.is_empty() {
@@ -348,31 +449,10 @@ async fn changed(
     cutoff: Option<&str>,
     bytes: Allowance,
 ) -> Result<Vec<Transition>> {
-    let threads: Vec<Decidable> = sqlx::query_as(
-        "SELECT w.thread_id, COALESCE(t.\"pinned\", false) AS pinned, \
-                (t.deleted_at IS NOT NULL OR t.\"userDeletedAt\" IS NOT NULL) AS deleted, \
-                w.last_activity, w.transcript_bytes, w.served \
-         FROM thread_window w \
-         JOIN \"threads\" t ON t.org_id = w.org_id AND t.\"id\" = w.thread_id \
-         WHERE w.org_id = $1 AND w.user_id = $2 ORDER BY w.thread_id COLLATE \"C\"",
-    )
-    .bind(org_id)
-    .bind(user_id)
-    .fetch_all(&mut **tx)
-    .await?;
+    let threads = decidable(tx, org_id, user_id).await?;
     let candidates: Vec<_> = threads
         .iter()
-        .map(|thread| Candidate {
-            thread_id: &thread.thread_id,
-            pinned: thread.pinned,
-            deleted: thread.deleted,
-            // Empty is unknown, not old: it counts as just inside the days.
-            last_activity: match thread.last_activity.as_str() {
-                "" => cutoff.unwrap_or_default(),
-                known => known,
-            },
-            transcript_bytes: thread.transcript_bytes,
-        })
+        .map(|thread| thread.candidate(cutoff))
         .collect();
     let serve = served(&candidates, cutoff, bytes);
     Ok(threads
@@ -386,12 +466,20 @@ async fn changed(
         .collect())
 }
 
+/// What [`recompute`] corrected and changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Recomputed {
+    /// The threads whose recorded bytes were wrong, by user and id.
+    pub drift: Vec<WindowDrift>,
+    /// The threads that began or stopped being served, with their user, by user and id.
+    pub transitions: Vec<(Uuid, Transition)>,
+}
+
 /// Recomputes the row of every thread of the org from the synced rows, creating those that are
 /// missing, then decides for each user, which is how a thread leaves the window as time passes.
-/// Returns only the threads whose recorded bytes were wrong, by user and id.
 ///
 /// Takes the org's push lock for its one transaction, as [`crate::usage::recount`] does.
-pub async fn recompute(db: &Db, org_id: Uuid, now_unix_seconds: i64) -> Result<Vec<WindowDrift>> {
+pub async fn recompute(db: &Db, org_id: Uuid, now_unix_seconds: i64) -> Result<Recomputed> {
     let mut tx = db.tenant_tx(org_id).await?;
     lock_org(&mut tx, org_id).await?;
     let threads: Vec<String> =
@@ -425,9 +513,11 @@ pub async fn recompute(db: &Db, org_id: Uuid, now_unix_seconds: i64) -> Result<V
         .bind(org_id)
         .fetch_all(&mut *tx)
         .await?;
+    let mut transitions = Vec::new();
     for user_id in users {
-        decide(&mut tx, org_id, user_id, now_unix_seconds).await?;
+        let changed = decide(&mut tx, org_id, user_id, now_unix_seconds).await?;
+        transitions.extend(changed.into_iter().map(|transition| (user_id, transition)));
     }
     tx.commit().await?;
-    Ok(drift)
+    Ok(Recomputed { drift, transitions })
 }

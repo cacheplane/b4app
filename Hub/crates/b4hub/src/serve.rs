@@ -362,7 +362,7 @@ pub async fn os_signal() {
 }
 
 /// The wall clock in seconds since the epoch.
-fn unix_seconds() -> i64 {
+pub(crate) fn unix_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {
@@ -439,8 +439,8 @@ pub async fn prune_loop(
                         _ = stopping.wait_for(|down| *down) => return,
                     };
                     match recomputed {
-                        Ok(drifts) => {
-                            for drift in drifts {
+                        Ok(recomputed) => {
+                            for drift in recomputed.drift {
                                 tracing::warn!(
                                     org = %slug,
                                     user = %drift.user_id,

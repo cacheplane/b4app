@@ -1,5 +1,6 @@
 //! Command line, environment settings, and the commands (`serve`, `migrate`, `seed`, `enroll`,
-//! `prune`, `maintenance`, `entitlements`, `usage`).
+//! `prune`, `maintenance`, `entitlements`, `usage`,
+//! `window`).
 //!
 //! A missing or malformed setting is a [`ConfigError`] that names the setting and never echoes
 //! its value (the database URLs carry passwords); `main` prints it on one line and exits 2.
@@ -28,8 +29,10 @@ use crate::push::{ApnsConfig, ApnsSender, PushError, PushSender, SpoolSender};
 use crate::serve::{self, AppState};
 
 mod entitlements;
+mod window;
 
 pub use entitlements::{run_entitlements, run_usage, EntitlementsAction, UsageAction};
+pub use window::{run_window, WindowAction};
 
 const DEFAULT_PORT: u16 = 8080;
 const DEFAULT_SHUTDOWN_WAIT_MS: u64 = 30_000;
@@ -89,6 +92,12 @@ pub enum Command {
     Usage {
         #[command(subcommand)]
         action: UsageAction,
+    },
+    /// Read and recompute which threads' transcripts are served to devices (connects with
+    /// DATABASE_ADMIN_URL).
+    Window {
+        #[command(subcommand)]
+        action: WindowAction,
     },
 }
 
@@ -226,6 +235,13 @@ pub enum CliError {
         total: usize,
         report: String,
     },
+    /// Exit status 1: `window recompute` did not finish every org. `report` is as above.
+    #[error("{failed} of {total} orgs could not be recomputed")]
+    RecomputeIncomplete {
+        failed: usize,
+        total: usize,
+        report: String,
+    },
 }
 
 impl CliError {
@@ -235,7 +251,8 @@ impl CliError {
             CliError::Db(_)
             | CliError::Io(_)
             | CliError::Push(_)
-            | CliError::RecountIncomplete { .. } => 1,
+            | CliError::RecountIncomplete { .. }
+            | CliError::RecomputeIncomplete { .. } => 1,
         }
     }
 }
@@ -554,6 +571,7 @@ pub async fn run(cli: Cli, settings: &Settings) -> Result<(), CliError> {
         Command::Protocol { action } => protocol_command(action, settings).await,
         Command::Entitlements { action } => entitlements_command(action, settings).await,
         Command::Usage { action } => usage_command(action, settings).await,
+        Command::Window { action } => window_command(action, settings).await,
     }
 }
 
@@ -609,6 +627,15 @@ async fn usage_command(action: UsageAction, settings: &Settings) -> Result<(), C
     let db = Db::connect(&settings.admin_url()?).await?;
     let outcome = run_usage(action, &db).await;
     if let Ok(report) | Err(CliError::RecountIncomplete { report, .. }) = &outcome {
+        println!("{report}");
+    }
+    outcome.map(|_| ())
+}
+
+async fn window_command(action: WindowAction, settings: &Settings) -> Result<(), CliError> {
+    let db = Db::connect(&settings.admin_url()?).await?;
+    let outcome = run_window(action, &db).await;
+    if let Ok(report) | Err(CliError::RecomputeIncomplete { report, .. }) = &outcome {
         println!("{report}");
     }
     outcome.map(|_| ())
@@ -1361,5 +1388,32 @@ mod tests {
         assert!(parses("usage top --limit 1"));
         assert!(!parses("usage top --limit 0"));
         assert!(parses("usage recount"));
+    }
+
+    #[test]
+    fn window_arguments_are_validated() {
+        let parses = |line: &str| {
+            Cli::try_parse_from(["b4hub"].into_iter().chain(line.split_whitespace())).is_ok()
+        };
+        for line in [
+            "window show --org o --user ada",
+            "window show --org o --user ada --thread thread-1",
+            "window recompute",
+            "window recompute --org o",
+        ] {
+            assert!(parses(line), "{line}");
+        }
+        for line in [
+            "window",
+            "window show",
+            "window show --org o",
+            "window show --user ada",
+            "window show --org O --user ada",
+            "window show --org o --user ada --thread=",
+            "window recompute --org O",
+            "window recompute --user ada",
+        ] {
+            assert!(!parses(line), "{line}");
+        }
     }
 }
