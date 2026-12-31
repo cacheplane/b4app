@@ -40,7 +40,7 @@ final class BannerLayoutTests: XCTestCase {
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": screen, "LAYOUT_NOTICE": notice]
     if holdThreadOpen { app.launchEnvironment["LAYOUT_HOLD_THREAD_OPEN"] = "1" }
-    app.launch()
+    app.launchQuietly()
     launched = app
     return app
   }

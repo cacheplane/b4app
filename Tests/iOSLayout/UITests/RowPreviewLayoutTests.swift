@@ -22,7 +22,7 @@ final class RowPreviewLayoutTests: XCTestCase {
     if let answer { app.launchEnvironment["LAYOUT_ANSWER"] = answer }
     if let briefDelay { app.launchEnvironment["LAYOUT_BRIEF_DELAY"] = "\(briefDelay)" }
     if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
-    app.launch()
+    app.launchQuietly()
     XCTAssertTrue(card(app).appears(within: 60), "The approval's card is not shown")
     return app
   }

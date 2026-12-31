@@ -14,7 +14,7 @@ final class TabSwipeTests: XCTestCase {
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": "tabs", "LAYOUT_NOTICE": "healthy"]
     if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
-    app.launch()
+    app.launchQuietly()
     return app
   }
 
