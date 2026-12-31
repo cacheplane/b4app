@@ -4,12 +4,12 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::devices::{self, AuthedDevice, SessionKey};
+use crate::devices::{self, AuthedDevice, Session, SessionKey};
 use b4hub_core::protocol::{ClientProtocol, ProtocolFloor};
 use sqlx::types::Uuid;
 use sqlx::{PgConnection, Postgres, Transaction};
 
-use crate::{Db, Result};
+use crate::{Db, Error, Result};
 
 /// One of a user's Macs: its id, its name, and when it was last heard from as RFC 3339 in UTC with
 /// milliseconds (`None` for a Mac never seen).
@@ -278,15 +278,24 @@ pub struct Admission {
     registration_used: bool,
 }
 impl Admission {
+    /// `None` when the session has ended, and [`Error::AccountSuspended`] when it is live but its
+    /// account is suspended, so a link is refused or closed without telling its device to stop.
     pub async fn open(
         db: &Db,
         session: &SessionKey,
         client: ClientProtocol,
     ) -> Result<Option<Self>> {
         let (mut tx, floor) = db.protocol_untenanted_read_tx(client).await?;
-        let Some(identity) = devices::authenticate_session_in(&mut tx, session).await? else {
-            tx.rollback().await?;
-            return Ok(None);
+        let identity = match devices::session_in(&mut tx, session).await? {
+            Some(Session::Active(identity)) => identity,
+            Some(Session::Suspended(_)) => {
+                tx.rollback().await?;
+                return Err(Error::AccountSuspended);
+            }
+            None => {
+                tx.rollback().await?;
+                return Ok(None);
+            }
         };
         let device_name: String = sqlx::query_scalar(
             "SELECT name FROM devices WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL",

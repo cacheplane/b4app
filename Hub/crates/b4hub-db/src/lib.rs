@@ -96,6 +96,9 @@ pub enum Error {
     /// The thread's transcript is outside the account's window (`thread_window`).
     #[error("the thread's transcript is withheld")]
     TranscriptWithheld,
+    /// The session is live, but its user or org is suspended.
+    #[error("this account is suspended")]
+    AccountSuspended,
 }
 
 /// Why [`Error::MergeRefused`] refused, as `merge_refused`'s `details.reason` names it.

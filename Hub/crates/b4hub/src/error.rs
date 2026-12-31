@@ -113,6 +113,16 @@ impl ApiError {
         ApiError::request(StatusCode::FORBIDDEN, "forbidden", message)
     }
 
+    /// The credential is good but its account is suspended. Never a 401: the apps take that as
+    /// "this token is dead" and sign out, and this one works again once the account is resumed.
+    pub fn account_suspended() -> ApiError {
+        ApiError::request(
+            StatusCode::FORBIDDEN,
+            "account_suspended",
+            "this account is suspended",
+        )
+    }
+
     pub fn invalid_code() -> ApiError {
         ApiError::request(
             StatusCode::UNAUTHORIZED,
@@ -375,6 +385,7 @@ impl From<b4hub_db::Error> for ApiError {
             b4hub_db::Error::InvalidCode => ApiError::invalid_code(),
             b4hub_db::Error::ThreadNotFound => ApiError::not_found(),
             b4hub_db::Error::TranscriptWithheld => ApiError::transcript_withheld(),
+            b4hub_db::Error::AccountSuspended => ApiError::account_suspended(),
             b4hub_db::Error::ResyncRequired => ApiError::resync_required(),
             b4hub_db::Error::CeremonyExpired => ApiError::ceremony_expired(),
             b4hub_db::Error::IdentityTaken => ApiError::credential_rejected(),

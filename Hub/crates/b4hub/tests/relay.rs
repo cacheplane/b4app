@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 use axum::http::StatusCode;
 use b4hub::instances::InstancesState;
 use b4hub::relay::{close_code, rfc3339_millis, WallClock};
+use b4hub::signals;
 use b4hub_core::relay::{RelayMessage, RelayMethod, Role};
 use b4hub_db::accounts::{self, DeviceSpec, Identity, Principal};
 use b4hub_db::devices::{self, Platform};
@@ -3191,4 +3192,86 @@ async fn removal_drops_only_the_selected_same_name_phones_live_watch(pool: PgPoo
     assert_eq!(from.unwrap().device_id, peer_id);
     mac.reply(&id, json!({})).await;
     assert_eq!(peer.expect_reply().await.0, "remaining");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_suspended_account_cannot_open_a_link(pool: PgPool) {
+    let hub = spawn_hub(&pool).await;
+    let blove = hub.user("cacheplane", "blove").await;
+    let (token, mac_id) = hub.enroll(&blove, "macos", "Mac").await;
+    accounts::suspend_user(&hub.admin, blove.org_id, blove.user_id, "abuse")
+        .await
+        .unwrap();
+    let refused = FakeDevice::try_connect(hub.addr, Some(&token), None)
+        .await
+        .err()
+        .expect("no socket for a suspended account");
+    assert_eq!(refused.status, 403, "{refused:?}");
+    assert_eq!(refused.code(), "account_suspended");
+    assert!(!hub.state.relay.online(mac_id));
+}
+
+#[sqlx::test(migrations = false)]
+async fn suspending_closes_the_open_link_with_a_retryable_close(pool: PgPool) {
+    let hub = spawn_hub(&pool).await;
+    let blove = hub.user("cacheplane", "blove").await;
+    let (mac_token, mac_id) = hub.enroll(&blove, "macos", "Mac").await;
+    let (phone_token, phone_id) = hub.enroll(&blove, "ios", "iPhone").await;
+    let eve = hub.user("elsewhere", "eve").await;
+    let (eve_token, eve_id) = hub.enroll(&eve, "macos", "Mac").await;
+    let (mut mac, _) = FakeDevice::ready(hub.addr, &mac_token).await;
+    let (mut phone, _) = FakeDevice::ready(hub.addr, &phone_token).await;
+    let _eve = FakeDevice::ready(hub.addr, &eve_token).await;
+
+    accounts::suspend_user(&hub.admin, blove.org_id, blove.user_id, "abuse")
+        .await
+        .unwrap();
+    let relay = &hub.state.relay;
+    assert!(signals::recheck_user(relay, &hub.state.db, blove.user_id).await);
+    for link in [&mut mac, &mut phone] {
+        let code = link.expect_close().await;
+        assert_eq!(code, close_code::SUSPENDED);
+        // The codes on which the apps stop for good (`RelayLink.ended`).
+        assert!(![4000, 4001, 4002].contains(&code));
+    }
+    eventually("the links to go", || async {
+        (!relay.online(mac_id) && !relay.online(phone_id)).then_some(())
+    })
+    .await;
+    assert!(signals::check_session(relay, &hub.state.db, &relay.handle(eve_id).unwrap()).await);
+}
+
+/// The other places that look a link's session up, such as an incoming frame, close it the same
+/// way when they find the suspension before any recheck does.
+#[sqlx::test(migrations = false)]
+async fn a_frame_from_a_suspended_account_closes_its_link_retryably(pool: PgPool) {
+    let hub = spawn_hub(&pool).await;
+    let blove = hub.user("cacheplane", "blove").await;
+    let (token, _) = hub.enroll(&blove, "macos", "Mac").await;
+    let (mut mac, _) = FakeDevice::ready(hub.addr, &token).await;
+    accounts::suspend_org(&hub.admin, blove.org_id, "unpaid")
+        .await
+        .unwrap();
+    mac.send(&RelayMessage::Ping).await;
+    assert_eq!(mac.expect_close().await, close_code::SUSPENDED);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_resumed_account_can_link_again(pool: PgPool) {
+    let hub = spawn_hub(&pool).await;
+    let blove = hub.user("cacheplane", "blove").await;
+    let (token, mac_id) = hub.enroll(&blove, "macos", "Mac").await;
+    let (mut mac, _) = FakeDevice::ready(hub.addr, &token).await;
+    accounts::suspend_user(&hub.admin, blove.org_id, blove.user_id, "abuse")
+        .await
+        .unwrap();
+    signals::recheck_user(&hub.state.relay, &hub.state.db, blove.user_id).await;
+    assert_eq!(mac.expect_close().await, close_code::SUSPENDED);
+
+    accounts::resume_user(&hub.admin, blove.org_id, blove.user_id)
+        .await
+        .unwrap();
+    let (mut mac, _) = FakeDevice::ready(hub.addr, &token).await;
+    mac.ping().await;
+    assert!(hub.state.relay.online(mac_id));
 }

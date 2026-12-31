@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::auth::bearer_token;
+use crate::auth::{bearer_token, device_of};
 use crate::auth_limits::EnrollAllowed;
 use crate::error::{ApiError, ApiJson};
 use crate::maintenance::WritesAllowed;
@@ -62,10 +62,7 @@ pub async fn enroll(
         None => None,
         Some(_) => {
             let token = bearer_token(&headers).ok_or_else(ApiError::unauthorized)?;
-            let device = devices::authenticate(&state.db, token)
-                .await?
-                .ok_or_else(ApiError::unauthorized)?;
-            Some(Principal::from(device))
+            Some(Principal::from(device_of(&state.db, token).await?))
         }
     };
 

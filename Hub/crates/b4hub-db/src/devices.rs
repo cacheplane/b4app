@@ -55,6 +55,17 @@ pub struct AuthedDevice {
     pub platform: Platform,
 }
 
+/// What a live token stands for. A token that is unknown or revoked, or whose device is, has no
+/// session at all: the device must sign in again. A suspended account keeps its sessions, so its
+/// devices have to be told apart from those and refused without being signed out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Session {
+    Active(AuthedDevice),
+    /// The device's user or its org is suspended: refuse it, but the token works again once the
+    /// account is resumed.
+    Suspended(AuthedDevice),
+}
+
 /// What redeeming a code yields. `token` is shown to the caller once and stored nowhere.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Enrolled {
@@ -400,14 +411,29 @@ impl std::fmt::Debug for SessionKey {
     }
 }
 
-/// Resolves a presented token to its device. `None` when the token is unknown, or when the token
-/// or its device has been revoked; the caller cannot tell those apart.
+/// Resolves a presented token to its session. `None` when the token is unknown, or when the token
+/// or its device has been revoked; the caller cannot tell those apart. Whatever answers a device
+/// uses this rather than [`authenticate`], so that a suspended one is not told its token is dead.
+pub async fn session(db: &Db, token: &str) -> Result<Option<Session>> {
+    session_of(db, &SessionKey::of(token)).await
+}
+
+/// [`session`] for a token already hashed: what it resolves to now.
+pub async fn session_of(db: &Db, session: &SessionKey) -> Result<Option<Session>> {
+    let mut tx = db.untenanted_tx().await?;
+    let found = session_in(&mut tx, session).await?;
+    tx.commit().await?;
+    Ok(found)
+}
+
+/// The device a presented token may act as: that of its [`session`], or `None` when there is none
+/// or the account is suspended.
 pub async fn authenticate(db: &Db, token: &str) -> Result<Option<AuthedDevice>> {
     authenticate_session(db, &SessionKey::of(token)).await
 }
 
 /// [`authenticate`] for a session already hashed: what it resolves to now, or `None` once its
-/// token is deleted (log-out, account deletion) or its device revoked.
+/// token is deleted (log-out, account deletion), its device revoked, or its account suspended.
 pub async fn authenticate_session(db: &Db, session: &SessionKey) -> Result<Option<AuthedDevice>> {
     let mut tx = db.untenanted_tx().await?;
     let device = authenticate_session_in(&mut tx, session).await?;
@@ -415,12 +441,23 @@ pub async fn authenticate_session(db: &Db, session: &SessionKey) -> Result<Optio
     Ok(device)
 }
 
-/// Same native lookup, borrowed by floor-aware relay admission without another pool lease.
-/// The floor barrier must already precede this helper's first SELECT.
+/// [`authenticate_session`] in the caller's transaction.
 pub(crate) async fn authenticate_session_in(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     session: &SessionKey,
 ) -> Result<Option<AuthedDevice>> {
+    Ok(match session_in(tx, session).await? {
+        Some(Session::Active(device)) => Some(device),
+        Some(Session::Suspended(_)) | None => None,
+    })
+}
+
+/// Same native lookup, borrowed by floor-aware relay admission without another pool lease.
+/// The floor barrier must already precede this helper's first SELECT.
+pub(crate) async fn session_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    session: &SessionKey,
+) -> Result<Option<Session>> {
     let found: Option<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT org_id, device_id FROM device_tokens WHERE token_hash = $1 AND revoked_at IS NULL",
     )
@@ -432,23 +469,31 @@ pub(crate) async fn authenticate_session_in(
     };
 
     set_tenant(tx, org_id).await?;
-    let device: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT user_id, platform FROM devices WHERE id = $1 AND revoked_at IS NULL",
+    let device: Option<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT d.user_id, d.platform, \
+                u.suspended_at IS NOT NULL OR o.suspended_at IS NOT NULL \
+         FROM devices d JOIN users u ON u.id = d.user_id JOIN orgs o ON o.id = d.org_id \
+         WHERE d.id = $1 AND d.revoked_at IS NULL",
     )
     .bind(device_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((user_id, platform)) = device else {
+    let Some((user_id, platform, suspended)) = device else {
         return Ok(None);
     };
     // The `devices` table only holds the three platforms.
     let platform = Platform::parse(&platform)
         .ok_or_else(|| sqlx::Error::Decode("unknown device platform".into()))?;
-    Ok(Some(AuthedDevice {
+    let device = AuthedDevice {
         org_id,
         user_id,
         device_id,
         platform,
+    };
+    Ok(Some(if suspended {
+        Session::Suspended(device)
+    } else {
+        Session::Active(device)
     }))
 }
 

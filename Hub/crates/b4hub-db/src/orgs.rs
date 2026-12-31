@@ -136,3 +136,15 @@ pub async fn list(db: &Db) -> Result<Vec<(Uuid, String)>> {
         .await?;
     Ok(orgs)
 }
+
+/// The id and username of every user of `org_id`, oldest first, read under its tenant context.
+pub async fn users_of(db: &Db, org_id: Uuid) -> Result<Vec<(Uuid, String)>> {
+    let mut tx = db.tenant_tx(org_id).await?;
+    let users =
+        sqlx::query_as("SELECT id, username FROM users WHERE org_id = $1 ORDER BY created_at, id")
+            .bind(org_id)
+            .fetch_all(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok(users)
+}

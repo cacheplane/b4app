@@ -10,7 +10,8 @@ use axum::extract::FromRequestParts;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use axum::http::HeaderMap;
-use b4hub_db::devices;
+use b4hub_db::devices::{self, Session};
+use b4hub_db::Db;
 use uuid::Uuid;
 
 use crate::error::ApiError;
@@ -39,9 +40,7 @@ impl FromRequestParts<AppState> for AuthedDevice {
         state: &AppState,
     ) -> Result<AuthedDevice, ApiError> {
         let token = bearer_token(&parts.headers).ok_or_else(ApiError::unauthorized)?;
-        let device = devices::authenticate(&state.db, token)
-            .await?
-            .ok_or_else(ApiError::unauthorized)?;
+        let device = device_of(&state.db, token).await?;
         // The request span's `device_id` (see `request_log`): the id, never the token.
         tracing::Span::current().record("device_id", tracing::field::display(device.device_id));
         if state.last_touched.due(device.device_id, Instant::now()) {
@@ -56,6 +55,16 @@ impl FromRequestParts<AppState> for AuthedDevice {
         // looked up once.
         parts.extensions.insert(AuthedDevice(device));
         Ok(AuthedDevice(device))
+    }
+}
+
+/// The device `token` belongs to: `401 unauthorized` when it has no session, and `403
+/// account_suspended` when it has one whose account is suspended.
+pub(crate) async fn device_of(db: &Db, token: &str) -> Result<devices::AuthedDevice, ApiError> {
+    match devices::session(db, token).await? {
+        Some(Session::Active(device)) => Ok(device),
+        Some(Session::Suspended(_)) => Err(ApiError::account_suspended()),
+        None => Err(ApiError::unauthorized()),
     }
 }
 
