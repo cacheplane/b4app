@@ -18,7 +18,7 @@ async fn migrate_is_idempotent_and_provisions_the_app_role(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(status.pending, 0);
-    assert_eq!(status.applied, (1..=28).collect::<Vec<i64>>());
+    assert_eq!(status.applied, (1..=29).collect::<Vec<i64>>());
 
     let app = Db::connect(&app_url).await.unwrap();
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM orgs")
@@ -30,7 +30,7 @@ async fn migrate_is_idempotent_and_provisions_the_app_role(pool: PgPool) {
         .fetch_one(&app.pool)
         .await
         .unwrap();
-    assert_eq!(migrations, 28);
+    assert_eq!(migrations, 29);
     app.pool.close().await;
 
     let row =
@@ -237,6 +237,7 @@ async fn tenant_tables_force_row_level_security(pool: PgPool) {
         ("hub_instances", false, false),
         ("hub_settings", false, false),
         ("notifications_sent", true, true),
+        ("operator_actions", false, false),
         ("org_sync_horizons", true, true),
         ("orgs", false, false),
         ("pairing_mints", true, true),

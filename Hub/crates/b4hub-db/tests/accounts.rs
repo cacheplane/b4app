@@ -928,8 +928,9 @@ async fn remove_last_identity_refused(pool: PgPool) {
     );
 }
 
-/// Every table with an `org_id` column. A new one fails `delete_user_removes_every_tenant_row`
-/// until it is listed here and `delete_user` clears it.
+/// Every table with an `org_id` column, except `operator_actions`, whose records outlive the account
+/// they name. A new one fails `delete_user_removes_every_tenant_row` until it is listed here and
+/// `delete_user` clears it.
 const ORG_TABLES: [&str; 27] = [
     "auth_handoffs",
     "backgroundTasks",
@@ -1083,10 +1084,11 @@ async fn has_link_claim(pool: &PgPool, user_id: Uuid) -> bool {
 async fn delete_user_removes_every_tenant_row(pool: PgPool) {
     let (admin, app) = common::migrated(&pool).await;
 
-    // The list above is every table with an `org_id` column.
+    // The list above is every table with an `org_id` column but the operator record.
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.columns \
-         WHERE table_schema = 'public' AND column_name = 'org_id' ORDER BY table_name COLLATE \"C\"",
+         WHERE table_schema = 'public' AND column_name = 'org_id' \
+           AND table_name <> 'operator_actions' ORDER BY table_name COLLATE \"C\"",
     )
     .fetch_all(&pool)
     .await

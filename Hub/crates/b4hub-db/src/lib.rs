@@ -13,6 +13,7 @@ pub mod devices;
 pub mod entitlements;
 pub mod instances;
 pub mod migrate;
+pub mod operator;
 pub mod orgs;
 pub mod prune;
 pub mod push;

@@ -257,7 +257,8 @@ pub async fn connected_role_is_privileged(db: &Db) -> Result<bool> {
 /// except the migration ledger and the hub settings, which it may only read (readiness reports
 /// from the ledger; `serve` polls the maintenance switch, and only an operator flips it), and the
 /// entitlement assignments, which it may read and delete (deleting an account) but not write: only
-/// an operator raises a limit. Default privileges cover the tables later migrations create as this owner.
+/// an operator raises a limit. It has no privilege at all on the record of operator actions. Default
+/// privileges cover the tables later migrations create as this owner.
 async fn grant_table_access(conn: &mut PgConnection) -> Result<()> {
     // SQLx releases its migration lock before role provisioning and these grants. Two public
     // runners may therefore update the same catalog ACL concurrently. Retry the whole atomic
@@ -287,12 +288,13 @@ fn is_grant_catalog_race(error: &sqlx::Error) -> bool {
 }
 
 async fn grant_table_access_once(conn: &mut PgConnection) -> sqlx::Result<()> {
-    const STATEMENTS: [&str; 8] = [
+    const STATEMENTS: [&str; 9] = [
         "GRANT USAGE ON SCHEMA public TO b4hub_app",
         "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO b4hub_app",
         "REVOKE INSERT, UPDATE, DELETE ON _sqlx_migrations FROM b4hub_app",
         "REVOKE INSERT, UPDATE, DELETE ON hub_settings FROM b4hub_app",
         "REVOKE INSERT, UPDATE ON entitlement_assignments FROM b4hub_app",
+        "REVOKE ALL ON operator_actions FROM b4hub_app",
         "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO b4hub_app",
         "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO b4hub_app",
         "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO b4hub_app",
