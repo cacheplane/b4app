@@ -140,13 +140,17 @@ import WorkspaceProtocol
     await h.stop()
   }
 
-  /// Claude's account is asked for twice around a read, 2.2 s each time here, so its preview is still being read
-  /// when the owner has moved on. Left alone it would end with the session's words.
+  /// The fake Claude answers an account check with an email it reads from a file, here a pipe nobody writes to, so
+  /// its preview is still being read when the owner has moved on. Left alone it would end only at its time limit.
   @Test(arguments: ["preview", "list"])
   func movingOnStopsThePreviewBeingRead(_ next: String) async throws {
-    let slow = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: slow) }
-    let h = try await Harness.start(extraEnvironment: ["FAKE_CLAUDE_SLOW_AUTH_FILE": slow.path])
+    let email = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: email) }
+    try Data("owner@example.com".utf8).write(to: email)
+    // Codex's ordinary 3 s can go by on a busy Mac while its fake only starts.
+    let h = try await Harness.start(extraEnvironment: [
+      "FAKE_CLAUDE_EMAIL_FILE": email.path, "B4APP_CODEX_PREVIEW_TIMEOUT": "60",
+    ])
     let side = try await UnixSocketTransport.client(path: h.coordinator.paths.socketPath)
     do {
       let (claude, codex) = (try await h.addClaude(), try await h.addCodex())
@@ -167,12 +171,15 @@ import WorkspaceProtocol
           ThreadPreview.self,
           .init(
             connectionId: c.id, nativeSessionId: id, workingDirectory: cwd, expectedAccountId: account,
-            expectedProfileRevision: c.profileRevision, expectedNativeScope: try #require(c.nativeScope)))
+            expectedProfileRevision: c.profileRevision, expectedNativeScope: try #require(c.nativeScope)),
+          options: .init(timeout: .seconds(90)))
       }
       let sessions = h.coordinator.scope.sessions
-      try Data().write(to: slow)
-      let left = Task { try await preview(claude, with: side) }
-      let deadline = ContinuousClock.now + .seconds(10)
+      try FileManager.default.removeItem(at: email)
+      try #require(mkfifo(email.path, 0o600) == 0)
+      let began = ContinuousClock.now
+      let left = Task { (try await preview(claude, with: side), ContinuousClock.now) }
+      let deadline = began + .seconds(10)
       while await sessions.preview == nil {
         try #require(ContinuousClock.now < deadline)
         try await Task.sleep(for: .milliseconds(10))
@@ -192,8 +199,12 @@ import WorkspaceProtocol
         }
       }
       #expect(busy?.details?["reason"] == (next == "preview" ? "preview_busy" : "discovery_busy"))
-      #expect(try await left.value == .unavailable)
-      try FileManager.default.removeItem(at: slow)
+      let (result, ended) = try await left.value
+      #expect(result == .unavailable)
+      // Its own time limit ends it with the same result, but no sooner than this.
+      #expect(ended - began < SessionPreviewBudget.timeout(for: .claude))
+      try FileManager.default.removeItem(at: email)
+      try Data("owner@example.com".utf8).write(to: email)
       // Asked again, as the sheet does.
       if next == "preview" {
         #expect(
