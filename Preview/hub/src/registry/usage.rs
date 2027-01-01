@@ -6,7 +6,7 @@ use crate::{capture::File, Account, Service};
 use axum::{extract::State, http::StatusCode, Json};
 use b4hub::error::ApiError;
 use b4hub_core::entitlements::{Allowance, PROJECTS_COUNT, PROJECTS_RETAINED_BYTES};
-use b4hub_db::entitlements::effective_in;
+use b4hub_db::{entitlements::effective_in, Error};
 use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 
@@ -21,7 +21,21 @@ async fn limit(
     match effective_in(tx, d.org_id, d.user_id, key).await {
         Ok(Allowance::Unlimited) => Ok(None),
         Ok(Allowance::Limit(limit)) => Ok(i64::try_from(limit).ok()),
-        Err(_) => Err(ApiError::internal()),
+        Err(error) => {
+            // The crate's only log is standard error. Name the kind alone: the error itself can
+            // quote a stored value.
+            eprintln!("cannot read entitlement {key}: {}", kind(&error));
+            Err(ApiError::internal())
+        }
+    }
+}
+
+fn kind(error: &Error) -> &'static str {
+    match error {
+        Error::Sqlx(sqlx::Error::Decode(_)) => "malformed stored value",
+        Error::Sqlx(sqlx::Error::Database(_)) => "database refused the query",
+        Error::Sqlx(_) => "query failed",
+        _ => "unexpected error",
     }
 }
 

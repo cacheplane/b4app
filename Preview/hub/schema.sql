@@ -151,6 +151,7 @@ GRANT SELECT ON b4projects.objects, b4projects.usage TO b4hub_app;
 -- forced row security, so each borrows the tenant of the rows it counts
 -- and then puts the caller's setting back. A total that drifted low stops at
 -- zero until a recount. It must never make deleting a project or account fail.
+-- An owner left with nothing loses the row, so none outlives its account.
 CREATE FUNCTION b4projects.record_objects() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog AS $$
 DECLARE tenant CONSTANT text := COALESCE(current_setting('b4hub.org_id', true), '');
@@ -181,6 +182,8 @@ BEGIN
         PERFORM set_config('b4hub.org_id', OLD.org_id::text, true);
         UPDATE b4projects.usage SET project_count=GREATEST(0,project_count-1)
         WHERE org_id=OLD.org_id AND owner_id=OLD.owner_id;
+        DELETE FROM b4projects.usage WHERE org_id=OLD.org_id AND owner_id=OLD.owner_id
+            AND project_count=0 AND retained_bytes=0;
     END IF;
     PERFORM set_config('b4hub.org_id', tenant, true);
     RETURN NULL;
@@ -211,6 +214,8 @@ BEGIN
         ELSE
             UPDATE b4projects.usage SET retained_bytes=GREATEST(0,retained_bytes-total.bytes)
             WHERE org_id=total.org_id AND owner_id=total.owner_id;
+            DELETE FROM b4projects.usage WHERE org_id=total.org_id AND owner_id=total.owner_id
+                AND project_count=0 AND retained_bytes=0;
         END IF;
     END LOOP;
     PERFORM set_config('b4hub.org_id', tenant, true);
@@ -224,7 +229,10 @@ CREATE TRIGGER count_removed AFTER DELETE ON b4projects.objects
     REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION b4projects.count_objects();
 
 -- Repair for one organization, run by the schema owner with b4hub.org_id set.
--- Safe while the server runs. Returns how many owners' totals changed.
+-- Safe while the server runs. Returns how many owners' totals changed. Holds
+-- the locks of every owner it has reached until its transaction ends. It may
+-- deadlock with a concurrent operator statement or a user's account deletion.
+-- If PostgreSQL ends the recount, nothing changed and it needs a retry.
 CREATE FUNCTION b4projects.recount_usage() RETURNS bigint LANGUAGE plpgsql
 SET search_path=pg_catalog AS $$
 DECLARE
@@ -251,10 +259,18 @@ BEGIN
 
         -- An operator's own statement takes no advisory lock, only this row as
         -- it counts. Hold the row so the totals written last cannot miss it.
-        INSERT INTO b4projects.usage (org_id,owner_id) VALUES (tenant,who)
-        ON CONFLICT DO NOTHING;
-        SELECT project_count,retained_bytes INTO stored FROM b4projects.usage
-        WHERE org_id=tenant AND owner_id=who FOR UPDATE;
+        -- Another session can delete the row between the two statements.
+        LOOP
+            INSERT INTO b4projects.usage (org_id,owner_id) VALUES (tenant,who)
+            ON CONFLICT DO NOTHING;
+            SELECT project_count,retained_bytes INTO stored FROM b4projects.usage
+            WHERE org_id=tenant AND owner_id=who FOR UPDATE;
+            EXIT WHEN FOUND;
+        END LOOP;
+        -- Count one project too many until the end, so that the triggers fired
+        -- below never find both totals at zero and delete the row being held.
+        UPDATE b4projects.usage SET project_count=project_count+1
+        WHERE org_id=tenant AND owner_id=who;
 
         -- Leave correct rows alone. The triggers count these changes too, but
         -- the totals written last do not build on theirs.
@@ -274,10 +290,13 @@ BEGIN
                 WHERE org_id=tenant AND owner_id=who) AS project_count,
                (SELECT COALESCE(sum(size),0)::bigint FROM b4projects.objects
                 WHERE org_id=tenant AND owner_id=who) AS retained_bytes INTO actual;
-        INSERT INTO b4projects.usage (org_id,owner_id,project_count,retained_bytes)
-        VALUES (tenant,who,actual.project_count,actual.retained_bytes)
-        ON CONFLICT (org_id,owner_id) DO UPDATE SET
-            project_count=EXCLUDED.project_count,retained_bytes=EXCLUDED.retained_bytes;
+        IF actual.project_count=0 AND actual.retained_bytes=0 THEN
+            DELETE FROM b4projects.usage WHERE org_id=tenant AND owner_id=who;
+        ELSE
+            UPDATE b4projects.usage SET
+                project_count=actual.project_count,retained_bytes=actual.retained_bytes
+            WHERE org_id=tenant AND owner_id=who;
+        END IF;
         IF (stored.project_count,stored.retained_bytes)
             IS DISTINCT FROM (actual.project_count,actual.retained_bytes) THEN
             repaired := repaired+1;

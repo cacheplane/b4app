@@ -21,6 +21,12 @@ async fn main() -> Result<(), &'static str> {
          AND to_regclass('b4projects.job_status') IS NOT NULL
          AND to_regclass('b4projects.usage') IS NOT NULL
          AND to_regclass('b4projects.objects') IS NOT NULL
+         AND (SELECT count(*) FROM pg_trigger WHERE tgenabled IN ('O','A')
+              AND (tgrelid,tgname) IN (
+                  (to_regclass('b4projects.projects'),'count_project'),
+                  (to_regclass('b4projects.revisions'),'record_objects'),
+                  (to_regclass('b4projects.objects'),'count_added'),
+                  (to_regclass('b4projects.objects'),'count_removed')))=4
          AND (SELECT count(*) FROM information_schema.columns
               WHERE table_schema='public' AND table_name IN ('users','orgs')
                 AND column_name='suspended_at')=2
@@ -34,7 +40,7 @@ async fn main() -> Result<(), &'static str> {
     .map_err(|_| "cannot verify Hub role")?;
     if !ready {
         return Err(
-            "apply Hub migration 0029 and the current project schema or upgrades, then use the unprivileged Hub role",
+            "apply Hub migration 0029 and the current project schema, and use the unprivileged Hub role; an older project install cannot be upgraded, recreate it",
         );
     }
     let restore_token = std::env::var("B4HUB_PROJECT_RESTORE_TOKEN").ok();

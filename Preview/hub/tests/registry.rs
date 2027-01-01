@@ -29,6 +29,7 @@ const RESTORE: &str = "local-restore-test-only-0123456789";
 
 #[derive(Default)]
 struct Store {
+    /// The one project uploads may name, or nil while a test uploads to several at once.
     project: Mutex<Uuid>,
     objects: Mutex<BTreeMap<String, Bytes>>,
     gets: AtomicUsize,
@@ -123,10 +124,12 @@ impl Test {
             put(
                 move |Path(path): Path<String>, h: HeaderMap, bytes: Bytes| async move {
                     let project = *storage.project.lock().unwrap();
-                    assert_eq!(
-                        path,
-                        format!("{prefix}{project}/{:x}", Sha256::digest(&bytes))
-                    );
+                    let object = format!("{:x}", Sha256::digest(&bytes));
+                    if project.is_nil() {
+                        assert!(path.starts_with(&prefix) && path.ends_with(&object));
+                    } else {
+                        assert_eq!(path, format!("{prefix}{project}/{object}"));
+                    }
                     assert_eq!(h["authorization"], format!("Bearer {TOKEN}"));
                     storage.puts.fetch_add(1, Ordering::SeqCst);
                     if storage.block.swap(false, Ordering::SeqCst) {
@@ -1641,6 +1644,107 @@ async fn concurrent_first_pauses_respect_the_same_owner_limit(pool: PgPool) {
     );
 }
 
+#[sqlx::test(migrations = false)]
+async fn concurrent_commits_to_two_projects_respect_the_same_bytes_limit(pool: PgPool) {
+    let f = Test::new(pool).await;
+    let bytes = SHARED + "one".len();
+    // Room for either project's source, not for both.
+    let limit = Allowance::Limit(2 * bytes as u64 - 1);
+    assign(&f, Some(f.device.user_id), PROJECTS_RETAINED_BYTES, limit).await;
+    let commit = || {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/v1/projects/{}/commit", Uuid::new_v4()))
+            .header("B4-Protocol", "2")
+            .header("Authorization", format!("Bearer {}", f.device.token))
+            .header("Content-Type", "application/json")
+            .body(Body::from(payload(0, false, "one").to_string()))
+            .unwrap();
+        f.router.clone().oneshot(request)
+    };
+    // Hold the owner's lock until both have uploaded and wait for their final check.
+    let mut gate = f.admin.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!(
+            "b4projects:usage:{}:{}",
+            f.device.org_id, f.device.user_id
+        ))
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let open = async {
+        until_waiting(&f, 2).await;
+        gate.commit().await.unwrap();
+    };
+    let (a, b, ()) = tokio::join!(commit(), commit(), open);
+    let mut codes = [a.unwrap().status().as_u16(), b.unwrap().status().as_u16()];
+    codes.sort();
+    assert_eq!(codes, [200, 409]);
+    assert_stored(&f, 1, bytes).await;
+}
+
+/// Run the real program against this test's database. Its storage address is invalid, so one that
+/// accepts the schema stops right after instead of listening.
+async fn start_companion(f: &Test) -> String {
+    let mut url = Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
+    url.set_path(f.admin.pool.connect_options().get_database().unwrap());
+    url.set_username("b4hub_app").unwrap();
+    url.set_password(Some("pw-test")).unwrap();
+    let mut program = std::process::Command::new(env!("CARGO_BIN_EXE_b4-project-hub"));
+    program
+        .env_clear()
+        .env("DATABASE_URL", url.as_str())
+        .env("B4HUB_PROJECT_STORAGE_URL", "http://service.invalid")
+        .env("B4HUB_PROJECT_STORAGE_TOKEN", TOKEN);
+    let output = tokio::task::spawn_blocking(move || program.output().unwrap())
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+async fn startup_requires_the_triggers_that_keep_the_totals(pool: PgPool) {
+    let f = Test::new(pool).await;
+    let accepted = start_companion(&f).await;
+    assert!(
+        accepted.contains("invalid B4HUB_PROJECT_STORAGE_URL"),
+        "{accepted}"
+    );
+    for (table, trigger) in [
+        ("projects", "count_project"),
+        ("revisions", "record_objects"),
+        ("objects", "count_added"),
+        ("objects", "count_removed"),
+    ] {
+        for (remove, restore) in [
+            ("DISABLE TRIGGER", "ENABLE TRIGGER"),
+            ("RENAME", "RENAME BACK"),
+        ] {
+            let change = |action: &str| match action {
+                "RENAME" => format!("ALTER TRIGGER {trigger} ON b4projects.{table} RENAME TO gone"),
+                "RENAME BACK" => {
+                    format!("ALTER TRIGGER gone ON b4projects.{table} RENAME TO {trigger}")
+                }
+                _ => format!("ALTER TABLE b4projects.{table} {action} {trigger}"),
+            };
+            sqlx::query(&change(remove))
+                .execute(&f.admin.pool)
+                .await
+                .unwrap();
+            let refused = start_companion(&f).await;
+            assert!(
+                refused.contains("recreate"),
+                "{remove} {trigger}: {refused}"
+            );
+            sqlx::query(&change(restore))
+                .execute(&f.admin.pool)
+                .await
+                .unwrap();
+        }
+    }
+}
+
 #[test]
 fn pilot_upgrade_and_fresh_install_share_cleanup_policy() {
     const START: &str = "CREATE FUNCTION b4projects.attach_source()";
@@ -1872,6 +1976,8 @@ async fn hub_account_deletion_removes_sources_and_keeps_private_cleanup_metadata
             .unwrap(),
         0
     );
+    assert_eq!(counted(&f, owner.user_id).await, (0, 0));
+    assert_eq!(usage_rows(&f).await, 0);
 }
 
 /// Give the fixture's user, or with `None` its whole organization, a value for `key`.
@@ -1962,6 +2068,27 @@ async fn a_limit_beyond_the_signed_range_never_refuses(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn malformed_defaults_fail_growth_and_usage_instead_of_lifting_the_limits(pool: PgPool) {
+    let mut f = Test::new(pool).await;
+    let source = payload(0, false, "one");
+    f.check("pause", &pause_request(), 200).await;
+    sqlx::query(
+        "INSERT INTO public.hub_settings (key,value)
+         VALUES ('default_entitlements','{\"projects.count\":\"many\"}')",
+    )
+    .execute(&f.admin.pool)
+    .await
+    .unwrap();
+    f.check("usage", &Value::Null, 500).await;
+    f.check("pause", &pause_request(), 200).await;
+    f.id = Uuid::new_v4();
+    f.check("plan", &metadata(&source), 500).await;
+    f.check("commit", &source, 500).await;
+    f.check("pause", &pause_request(), 500).await;
+    assert_stored(&f, 1, 0).await;
+}
+
+#[sqlx::test(migrations = false)]
 async fn an_account_over_a_lowered_limit_can_still_pause_and_resave(pool: PgPool) {
     let mut f = Test::new(pool).await;
     let user = Some(f.device.user_id);
@@ -2027,6 +2154,14 @@ async fn stored(f: &Test, owner: Uuid) -> (i64, i64) {
         .await
         .unwrap()
         .unwrap_or_default()
+}
+
+/// How many owners have a row of totals. One that holds nothing should not.
+async fn usage_rows(f: &Test) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM b4projects.usage")
+        .fetch_one(&f.admin.pool)
+        .await
+        .unwrap()
 }
 
 /// The same totals read from every project and revision of the owner.
@@ -2136,6 +2271,7 @@ async fn stored_usage_falls_when_projects_or_accounts_go(pool: PgPool) {
     assert_stored(&f, 2, 2 * SHARED + 11).await;
     delete_device(&f).await;
     assert_stored(&f, 0, 0).await;
+    assert_eq!(usage_rows(&f).await, 0);
 }
 
 /// Cascades through every project the device writes, with no tenant set.
@@ -2221,6 +2357,86 @@ async fn recount_repairs_one_organization_and_refuses_without_a_tenant(pool: PgP
     assert_eq!(rights, (true, false, false));
 }
 
+/// Return once `sessions` of this test's database sessions wait for a lock.
+async fn until_waiting(f: &Test, sessions: i64) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname=current_database() AND wait_event_type='Lock'",
+            )
+            .fetch_one(&f.admin.pool)
+            .await
+            .unwrap();
+            if waiting >= sessions {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("sessions wait for a lock");
+}
+
+#[sqlx::test(migrations = false)]
+async fn recount_removes_the_rows_of_owners_that_hold_nothing(pool: PgPool) {
+    let f = Test::new(pool).await;
+    f.check("commit", &payload(0, false, "one"), 200).await;
+    // The first was already right about holding nothing. The second was not.
+    sqlx::query(
+        "INSERT INTO b4projects.usage
+         VALUES ($1,gen_random_uuid(),0,0),($1,gen_random_uuid(),2,5)",
+    )
+    .bind(f.device.org_id)
+    .execute(&f.admin.pool)
+    .await
+    .unwrap();
+    assert_eq!(recount(&f, f.device.org_id, None).await, 1);
+    assert_eq!(usage_rows(&f).await, 1);
+    assert_stored(&f, 1, SHARED + 3).await;
+    // Totals of zero while every object is the wrong size.
+    sqlx::raw_sql(
+        "UPDATE b4projects.objects SET size=size+1;
+         UPDATE b4projects.usage SET project_count=0,retained_bytes=0;",
+    )
+    .execute(&f.admin.pool)
+    .await
+    .unwrap();
+    assert_eq!(recount(&f, f.device.org_id, None).await, 1);
+    assert_stored(&f, 1, SHARED + 3).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_commit_waits_for_an_open_recount_of_its_owner(pool: PgPool) {
+    let mut f = Test::new(pool).await;
+    f.check("commit", &payload(0, false, "one"), 200).await;
+    sqlx::query("UPDATE b4projects.usage SET project_count=9,retained_bytes=9")
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    let mut operator = f.admin.tenant_tx(f.device.org_id).await.unwrap();
+    let changed: i64 = sqlx::query_scalar("SELECT b4projects.recount_usage()")
+        .fetch_one(&mut *operator)
+        .await
+        .unwrap();
+    assert_eq!(changed, 1);
+    // Another project, so what holds the save back is the owner's, not the project's.
+    f.id = Uuid::new_v4();
+    let second = payload(0, false, "second");
+    let finish = async {
+        until_waiting(&f, 1).await;
+        let projects: i64 = sqlx::query_scalar("SELECT count(*) FROM b4projects.projects")
+            .fetch_one(&f.admin.pool)
+            .await
+            .unwrap();
+        assert_eq!(projects, 1, "the save waits until the recount commits");
+        operator.commit().await.unwrap();
+    };
+    tokio::join!(f.check("commit", &second, 200), finish);
+    assert_stored(&f, 2, 2 * SHARED + 9).await;
+    assert_eq!(recount(&f, f.device.org_id, None).await, 0);
+}
+
 #[sqlx::test(migrations = false)]
 async fn recount_waits_for_an_operator_write_instead_of_overwriting_it(pool: PgPool) {
     let f = Test::new(pool).await;
@@ -2238,23 +2454,7 @@ async fn recount_waits_for_an_operator_write_instead_of_overwriting_it(pool: PgP
     .await
     .unwrap();
     let finish = async {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let waiting: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-                     WHERE datname=current_database() AND wait_event_type='Lock')",
-                )
-                .fetch_one(&f.admin.pool)
-                .await
-                .unwrap();
-                if waiting {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the recount waits for the operator's write");
+        until_waiting(&f, 1).await;
         operator.commit().await.unwrap();
     };
     let (changed, ()) = tokio::join!(recount(&f, f.device.org_id, None), finish);
@@ -2286,8 +2486,9 @@ async fn a_total_that_drifted_low_never_blocks_a_delete(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn usage_triggers_work_for_an_owner_that_cannot_bypass_row_security(pool: PgPool) {
-    let f = Test::new(pool).await;
-    // Roles are cluster-wide, so the name is unique and the role is dropped below.
+    let f = Arc::new(Test::new(pool).await);
+    // Roles are cluster-wide, so the name is unique and the role is dropped below,
+    // also when a check fails.
     let role = format!("b4p_owner_{}", Uuid::new_v4().simple());
     sqlx::raw_sql(&format!(
         "CREATE ROLE {role} NOSUPERUSER NOBYPASSRLS;
@@ -2308,6 +2509,20 @@ async fn usage_triggers_work_for_an_owner_that_cannot_bypass_row_security(pool: 
     .await
     .unwrap();
 
+    let checks = tokio::spawn(count_as_owner(f.clone(), role.clone())).await;
+    sqlx::raw_sql(&format!(
+        "REASSIGN OWNED BY {role} TO CURRENT_USER; DROP ROLE {role};"
+    ))
+    .execute(&f.admin.pool)
+    .await
+    .unwrap();
+    if let Err(failed) = checks {
+        std::panic::resume_unwind(failed.into_panic());
+    }
+}
+
+/// The totals stay right when `role` owns the schema.
+async fn count_as_owner(f: Arc<Test>, role: String) {
     f.check("commit", &payload(0, false, "one"), 200).await;
     assert_stored(&f, 1, SHARED + 3).await;
     insert_revision(&f, 100, 40).await;
@@ -2332,11 +2547,4 @@ async fn usage_triggers_work_for_an_owner_that_cannot_bypass_row_security(pool: 
     assert_eq!(recount(&f, f.device.org_id, Some(&role)).await, 0);
     delete_device(&f).await;
     assert_stored(&f, 0, 0).await;
-
-    sqlx::raw_sql(&format!(
-        "REASSIGN OWNED BY {role} TO CURRENT_USER; DROP ROLE {role};"
-    ))
-    .execute(&f.admin.pool)
-    .await
-    .unwrap();
 }
