@@ -35,6 +35,10 @@
 # script never sees the Apple ID password. The team id is read from the identity's certificate, so
 # no team id is committed and the Xcode build itself stays ad hoc until re-signed.
 #
+# The symbols (dSYMs) of the app, the coordinator, and the CLI are kept in
+# ~/.b4app/symbols/<flavour>-<UTC time>/, or under B4APP_SYMBOLS_DIR: about 280 MB a build, the newest
+# five of each flavour. docs/reference.md ("Install (packaged app)") has the command that reads a stack.
+#
 # The version comes from Sources/Coordinator/Version.swift so the app, the coordinator, and the CLI
 # always agree. Requires Xcode 26.6 and XcodeGen.
 set -eu
@@ -387,6 +391,13 @@ if [ -n "${TEAM_ID:-}" ]; then
   fi
   echo "Team: $TEAM_ID"
 fi
+
+# The binaries are final here, and symbols of another build stop it before anything goes to Apple.
+echo "==> Keeping the symbols"
+keep_symbols "$FLAVOR" \
+  "$APP/Contents/MacOS/Agent Workspace" "$DERIVED/Build/Products/$XCODE_CONFIG/Agent Workspace.app.dSYM" \
+  "$WRAPPER/Contents/MacOS/b4app-coordinator" "$BIN/b4app-coordinator.dSYM" \
+  "$APP/Contents/Helpers/agent-workspace" "$BIN/agent-workspace.dSYM"
 
 echo "==> Zipping"
 ditto -c -k --keepParent "$APP" "$ZIP"

@@ -3,11 +3,10 @@
 <!-- No tracking. Since sign-in (D-064) the hub keeps a name (typed at onboarding, or Apple's),
      an email (Apple's, when Sign in with Apple gives one), and the hub's user and device ids,
      each linked to the account and used only to run it. App Store Connect's privacy answers
-     must match before a build with sign-in goes to TestFlight. No required-reason API in the
-     iOS-linked modules (checked 2026-11-02; D-051). Add an NSPrivacyAccessedAPITypes entry
-     before using UserDefaults, file timestamps, system uptime, or disk space from WorkspaceUI,
-     WorkspaceClient, WorkspaceProtocol, WorkspaceMirror, WorkspaceSync, WorkspaceSecrets, or
-     the iOS app. -->
+     must match before a build with sign-in goes to TestFlight. `UserDefaults` holds
+     the app's own small choices on this device (CA92.1); no other required-reason API is used;
+     `PrivacyManifestTests` reads the sources and fails until an API used there has its entry
+     here (D-051, D-434). -->
 <plist version="1.0">
 <dict>
   <key>NSPrivacyTracking</key>
@@ -54,6 +53,15 @@
     </dict>
   </array>
   <key>NSPrivacyAccessedAPITypes</key>
-  <array/>
+  <array>
+    <dict>
+      <key>NSPrivacyAccessedAPIType</key>
+      <string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+      <key>NSPrivacyAccessedAPITypeReasons</key>
+      <array>
+        <string>CA92.1</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>

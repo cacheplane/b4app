@@ -1,0 +1,19 @@
+#!/bin/bash
+# Stands in for dwarfdump: `--uuid <path>` prints "UUID: <line> <file>" for each non-empty line of a
+# stand-in binary, or of the files in a dSYM's Contents/Resources/DWARF, and fails for a missing path.
+set -euo pipefail
+if [ $# -ne 2 ] || [ "$1" != --uuid ]; then
+  echo "stub dwarfdump: unexpected arguments: $*" >&2
+  exit 1
+fi
+if [ ! -e "$2" ]; then
+  echo "error: $2: No such file or directory" >&2
+  exit 1
+fi
+files=("$2")
+if [ -d "$2" ]; then files=("$2"/Contents/Resources/DWARF/*); fi
+for file in "${files[@]}"; do
+  while IFS= read -r line; do
+    if [ -n "$line" ]; then echo "UUID: $line $file"; fi
+  done < "$file"
+done
