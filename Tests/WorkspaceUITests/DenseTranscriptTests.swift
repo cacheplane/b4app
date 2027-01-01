@@ -4,6 +4,13 @@ import WorkspaceProtocol
 
 @testable import WorkspaceUI
 
+extension DenseTranscript.Destination {
+  /// What to open for a row of the transcript, or nil when the item is not in one.
+  var row: DenseTranscript.Reveal? {
+    if case .row(let reveal) = self { reveal } else { nil }
+  }
+}
+
 /// What a thread draws, decided without SwiftUI.
 @Suite struct DenseTranscriptTests {
   @Test func cachedUnsupportedToolHasAReadableTitle() {
