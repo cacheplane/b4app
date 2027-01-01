@@ -8,6 +8,10 @@ share that profile, so quit the other hosted app before opening this one.
 
 ## Join from an invited Mac
 
+The steps below use the original starter. For an existing standalone npm
+project, follow [the library and review guide](../PROJECTS.md) after
+joining. A general project needs its own reviewed preview offer.
+
 1. Get the **notarized private beta zip** and **B4-Release-Team.zip**.
    Confirm the expected HTTPS address and both SHA-256 digests through
    a trusted channel. Compare the files with a trusted checksum utility.

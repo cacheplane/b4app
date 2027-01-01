@@ -1,5 +1,9 @@
 # Project sync and private previews
 
+For the Mac library, local review, automatic previews and CLI commands,
+see [Back up a B4 project](PROJECTS.md). The only planned hosted target
+is the [existing beta](hosted/INTEGRATION.md), pending budget approval.
+
 This pilot runs beside a disposable local Hub. One signed-in Mac sends approved
 source snapshots to a private object store. Hub queues the newest committed
 generation for a server build only when previews are enabled. A separately

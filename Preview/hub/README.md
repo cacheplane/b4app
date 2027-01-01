@@ -8,7 +8,7 @@ transactional queue through a separate database role.
 
 ## Run against a dedicated development Hub
 
-Use a local database with the Hub migrations through 0026 or later. Apply
+Use a local PostgreSQL 15 or newer database with Hub migration 0029 or later. Apply
 [schema.sql](schema.sql) **once** as that database's owner after Hub migration.
 It creates `b4projects` with forced tenant row security and separate grants.
 The SQL is independent of the hosted Hub migration ledger. A repeated
@@ -23,15 +23,51 @@ so the owner password stays out of process arguments.
 psql -X -v ON_ERROR_STOP=1 -f Preview/hub/schema.sql
 ```
 
-**Upgrading a previous local pilot.** If this database already has the
-original project schema without `projects.writer_generation`, stop every
-companion instance and worker, back up the database, then run the one-time
-[writer upgrade](upgrade-writer.sql) as its owner instead of installing
-`schema.sql`. A fresh install includes these changes.
+**Upgrading a previous local pilot.** Stop the companion and workers,
+back up the database and bring Hub through migration 0029 first. A fresh
+install includes both upgrades. On an existing pilot, run the following
+steps as owner in order.
+
+1. If `projects.writer_generation` is missing, apply the one-time
+   [writer upgrade](upgrade-writer.sql).
+2. If `b4projects.job_status` is missing, apply the one-time
+   [usage and cleanup upgrade](upgrade-usage.sql). It backfills the source
+   reference on existing jobs under an exclusive lock. Verify row security
+   is forced before starting the API.
+3. For a pilot running the invitation policy, apply
+   [beta-offer.sql](beta-offer.sql) in a single transaction. Existing
+   starter grants retain their bindings, expiry and closure. Installing
+   policy creates no offer.
 
 ```sh
+# Run only the applicable steps.
 psql -X -v ON_ERROR_STOP=1 -f Preview/hub/upgrade-writer.sql
+psql -X -v ON_ERROR_STOP=1 -f Preview/hub/upgrade-usage.sql
+psql -X -v ON_ERROR_STOP=1 -1 -f Preview/hub/beta-offer.sql
 ```
+
+In invited mode, startup verifies the current offer and binding columns,
+tenant isolation, one-project uniqueness, consent permissions and cleanup
+triggers before opening the listener. A v1-only installation fails even if
+the usage view exists. Ordinary local backup mode needs no offer schema.
+
+**Retiring the starter role.** Keep the original grant, worker access,
+private seed and deployment receipts available until cleanup is independently
+verified. For an approved transition from v1, close the original offer with
+its own `close.sql`. Run the original worker's explicit drain, confirm zero
+outstanding or ambiguous provider attempts, and verify removal of servers
+and trace companions in the dedicated workspace. Stop on any uncertainty.
+After cleanup, stop the worker, disable its login, confirm all sessions
+ended, revoke only its dedicated grants and retire the old
+`b4preview_worker` role through the approved database-owner procedure.
+Keep the closed offer row. Never drop shared Hub roles or schemas.
+
+The first approved v2 `open.sql` requires the worker role name to be free.
+Later v2 offers can reuse only the role whose database identifier matches
+the original v2 worker for that organization, owner and workspace. Closing,
+expiry, pause and handoff cannot renew an offer. Never edit or delete a grant
+to rearm a project. A new preview requires a fresh project UUID, independent
+source and budget review, a new grant and explicit writer consent.
 
 Run only the updated companion after upgrading. Existing projects keep
 their writers, revisions, receipts and pending work. Older Macs can keep
@@ -159,17 +195,56 @@ fixture. Interrupt the helper with Ctrl-C or send SIGTERM and wait for exit.
 It removes the file and drops its database and role. After all tests,
 run `./Hub/scripts/test-db.sh --stop`.
 
-## Limits
+## Limits and cleanup
+
+Suspending the user or organization blocks project reads and commits,
+phone status and new deployments. After resumption a valid session
+works again. Closing an offer and draining known provider targets remain
+possible during suspension. Deleting the account invalidates the session.
+
+Hub migration 0027 meters the synchronized Hub tables in `user_usage`.
+The `storage.retainedBytes` entitlement governs Mac pushes to those tables.
+Migration 0028 limits transcript history served from Hub. Neither meter
+counts project object storage or applies to the project revision API.
+Project usage and provider reservations have independent limits.
+
+An owner may have 32 heads and 128 MiB of unique retained source objects.
+[Account usage](API.md#read-account-usage) explains the counts and error
+response. A project lock serializes changes to one writer. A second
+transaction-scoped lock covers the owner's final quota check across all
+projects. The limits apply to accepted backups. Interrupted transfers can
+leave unreferenced objects and versioned storage requires separate monitoring.
+
+The [beta consent flow](API.md#accept-a-private-project-preview) binds each
+approved project to a specific writer, reviewed tree and window. Operator
+instructions are in [the integration guide](../hosted/INTEGRATION.md).
+The application role can read the job summary without reading provider
+receipts. For operational checks, use the scoped database owner session with
+the correct `b4hub.org_id` and filter to the reviewed owner.
+
+```sql
+SELECT state, count(*) AS jobs, count(*) FILTER (WHERE pending) AS outstanding
+FROM b4projects.job_status
+WHERE owner_id=:'owner'::uuid
+GROUP BY state;
+```
+
 
 Project revision metadata and receipts live outside the ordinary Hub change
 feed. Revoking a lost Mac preserves backups for the owner's other Macs.
 Deleting the bound device row, including through account deletion,
-removes that project's metadata and prevents further downloads. Versioned
-objects and external LangSmith resources remain. A release keeps the old
+removes that project's source metadata and prevents further downloads.
+The job ledger keeps detached provider attempts that may need cleanup,
+including rollback attempts. The beta keeps retired targets too, so the
+operator can finish trace cleanup. Detached jobs have a null
+`source_generation`, cannot authorize a build and reserve the project UUID.
+Keep their grant files and receipts until explicit drain and independent
+inventory checks confirm cleanup. An operator must handle final purging
+under the retention policy. A release keeps the old
 binding for deletion until a claim moves it. Recover the project before
 deleting a revoked Mac's row. Before discarding a pilot,
 stop writers and workers, reconcile and remove outstanding preview servers
 and tracing resources, and clear all versions of that project's objects
 under the chosen retention policy.
 Production rollout still needs scoped object retention and deletion,
-quota enforcement across requests and hosted restore and handoff drills.
+a physical storage and version budget, and hosted restore and handoff drills.

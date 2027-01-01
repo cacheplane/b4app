@@ -16,10 +16,13 @@ const runtime = ['@b4run/sdk', '@b4run/langchain', '@b4run/cli', '@langchain/lan
 export function approvedLock(manifest, lock) {
   const packages = lock?.packages
   const root = packages?.['']
-  if (manifest?.private !== true || manifest.type !== 'module' || manifest.workspaces || manifest.overrides ||
+  if (manifest?.private !== true || manifest.type !== 'module' ||
+      manifest.workspaces !== undefined || manifest.overrides !== undefined ||
+      (manifest.packageManager !== undefined && !/^npm@/.test(manifest.packageManager)) ||
       Object.keys(manifest.scripts ?? {}).some(k => /^(pre|post)?(install|prepare|publish)$/.test(k)) ||
-      lock?.lockfileVersion !== 3 || !root || root.workspaces || root.hasInstallScript ||
-      manifest.dependencies?.['@b4run/cli'] !== '0.15.18') return false
+      lock?.lockfileVersion !== 3 || !root || root.workspaces !== undefined || root.hasInstallScript !== undefined ||
+      root.name !== manifest.name || root.version !== manifest.version ||
+      !['0.15.18', '0.15.19'].includes(manifest.dependencies?.['@b4run/cli'])) return false
   for (const name of runtime) {
     const entry = packages['node_modules/' + name]
     if (!entry || (entry.name ?? name) !== name || manifest.dependencies[name] !== entry.version) return false

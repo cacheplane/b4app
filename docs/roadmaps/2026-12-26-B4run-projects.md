@@ -26,6 +26,28 @@ another submission.
 | G4 | Opt into automatic private previews. | A burst creates bounded work with test-only privileges. A failed preview leaves the published deployment alone. |
 | G5 | Trust repeat deployments. | Verify update and recovery limits, deletion, cost controls, signed builds and unaided repeat use. |
 
+## 31 December 2026 · Existing projects and the Mac library
+
+[Decision D-427](../decisions/D-427-project-library.md) ·
+[Mac and CLI](../../Preview/PROJECTS.md) ·
+[Offline verification](../verification/2026-12-31-project-library.md)
+
+Prioritize the first backup of an existing project. Discovery stays local.
+Keep one hosted beta, one production environment and the existing read-only
+phone boundary. Live tests start only after a specific budget is agreed.
+
+| P0 | Implemented for offline qualification | Next evidence |
+| --- | --- | --- |
+| General projects | Inspect a standalone npm project without executing it. Discover routes, tool files and locked dependencies. Verify the operator's pack report before previewing a saved tree. | Try independent projects under the supported profile. Record incompatibilities before adding package managers or other route forms. |
+| Mac | Discover folders in B4 Projects, review a folder in place, reveal in Finder and check menu-bar status. Recover a new copy or resume backup after turning previews off. | Observe a clean installation and unaided edit, offline restart and recovery. Keep the second physical Mac deferred. |
+| Deployments | Review permitted files, expiry and spend per project. Supervise separate workers, recover interrupted replies, replace or roll back within the original allowance. | After approval, confirm the serving revision, charges, retirement and trace cleanup for each project. Keep promotion separate. |
+| Hub | Limit retained source and project count, expose owner usage and cleanup, block suspended accounts, fence stale writers and preserve receipts through revocation. | Verify recovery, retention and deletion with independent backups before wider access. |
+
+The next live decision covers the existing beta only. Review the
+[cost estimate and activation gates](../../Preview/hosted/INTEGRATION.md)
+before provisioning or storing credentials. Defer always-on agent runners
+and new execution providers.
+
 ## 30 December 2026 · One shared beta
 
 [Decision D-422](../decisions/D-422-existing-beta.md) ·

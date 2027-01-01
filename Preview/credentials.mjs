@@ -4,7 +4,7 @@ import { check, required } from './common.mjs'
 
 // The operator mounts a private file outside the watched source. Open without
 // following a link or blocking on a FIFO, and validate the actual descriptor.
-export async function privateText(path) {
+export async function privateText(path, maxBytes = 4097) {
   check((await realpath(path)) === path)
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
@@ -16,7 +16,7 @@ export async function privateText(path) {
         stat.uid === BigInt(process.geteuid()) &&
         (mode === 0o400n || mode === 0o600n) &&
         stat.size >= 20n &&
-        stat.size <= 4097n,
+        stat.size <= BigInt(maxBytes),
     )
     const data = Buffer.alloc(Number(stat.size) + 1)
     const { bytesRead } = await file.read(data)

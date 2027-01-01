@@ -102,6 +102,7 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
       .deploymentConnect, .deploymentDisconnect,
       .deploymentPack, .deploymentConfigure, .deploymentPrepare, .deploymentSubmit, .deploymentReconcile,
       .deploymentCleanup, .projectSyncStart, .projectSyncStop, .projectSyncRestore, .projectSyncHandoff,
+      .projectSyncDisablePreviews, .projectLibraryCreate,
     ]
     for method in WorkspaceProtocol.Method.allCases {
       #expect(method.isMutation == mutations.contains(method), "\(method)")

@@ -8,7 +8,9 @@ import WorkspaceSync
 @testable import Coordinator
 
 private actor ProjectStub: ProjectSyncAPI {
-  enum Fault { case none, loseReply, impossiblePlan, conflict, offline, delayed, lateCommit, lostPause }
+  enum Fault {
+    case none, loseReply, impossiblePlan, conflict, quota, suspended, offline, delayed, lateCommit, lostPause
+  }
   private let fault: Fault
   private var objects = Set<String>()
   private var head: ProjectHead?
@@ -31,6 +33,11 @@ private actor ProjectStub: ProjectSyncAPI {
   func planProject(_ id: UUID, manifest: ProjectManifest) async throws -> ProjectMissing {
     plans.append(manifest)
     switch fault {
+    case .suspended where !released:
+      throw HubError(
+        kind: "request_error", code: "account_suspended", message: "private details", status: 403)
+    case .quota:
+      throw HubError(kind: "request_error", code: "project_quota", message: "private details", status: 409)
     case .conflict:
       throw HubError(
         kind: "request_error", code: "project_conflict", message: "private server diagnostics", status: 409)
@@ -287,6 +294,21 @@ struct ProjectWatcherTests {
     await watcher.shutdown()
   }
 
+  @Test func aFullAccountCanStopARejectedFirstPlanWithoutCreatingAHead() async throws {
+    let f = try SourceFixture()
+    defer { f.close() }
+    let api = ProjectStub(.quota)
+    let watcher = try await f.watcher(api)
+    let id = try await watcher.start(.init(project: f.project.path)).id
+    try await waitForSync { try await watcher.status().projects.first?.phase == .blocked }
+    let stopped = try await watcher.stop(id)
+    #expect(stopped.phase == .stopped && stopped.generation == 0 && stopped.treeSha256 == nil)
+    #expect(try f.journal().read()[id]?.pending == nil)
+    #expect(await api.commits.isEmpty)
+    #expect(await api.pauseAttempts.isEmpty)
+    await watcher.shutdown()
+  }
+
   @Test func offlinePendingTreeIsSupersededByTheLatestEdit() async throws {
     let f = try SourceFixture()
     defer { f.close() }
@@ -301,6 +323,22 @@ struct ProjectWatcherTests {
     try await waitForSync { try await watcher.status().projects.first?.generation == 1 }
     #expect(await api.commits.count == 1)
     #expect(await api.commits.first?.treeSha256 != old.tree)
+    await watcher.shutdown()
+  }
+
+  @Test func aSuspendedAccountKeepsThePendingTreeUntilAccessReturns() async throws {
+    let f = try SourceFixture()
+    defer { f.close() }
+    let api = ProjectStub(.suspended)
+    let watcher = try await f.watcher(api)
+    _ = try await watcher.start(.init(project: f.project.path))
+    try await waitForSync { try await watcher.status().projects.first?.phase == .blocked }
+    let receipt = try #require(await watcher.status().projects.first)
+    #expect(receipt.message.contains("suspended") && !receipt.message.contains("private details"))
+    #expect(await api.commits.isEmpty)
+    await api.release()
+    try await waitForSync { try await watcher.status().projects.first?.phase == .saved }
+    #expect(await api.commits.count == 1)
     await watcher.shutdown()
   }
 

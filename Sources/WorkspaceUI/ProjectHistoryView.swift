@@ -66,6 +66,7 @@
           if let receipt = session.restored {
             Text("Restored \(receipt.fileCount) files to").font(LLAFont.bodyStrong)
             Text(verbatim: receipt.destination).font(LLAFont.codeSmall).textSelection(.enabled)
+            RevealProject(path: receipt.destination)
             Text("The copy is unsynced. No preview or deployment was requested.").llaSmallMuted()
           } else {
             restoreForm

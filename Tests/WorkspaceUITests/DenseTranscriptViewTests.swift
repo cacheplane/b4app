@@ -887,7 +887,8 @@
       try await rest(view)
       #expect(asked == 0 && view.atEnd, "opening at the end asked for \(asked)")
 
-      // Scrolling waits for layout. The older page can arrive before scroll returns.
+      // Scrolling waits for layout to settle. On a busy Mac the older page
+      // can arrive during that wait, so measure the original height first.
       let height = view.documentHeight
       try await view.scroll(to: 0)
       try await view.until("the older page") { asked == 1 && view.documentHeight > height + 100 }

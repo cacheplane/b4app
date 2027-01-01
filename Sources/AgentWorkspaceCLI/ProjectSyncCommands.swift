@@ -8,8 +8,93 @@ struct ProjectSyncCommand: AsyncParsableCommand {
     commandName: "project-sync",
     abstract: "Back up one trusted B4 project to the signed-in Hub and optionally request private previews.",
     subcommands: [
+      Library.self, Inspect.self, Usage.self, DisablePreviews.self,
       Start.self, Status.self, Stop.self, Backups.self, History.self, Restore.self, Writer.self, Handoff.self,
     ])
+
+  struct Library: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "List local projects in ~/B4 Projects. Discovery does not upload files.")
+    @OptionGroup var global: GlobalOptions
+    @Flag(help: "Create the library folder if missing.") var create = false
+    func render(_ result: ProjectLibraryListing) -> String {
+      guard result.exists else { return "\(result.folder) is missing. Run project-sync library --create." }
+      var lines = [result.folder] + result.projects.map { "  " + $0.project }
+      if result.truncated { lines.append("Partial list. Inspect other projects directly by path.") }
+      return lines.joined(separator: "\n")
+    }
+    func run() async throws {
+      if create {
+        await request(ProjectLibraryCreate.self, .init(), json: global.json, render: render)
+      } else {
+        await request(ProjectLibraryList.self, .init(), json: global.json, render: render)
+      }
+    }
+  }
+
+  struct Inspect: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Check a local folder without running code. Optionally read a saved project's beta offer.")
+    @OptionGroup var global: GlobalOptions
+    @Option(help: "Local project folder.") var project: String
+    @Option(help: "Look up this saved project's preview offer.", transform: ProjectSyncCommand.projectID)
+    var savedID: UUID?
+
+    func render(_ report: ProjectInspection) -> String {
+      var lines = [
+        report.project, report.canSync ? "Ready for backup." : "Backup blocked.",
+        "\(report.fileCount) files · \(report.byteCount) bytes",
+        "Tree  \(report.treeSha256 ?? "unavailable")",
+      ]
+      lines += report.agents.map { "Agent entry  " + $0 }
+      lines += report.tools.map { "Tool file  " + $0 }
+      lines += report.dependencies.map { "Dependency  " + $0 }
+      lines += report.issues
+      if let policy = report.previewPolicy {
+        lines.append(
+          "Private US preview · \(policy.grantID.uuidString.lowercased()) · until \(policy.expiresAt)")
+        lines.append(
+          "Up to \(policy.maxSubmissions) submissions, \(policy.maxMinutes) minutes each. Estimated reservation \(policy.maxCents) US cents."
+        )
+        lines += policy.editable.map { "Editable  " + $0 }
+      } else if report.canPreview {
+        lines.append(
+          "Local checks passed. A saved backup, beta offer and separate approval are required for hosted previews."
+        )
+      }
+      return lines.joined(separator: "\n")
+    }
+    func run() async throws {
+      await request(
+        ProjectInspect.self, .init(project: Server.absolute(project), savedID: savedID),
+        json: global.json, render: render)
+    }
+  }
+
+  struct Usage: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Read project usage and preview queues for this account.")
+    @OptionGroup var global: GlobalOptions
+    func run() async throws {
+      await request(ProjectUsage.self, .init(), json: global.json) { result in
+        """
+        Projects  \(result.projectCount)/\(result.projectLimit)
+        Storage   \(result.storedBytes)/\(result.storageLimitBytes) bytes
+        Previews  \(result.queuedJobs) queued · \(result.inFlightJobs) active · \(result.cleanupPending) awaiting removal
+        """
+      }
+    }
+  }
+
+  struct DisablePreviews: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Turn off automatic previews. Continue source backup after the Hub confirms.")
+    @OptionGroup var global: GlobalOptions
+    @Argument(help: "Project UUID.", transform: ProjectSyncCommand.projectID) var id: UUID
+    func run() async throws {
+      await request(ProjectSyncDisablePreviews.self, .init(id: id), json: global.json, render: summary)
+    }
+  }
 
   struct Start: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -24,8 +109,24 @@ struct ProjectSyncCommand: AsyncParsableCommand {
     @Flag(help: "Request automatic private LangSmith previews.") var preview = false
     @Option(help: "Opt in for this saved hosted beta project ID. Requires --preview and Mac approval.")
     var consentProjectID: String?
+    @Option(help: "Pin the tree from project-sync inspect.") var reviewedTree: String?
+    @Option(help: "Require this saved project's reviewed offer.", transform: ProjectSyncCommand.projectID)
+    var grantID: UUID?
+    @Option(help: "Require the reviewed submission cap, 1 or 2.") var maxSubmissions: Int?
 
     mutating func validate() throws {
+      if let reviewedTree, reviewedTree.wholeMatch(of: /[0-9a-f]{64}/) == nil {
+        throw ValidationError("Provide the full lowercase tree SHA-256 from inspect.")
+      }
+      if grantID != nil || maxSubmissions != nil {
+        guard grantID != nil, [1, 2].contains(maxSubmissions ?? 0),
+          reviewedTree != nil, consentProjectID != nil, preview
+        else {
+          throw ValidationError(
+            "Use --grant-id, --max-submissions, --reviewed-tree, --consent-project-id and --preview together."
+          )
+        }
+      }
       if let consentProjectID, !preview || UUID(uuidString: consentProjectID) == nil {
         throw ValidationError("Use --consent-project-id with a saved project UUID and --preview.")
       }
@@ -37,11 +138,38 @@ struct ProjectSyncCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
+      let path = Server.absolute(project)
+      let id = consentProjectID.flatMap(UUID.init(uuidString:))
+      var policy: ProjectPreviewPolicy?
+      if let grantID, let id {
+        do {
+          let client = try await Link.open()
+          let report: ProjectInspection
+          do {
+            report = try await client.request(
+              ProjectInspect.self, .init(project: path, savedID: id),
+              options: RequestOptions(timeout: .seconds(45)))
+          } catch {
+            await client.close()
+            throw error
+          }
+          await client.close()
+          guard let current = report.previewPolicy, current.grantID == grantID,
+            current.treeSha256 == reviewedTree, current.maxSubmissions == maxSubmissions
+          else {
+            throw WorkspaceError(.identityChanged, "The offer changed. Inspect the saved project again.")
+          }
+          policy = current
+        } catch {
+          Output.fail(error, json: global.json)
+          return
+        }
+      }
       await request(
         ProjectSyncStart.self,
         .init(
-          project: Server.absolute(project), preview: preview,
-          consentProjectID: consentProjectID.flatMap(UUID.init(uuidString:))),
+          project: path, preview: preview, consentProjectID: id,
+          reviewedTreeSha256: reviewedTree, previewPolicy: policy),
         json: global.json, render: summary)
     }
   }

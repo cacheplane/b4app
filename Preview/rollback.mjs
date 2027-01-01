@@ -78,6 +78,7 @@ export function rollback(jobs, scoped, grant, request) {
   check(parent && ['ready', 'failed', 'removed'].includes(parent.state))
   const source = jobs.find((j) => !j.parent && j.generation === sourceGeneration)?.receipt
   check(source?.workspace === grant.workspace && source.tree === tree && verified(source))
+  if (grant.offer !== undefined) check(source.grant === grant.id)
   return {
     job: {
       parent,

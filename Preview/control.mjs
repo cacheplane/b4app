@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { approvedLock } from './build/image.mjs'
+import { readRegular } from './build/io.mjs'
 import { check, hex, uuid } from './common.mjs'
 import { CheckFailed } from './langsmith.mjs'
 import { attempts, rollback, save as saveAttempt, verified } from './rollback.mjs'
@@ -33,6 +35,13 @@ export async function packageRevision({ grant, store, approval, build }, revisio
     const source = join(dir, 'source'),
       output = join(dir, 'output')
     await restore(source, store, [grant.org, grant.owner, grant.project], approval, revision)
+    if (grant.recipe !== undefined) {
+      check(grant.recipe === approval.report.recipeSha256)
+      check(approvedLock(
+        JSON.parse(await readRegular(join(source, 'package.json'))),
+        JSON.parse(await readRegular(join(source, 'package-lock.json'))),
+      ))
+    }
     await build({ source, output, image: grant.image })
     return await seal(output, approval, revision)
   } finally {
