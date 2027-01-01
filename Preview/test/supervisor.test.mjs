@@ -3,15 +3,17 @@ import { execFile, spawn, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises'
+import { access, cp, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 import { S3Client } from '@aws-sdk/client-s3'
+import { buildProject } from '../build/index.mjs'
+import { imageId } from '../build/io.mjs'
 import { bounded, sha } from '../common.mjs'
 import { isSource, tree } from '../seal.mjs'
 import { withLedger } from '../db.mjs'
@@ -36,12 +38,12 @@ const trial = {
   workerUrl: 'postgres://' + fixture + '_worker@127.0.0.1:54512/' + fixture,
 }
 
-async function setup(t, { org, owner, workerUrl } = trial) {
+async function setup(t, { org, owner, workerUrl } = trial, image = 'sha256:' + 'a'.repeat(64)) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'b4-supervisor-')))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const grant = {
     org, owner, project, workspace, id: randomUUID(), baseline: report.stageSha256, editable: [],
-    image: 'sha256:' + 'a'.repeat(64), maxSubmissions: 2, maxActiveServers: 2,
+    image, maxSubmissions: 2, maxActiveServers: 2,
     expiresAt: new Date(Date.now() + 600_000).toISOString(),
     spend: { maxCents: 10, submissionCents: 2, hourlyCents: 8, maxMinutes: 5 },
   }
@@ -334,7 +336,7 @@ test('Shared web startup requires the actual storage rejection and authenticated
 
 // Run through the real SDK, version checks, write-only HTTP gateway, Hub
 // transaction, restricted worker role and server-side request authentication.
-async function companion(t, offer = false) {
+async function companion(t, offer = false, restore = false) {
   const database = process.env.DATABASE_URL
   assert.match(database, /^postgres:\/\/postgres@127\.0\.0\.1:5[45]\d{3}\/postgres$/)
   const objects = new Map()
@@ -354,13 +356,15 @@ async function companion(t, offer = false) {
     B4_PREVIEW_BUCKET: 'b4-test', AWS_REGION: 'us-east-1', B4_PREVIEW_LOCAL_S3: endpoint,
   })
   const secret = randomBytes(32).toString('hex')
-  const origin = await loopback(t, storageServer(store, secret))
+  const recovery = restore ? randomBytes(32).toString('hex') : undefined
+  const origin = await loopback(t, storageServer(store, secret, recovery))
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'b4-test-')))
   const child = spawn('Hub/target/debug/examples/fixture', [], {
     stdio: 'ignore',
     env: {
       DATABASE_URL: database, TEST_DIRECTORY: dir, B4HUB_PROJECT_PORT: '0',
       ...(offer ? { B4_TEST_OFFER: 'local-only' } : {}),
+      ...(recovery ? { B4HUB_PROJECT_RESTORE_TOKEN: recovery } : {}),
       B4HUB_PROJECT_STORAGE_URL: origin, B4HUB_PROJECT_STORAGE_TOKEN: secret,
     },
   })
@@ -376,7 +380,7 @@ async function companion(t, offer = false) {
     if (data) {
       const fixture = JSON.parse(data)
       await checkReady(origin, fixture.hubUrl)
-      return { ...fixture, endpoint }
+      return { ...fixture, endpoint, path: join(dir, 'fixture.json') }
     }
     await sleep(100)
   }
@@ -505,33 +509,163 @@ test('One approved starter flows from an invited Mac through the restricted work
   assert.equal(f.writes.filter(x => x === 'PATCH').length, 2)
 })
 
+function fixtureAdmin(fixture) {
+  const dbURL = new URL(process.env.DATABASE_URL)
+  dbURL.pathname = new URL(fixture.workerUrl).pathname
+  assert.match(dbURL.pathname, /^\/b4p_[a-f0-9]{32}$/)
+  return async (sql, values) => {
+    const db = new pg.Client({ connectionString: dbURL.href })
+    await db.connect()
+    try { return await db.query(sql, values) } finally { await db.end() }
+  }
+}
+
+async function openProjectOffer(admin, fixture, f, project, policy, maxSubmissions) {
+  const grant = { ...policy, project, maxSubmissions,
+    spend: { maxCents: 15 * maxSubmissions, submissionCents: 5, hourlyCents: 10, maxMinutes: 30 } }
+  await f.save(grant)
+  await admin('INSERT INTO b4beta.offer (grant_id,org_id,owner_id,terms,tree_sha256,expires_at,' +
+    'approved_project_id,workspace,stage_sha256,recipe_sha256,image,editable,max_submissions) ' +
+    'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)', [
+    f.grant.id, fixture.org, fixture.owner, policy.offer, policy.tree, f.grant.expiresAt,
+    project, workspace, policy.baseline, policy.recipe, f.grant.image, policy.editable, maxSubmissions,
+  ])
+}
+
+async function reviewMacSample(path, image) {
+  // Review the pinned edited sample independently of the Mac. The unmodified
+  // starter would take the fixed first-save offer in the app.
+  const baseline = JSON.parse(await readFile(reviewed))
+  const entry = baseline.files.find(x => x.path === 'src/app/release-notes/index.ts')
+  const text = await readFile(join(pack, '../project', entry.path), 'utf8')
+  const bytes = Buffer.from(text.replace('from the changes.', 'as a bullet list.'))
+  assert.notEqual(entry.sha256, sha(bytes))
+  Object.assign(entry, { sha256: sha(bytes), size: bytes.length })
+  baseline.treeSha256 = tree(baseline.files.filter(isSource))
+  baseline.stageSha256 = tree(baseline.files)
+  if (!image) return baseline
+
+  // Obtain the recipe and stage from the same local dependency image the
+  // worker will use. The operator copy is independent of the uploaded blobs.
+  const source = path + '.source'
+  const output = path + '.pack'
+  for (const file of baseline.files.filter(isSource)) {
+    const data = file === entry ? bytes : await readFile(join(pack, '../project', file.path))
+    assert.equal(sha(data), file.sha256)
+    const target = join(source, file.path)
+    await mkdir(dirname(target), { recursive: true, mode: 0o700 })
+    await writeFile(target, data, { flag: 'wx', mode: 0o600 })
+  }
+  await buildProject({ source, output, image })
+  const actual = JSON.parse(await readFile(join(output, 'report.json')))
+  assert.equal(actual.treeSha256, baseline.treeSha256)
+  assert.deepEqual(actual.graphs, baseline.graphs)
+  return actual
+}
+
+test('Swift Mac accepts a reviewed project, previews an edit, restores and pauses on loopback', {
+  skip: !('B4_MAC_TEST' in process.env),
+  timeout: 540000,
+}, async (t) => {
+  assert.ok(process.env.B4_MAC_TEST === 'shared-loopback', 'Expected B4_MAC_TEST=shared-loopback')
+  assert.ok(process.env.B4_SUPERVISOR_TEST === 'local-only', 'Expected B4_SUPERVISOR_TEST=local-only')
+  assert.ok(process.platform === 'darwin' && !('CI' in process.env || 'GITHUB_ACTIONS' in process.env),
+    'Run this test only on a local Mac outside CI')
+  const image = process.env.B4_MAC_BUILDER
+  if (image !== undefined) assert.ok(imageId.test(image), 'Provide a local builder image ID')
+  // SwiftPM can spend the offer's lifetime replanning a build even with
+  // --skip-build. Use Xcode's runner on the already compiled debug bundle.
+  const { stdout } = await promisify(execFile)('/usr/bin/xcode-select', ['--print-path'])
+  const developer = stdout.trim()
+  const platform = join(developer, 'Platforms/MacOSX.platform/Developer')
+  const runner = join(developer, 'Toolchains/XcodeDefault.xctoolchain/usr/libexec/swift/pm/swiftpm-testing-helper')
+  const bundle = join(process.cwd(), '.build/debug/b4appPackageTests.xctest/Contents/MacOS/b4appPackageTests')
+  await access(runner)
+  await access(bundle)
+  t.diagnostic(image ? 'Offline Docker builder, simulated provider' : 'Fixture build, simulated provider')
+  const fixture = await companion(t, true, true)
+  const admin = fixtureAdmin(fixture)
+  const f = await setup(t, fixture, image)
+  const baseline = await reviewMacSample(f.env.B4_PREVIEW_GRANT, image)
+  const policy = projectPolicy(baseline)
+  const env = { ...f.env, B4_PREVIEW_WINDOW: f.grant.id, B4_PREVIEW_LOCAL_S3: fixture.endpoint,
+    B4_PREVIEW_REPORT: f.env.B4_PREVIEW_GRANT + '.report' }
+  await writeFile(env.B4_PREVIEW_REPORT, JSON.stringify(baseline), { mode: 0o600 })
+  const run = command => step(env, { send: f.send, command, build: image ? buildProject : buildTeam })
+
+  const child = spawn(runner, [
+    '--test-bundle-path', bundle, '--testing-library', 'swift-testing', '--filter',
+    '^CoordinatorTests[.]ProjectSyncAcceptanceTests/sharedBetaLoopback',
+  ], {
+    stdio: ['ignore', 'inherit', 'inherit'],
+    env: {
+      PATH: process.env.PATH, HOME: process.env.HOME, USER: process.env.USER, TMPDIR: process.env.TMPDIR,
+      DYLD_FRAMEWORK_PATH: join(platform, 'Library/Frameworks'), DYLD_LIBRARY_PATH: join(platform, 'usr/lib'),
+      B4_PROJECT_TEST_MODE: 'shared-loopback', B4_PROJECT_TEST_FIXTURE: fixture.path,
+    },
+    timeout: 400000,
+  })
+  const exited = once(child, 'exit')
+  const head = async (generation, state) => {
+    const deadline = Date.now() + 150000
+    while (Date.now() < deadline) {
+      const { rows } = await admin(
+        'SELECT project_id,generation::int,preview_state,tree_sha256 FROM b4projects.projects')
+      if (rows.length) {
+        assert.equal(rows.length, 1)
+        if (rows[0].generation === generation) {
+          assert.equal(rows[0].preview_state, state)
+          return rows[0]
+        }
+        assert.ok(rows[0].generation < generation)
+      }
+      assert.ok(child.exitCode === null && child.signalCode === null, 'Build and run the Swift loopback test')
+      await sleep(300)
+    }
+    assert.fail('No matching local project generation ' + generation)
+  }
+  try {
+    const first = await head(1, 'disabled')
+    assert.equal(first.tree_sha256, policy.tree)
+    await openProjectOffer(admin, fixture, f, first.project_id, policy, 2)
+    assert.equal((await head(2, 'queued')).tree_sha256, policy.tree)
+    assert.equal((await run()).state, 'ready')
+    const edit = await head(3, 'queued')
+    assert.notEqual(edit.tree_sha256, policy.tree)
+    const replacement = await run()
+    assert.equal(replacement.state, 'ready')
+    assert.equal(replacement.submissions, 2)
+    assert.equal(replacement.remainingCents, 0)
+    assert.deepEqual(await exited, [0, null])
+    assert.equal((await head(4, 'disabled')).tree_sha256, edit.tree_sha256)
+    await admin('UPDATE b4beta.offer SET closed=true WHERE grant_id=$1', [f.grant.id])
+    const drained = await run('drain')
+    assert.equal(drained.state, 'drained')
+    assert.equal(drained.outstandingServers, 0)
+    assert.equal(drained.companions, 6)
+    const audit = await run('receipts')
+    assert.equal(audit.project, first.project_id)
+    assert.deepEqual(audit.receipts.map(r => r.tree).sort(), [policy.tree, edit.tree_sha256].sort())
+    assert.ok(audit.receipts.every(r => r.state === 'removed' && r.reservedCents === 15))
+    assert.equal(f.writes.filter(x => x === 'PATCH').length, 2)
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
+    await exited
+  }
+})
+
 test('Two approved projects share only verified inventory. Recover a read, roll back, drain each separately', {
   skip: process.env.B4_SUPERVISOR_TEST !== 'local-only' || !!process.env.CI, timeout: 120000,
 }, async (t) => {
   const fixture = await companion(t, true)
   const transport = fixtureProvider(workspace, key)
-  const dbURL = new URL(process.env.DATABASE_URL)
-  dbURL.pathname = new URL(fixture.workerUrl).pathname
-  assert.match(dbURL.pathname, /^\/b4p_[a-f0-9]{32}$/)
-  const admin = async (sql, values) => {
-    const db = new pg.Client({ connectionString: dbURL.href })
-    await db.connect()
-    try { return await db.query(sql, values) } finally { await db.end() }
-  }
+  const admin = fixtureAdmin(fixture)
   const baseline = JSON.parse(await readFile(reviewed))
   const policy = projectPolicy(baseline)
   async function enroll(maxSubmissions) {
     const f = await setup(t, fixture)
     const project = randomUUID()
-    const grant = { ...policy, project, maxSubmissions,
-      spend: { maxCents: 15 * maxSubmissions, submissionCents: 5, hourlyCents: 10, maxMinutes: 30 } }
-    await f.save(grant)
-    await admin('INSERT INTO b4beta.offer (grant_id,org_id,owner_id,terms,tree_sha256,expires_at,' +
-      'approved_project_id,workspace,stage_sha256,recipe_sha256,image,editable,max_submissions) ' +
-      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)', [
-      f.grant.id, fixture.org, fixture.owner, policy.offer, policy.tree, f.grant.expiresAt,
-      project, workspace, policy.baseline, policy.recipe, f.grant.image, policy.editable, maxSubmissions,
-    ])
+    await openProjectOffer(admin, fixture, f, project, policy, maxSubmissions)
     const request = async (name, body) => {
       const res = await fetch(fixture.hubUrl + '/v1/projects/' + project + '/' + name, {
         headers: { Authorization: 'Bearer ' + fixture.token, 'B4-Protocol': '3', 'Content-Type': 'application/json' },

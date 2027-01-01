@@ -10,7 +10,7 @@ share that profile, so quit the other hosted app before opening this one.
 
 The steps below use the original starter. For an existing standalone npm
 project, follow [the library and review guide](../PROJECTS.md) after
-joining. A general project needs its own reviewed preview offer.
+joining. A general project needs its own [reviewed preview offer](#accept-a-project-offer-on-the-shared-beta).
 
 1. Get the **notarized private beta zip** and **B4-Release-Team.zip**.
    Confirm the expected HTTPS address and both SHA-256 digests through
@@ -132,47 +132,101 @@ Keychain entitlement or Login Item is installed. Keep the submission ID.
 After a lost submission reply, check notarytool history before retrying.
 Verify the downloaded zip on a clean Mac before inviting testers.
 
-## Operator HTTPS acceptance
+## Rehearse project approval offline
 
-This separate, pre-authorized exercise uses a synthetic account and a grant
-for exactly one project and one preview. Its edited generation 2 differs
-from the interactive trial's unedited generation 2. Use a reviewed service in the
-test account. Build the Swift tests offline first. Keep the operator run
-directory at mode 0700. Use separate mode 0600 files `writer` and
-`reader` for two fresh enrollment codes on the same account. The test
-rejects links, other permissions and changes to the supplied sample.
+On a Mac, use Xcode 26.6, Node 24, the installed Preview dependencies
+and cached Swift, Rust and PostgreSQL prerequisites. The Node driver runs
+the compiled debug bundle with the selected Xcode's SwiftPM test helper.
+Run at the repository root with a disposable test cluster dedicated to this
+checkout. Leave CI flags unset. No invites, cloud keys or hosted app are needed.
 
-```sh
-export B4_PROJECT_TEST_MODE=private-https
-export B4_HOSTED_ORIGIN="${origin:?Set the approved HTTPS origin}"
-export B4_HOSTED_INVITES="${run:?Absolute path to the private run directory}"
-export B4_PROJECT_TEST_ID="${project:?Approved project UUID}"
-export B4_PROJECT_TEST_SOURCE="$PWD/Preview/example/project"
-swift test --skip-build --filter HostedBetaAcceptanceTests/twoMacsAndPhone
+```bash
+(
+  set -eu
+  swift build --build-tests --disable-automatic-resolution -j 2
+  CARGO_TARGET_DIR="$PWD/Hub/target" cargo build --locked --offline \
+    --manifest-path Preview/hub/Cargo.toml --example fixture
+  db=$(./Hub/scripts/test-db.sh)
+  trap './Hub/scripts/test-db.sh --stop' EXIT
+  export DATABASE_URL="${db#export DATABASE_URL=}"
+  [[ "$DATABASE_URL" == postgres://postgres@127.0.0.1:*/postgres ]] || exit 1
+  B4_SUPERVISOR_TEST=local-only B4_MAC_TEST=shared-loopback \
+    node --test --test-name-pattern='Swift Mac' Preview/test/supervisor.test.mjs
+)
 ```
 
-The test uses two registrations and the phone client on one Mac.
-It records the original session credentials only in the private mode
-0600 `clients.json` for recovery. It backs up generation 1, edits
-Release Notes with a watcher and checks the second registration can
-recover the exact generation 2 files. It waits up to ten minutes for
-the worker and verifies the phone sees the ready preview. The marker
-`ready-2` then contains the approved tree digest. Review the worker
-and complete any operator backup. To authorize pause within the next
-ten minutes, copy that marker in a second terminal.
+Check that the Swift `sharedBetaLoopback` test and the Node **Swift Mac**
+test both ran and passed. A skipped test provides no evidence. The Swift
+client uses a test-only transport that intercepts the beta address and
+simulates the marker. It sends requests only to the local Rust service.
+The test uses two synthetic Mac registrations, the coordinator watcher,
+PostgreSQL, the object gateway and the supervisor. Storage is in memory.
+By default, generated build files come from fixtures. The test simulates
+owner choices and the provider in both modes.
 
-```sh
-cp -p "$run/ready-2" "$run/pause-2"
+For a second pass with Docker, first verify the local [offline builder
+image](../build/README.md) for the exact Release Team lock. Set these two
+variables inside the same subshell before the Node command. Use the builder
+ID from the second field of the worker package's `images` file. Adjust the
+socket for your local engine.
+
+```bash
+export B4_MAC_BUILDER="${builder_id:?Set the reviewed local sha256 image ID}"
+export B4_PREVIEW_DOCKER_SOCKET="$HOME/.docker/run/docker.sock"
 ```
 
-Require a confirmed generation 3 pause, disabled phone status and both
-sessions ended. The test removes `clients.json` after success. Check
-provider cleanup separately. For interruption after enrollment, preserve
-the run directory and rerun the same test with `B4_HOSTED_RESUME=yes`
-and the original session file. A new invite cannot restore a writer's
-session. If the file is missing or one session ended, reconcile the Hub
-and worker with the operator before another run. This test cannot verify
-physical handoff, device scanning or installation.
+Check for **Offline Docker builder, simulated provider** in the output.
+This mode builds the operator's independent pack, then rebuilds both saved
+revisions from object storage. Each container runs without network access
+or credentials. A missing image or failed build stops the trial. Leave
+`B4_MAC_BUILDER` unset for the fixture pass.
+
+The first backup already differs from the starter. The test checks the
+operator's reviewed tree against that backup, declines once, then accepts
+the project-specific offer. It waits for two ready revisions, checks the
+phone client, restores the first backup from the second registration,
+pauses and verifies cleanup. Installation, real Mac prompts, TLS, invites,
+provider access, physical handoff and camera scans need separate checks.
+
+## Accept a project offer on the shared beta
+
+Only after the [activation checks](INTEGRATION.md) and operator approval,
+use the signed hosted app pinned to `https://hub.test.b4.run`. For the
+two-submission exercise, join as above and use a fresh synthetic project.
+Use [Review Team](INTEGRATION.md#rehearse-locally) exactly as prepared.
+Keep all files unchanged through the first ready preview. The automated
+loopback fixture uses a different first tree. The unchanged starter's
+first save uses its separate fixed terms.
+
+1. Approve **Start backup…** on the Mac. After **Saved**, expand **Project
+   and snapshot IDs** and compare the UUID and digest with **History…**.
+   Keep the source unchanged while the operator [reviews this exact
+   backup](SUPERVISOR.md#review-a-project-for-the-existing-beta) and opens
+   its window. Never copy worker credentials to the Mac.
+2. Choose **Review previews…**. Check the folder, service, project ID,
+   generation, digest, approved files, US workspace, expiry and cost against
+   the operator's review. Stop if the offer is missing, expired or different.
+   A backup can continue without previews. For two submissions expect a
+   US$0.30 estimate and a 45-minute window starting at preparation.
+3. Check **Allow automatic private previews for this project**, choose
+   **Request previews…** and confirm the Mac prompt. Enabling saves a new
+   revision of the same tree. Wait for **ready** and have the operator
+   match the receipt before editing. For a one-submission offer, skip the
+   edit. For two submissions in Review Team, edit only the prompt in
+   `src/app/ops/review_queue/index.ts` if listed. Verify the replacement's
+   digest and **ready** status. The [phone view](PHONE.md) is optional.
+   A rollback also uses a submission.
+4. Use **History… → Restore…** on the writer Mac. Select the first saved
+   revision and a fresh folder outside the watched project.
+   Confirm the original digest, no watcher on the copy and the newer head
+   still serving. Choose **Pause…** on the writer and wait for a confirmed
+   pause and disabled phone status. Ask the operator to close and drain
+   this window, check the receipts and verify provider cleanup before logout.
+
+The [legacy isolated HTTPS test](BETA.md#automated-acceptance)
+`HostedBetaAcceptanceTests/twoMacsAndPhone` uses a preassigned project
+and an edited generation 2. It refuses the shared Hub before reading an
+invite. Never use its enrollment files or activation steps for this beta.
 
 ## Operator SSH rehearsal
 

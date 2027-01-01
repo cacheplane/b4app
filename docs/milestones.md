@@ -11,11 +11,17 @@ States: `implemented` (code exists), `fixture-tested` (covered by tests with fix
 - `fixture-tested` · The coordinator starts and observes Runs, interrupts the exact segment and answers permissions with Thread commands and streams unavailable. [Verification](verification/2026-12-31-conversation-runs.md) includes a stream outage and a lost permission acknowledgement against 0.15.19.
 - Signed and remote qualification remain open.
 
+## Existing beta rehearsal (2027-01-01)
+
+- `implemented` · [Prepare the trial](../Preview/hosted/INTEGRATION.md) before opening a v2 offer. The temporary database transport, web service, storage and worker default to disabled.
+- `fixture-tested` · [Local checks](verification/2027-01-01-shared-beta-rehearsal.md) exercise scoped access, recovery, private image startup and operator review. No provider submission or hosted changes.
+- `blocked` · Live qualification needs current billing, workspace and access checks, reviewed changes and a tester at the Mac. External distribution remains separate.
+
 ## Mac project library and per-project previews (2026-12-31)
 
 - `implemented` · [Local discovery and inspection](../Preview/PROJECTS.md), explicit backup, menu-bar status and separate per-project preview settings.
 - `fixture-tested` · [Project offers, quotas and recovery](verification/2026-12-31-project-library.md) on disposable services with simulated provider responses.
-- `blocked` · A specific live budget, credential approval and service activation are pending. Signed installation and hosted recovery remain open.
+- `blocked` · Service activation, signed installation and hosted recovery remain open.
 
 ## Existing beta integration (2026-12-30)
 
