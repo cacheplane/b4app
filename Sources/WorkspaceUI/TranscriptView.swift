@@ -470,7 +470,7 @@ struct TranscriptContent: View {
       OlderHistoryRow(older: older, first: first) { folds.showOlderPage(keeping: first) }
         .padding(.bottom, under)
     }
-    let runs = DenseTranscript.runs(window.entries).map(Run.init)
+    let runs = Self.runs(of: window)
     if card == nil {
       ForEach(runs) { run in self.run(run.entries) }
     } else {
@@ -499,9 +499,17 @@ struct TranscriptContent: View {
   }
 
   /// A line and the step rows under it are one child of the column, so they stand close.
-  private struct Run: Identifiable {
+  struct Run: Identifiable {
+    var id: String
     var entries: [DenseTranscript.Entry]
-    var id: String? { entries.first?.id }
+  }
+
+  /// The runs a window draws, each named by its first entry. A run the cut falls inside keeps the name it has
+  /// uncut: as the cut moves through it, it is the same view, and its rows keep their state.
+  static func runs(of window: DenseTranscript.Window) -> [Run] {
+    DenseTranscript.runs(window.entries).enumerated().map { index, entries in
+      Run(id: index == 0 ? window.firstRun ?? entries[0].id : entries[0].id, entries: entries)
+    }
   }
 
   @ViewBuilder private func run(_ run: [DenseTranscript.Entry]) -> some View {

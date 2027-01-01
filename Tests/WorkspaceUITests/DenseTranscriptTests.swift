@@ -1024,6 +1024,11 @@ import WorkspaceProtocol
     #expect(far.hidden == 250)
   }
 
+  @Test func aWindowThatBeginsARunNamesNone() {
+    #expect(DenseTranscript.window(rows(400, usersAt: [240]), shown: DenseTranscript.page).firstRun == nil)
+    #expect(DenseTranscript.window(rows(20), shown: DenseTranscript.page).firstRun == nil)
+  }
+
   /// Nothing is dropped or drawn twice: what is hidden and what is drawn make the thread.
   @Test func hiddenAndDrawnMakeTheWholeThread() {
     let all = rows(1_000, usersAt: Set(stride(from: 0, to: 1_000, by: 7)))

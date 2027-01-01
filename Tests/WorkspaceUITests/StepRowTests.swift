@@ -281,6 +281,23 @@ import WorkspaceProtocol
         ["u1"], ["steps-t1", "c1", "f1", "c2", "c3", "r1", "m1", "p1", "x1"], ["a1"], ["u2"],
       ])
   }
+
+  /// The cut moves through an opened turn as rows arrive: its run is one run all the while.
+  @Test func theFirstRunKeepsItsIdAsTheCutMovesThroughIt() {
+    let firsts = [400, 401, 420].map { count in
+      let items = numbered(
+        [item("u1", role: .user, type: "userMessage")]
+          + (1...count).map {
+            item(
+              "c\($0)", role: .tool, type: "commandExecution", status: "completed", payload: ["command": "ls"]
+            )
+          } + [item("a1", role: .assistant, type: "agentMessage", payload: ["text": "Done."])])
+      let all = DenseTranscript.entries(items: items, turns: [turn()], open: ["t1"])
+      let window = DenseTranscript.window(all, shown: DenseTranscript.page)
+      return TranscriptContent.runs(of: window).first?.id
+    }
+    #expect(firsts == ["steps-t1", "steps-t1", "steps-t1"])
+  }
 }
 
 #if os(macOS)
