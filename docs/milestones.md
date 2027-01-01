@@ -1100,4 +1100,4 @@ One row per checklist item above as audited, in order (280 items at the audit; 2
 | Transcript and request fixes without a decision | A chosen folder is listed in both pickers | Fixture-tested | `PlacePaletteTests.aChosenFolderIsARowOfItsOwn`; PRs #211, #213 |
 | Transcript and request fixes without a decision | A full command name lists it first | Fixture-tested | `PaletteTests.aCommandsNameTypedInFullListsItFirst`; PR #209 |
 | Documentation authoring | Fresh-thread B4 recording (`docs-record`) | Superseded | `docs/verification/2026-11-06-docs-recording.md`; needs a B4 thread (D-240) |
-| Numbers from use (D-NNN) | Broken-rule counters in Diagnostics | Implemented only | `InUseReportTests`, `InUseRecorderTests`, `InUseCountTests`, `InUseSectionTests`; `docs/verification/2027-01-01-fault-counters.md` |
+| Numbers from use (D-437) | Broken-rule counters in Diagnostics | Implemented only | `InUseReportTests`, `InUseRecorderTests`, `InUseCountTests`, `InUseSectionTests`; `docs/verification/2027-01-01-fault-counters.md` |

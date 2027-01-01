@@ -1,6 +1,6 @@
 ## 2027-01-01: Broken-rule counters, written but not built or run locally
 
-The app counts gaps in its events, repairs, overtaken reads and snapshots, cut text and bursts at a turn's end, and shows them in Diagnostics. Decision: [D-NNN](../decisions/D-NNN-numbers-from-use-stay-on-the-device.md).
+The app counts gaps in its events, repairs, overtaken reads and snapshots, cut text and bursts at a turn's end, and shows them in Diagnostics. Decision: [D-437](../decisions/D-437-numbers-from-use-stay-on-the-device.md).
 
 **Nothing was built or run locally.** Other work held the Mac, so no Swift was compiled and no test was run there, and CI's runs on the pull request are the first. No test was seen to fail before its change: that the new tests would fail without it is known only by reading. `swift format lint --strict`, `Scripts/docs-index.sh --check` and `Scripts/ci_scope.py` were run. The last needs no change: a file in `Sources/WorkspaceUI/InUse/` already selects the package tests, the app builds and the iOS layout tests.
 
