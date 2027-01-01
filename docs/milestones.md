@@ -982,7 +982,7 @@ One row per checklist item above as audited, in order (280 items at the audit; 2
 | M8d | Pairing links and scanners | Live-tested | `PairLinkTests`; `docs/verification/2026-11-03-m8c-loose-ends.md` |
 | M8d | The b4.run site and association files | Live-tested | cacheplane/b4run#1129; association files fetched live |
 | M8d | Mac distribution (D-062) | Live-tested | [mac-v0.1.0](verification/2026-12-21-mac-010-release.md) and cask installed. Release script preview only. |
-| M8d | iPhone privacy manifest | Implemented only | `Apps/iOS/B4App/PrivacyInfo.xcprivacy` |
+| M8d | iPhone privacy manifest | Implemented only | `Apps/iOS/B4App/PrivacyInfo.xcprivacy`, `PrivacyManifestTests` |
 | M8d | The seven-step sign-in live gate | Live-tested | `docs/verification/2026-11-02-sign-in-2.md` |
 | M8d | Enrollment reuses this device (D-096) | Live-tested | `enroll.rs`; `docs/verification/2026-11-02-sign-in-2.md` (X3, Mac only) |
 | M8d | Apple callback scheme pinned per hub (D-114, D-140) | Fixture-tested | `config.rs`, `apple.rs`; hosted hubs use D-160 |
