@@ -7,95 +7,78 @@
 
   @testable import WorkspaceUI
 
-  /// The time one tick of a paced reveal takes in a hosted transcript: the reveal, the parse and the
-  /// layout that follows, in a thread of 150 rows. A guard against a gross regression, not a frame-time
-  /// measurement of the running app. `B4APP_TIMING_DIR=<dir>` also writes the numbers to
-  /// `<dir>/streaming-tick.json`.
+  /// The time one tick of a paced reveal takes in a hosted thread with the Mac's card: the delta, the
+  /// reveal, the parse and the layout that follows, in a thread of one turn and of 75. It is the main
+  /// thread's CPU time, over the whole thread view, so its numbers do not compare with those from before the
+  /// card was hosted, which were elapsed time over the transcript alone. A guard against a gross regression,
+  /// not a frame-time measurement of the running app, and CI does not run it. `B4APP_TIMING_DIR=<dir>` also
+  /// writes the numbers to `<dir>/streaming-tick-<turns>.json`.
   @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["B4APP_TIMING"] != nil)) @MainActor
   struct StreamingTickTimingTests {
-    @Test func aTickOfAPacedRevealInALongThreadIsCheap() async throws {
-      let thread = "timing-\(UUID().uuidString)"
-      var turns: [Turn] = []
-      var items: [DisplayItem] = []
-      for number in 1...75 {
-        let running = number == 75
-        turns.append(
-          Turn(
-            id: "t\(number)", threadId: thread, operationId: "op-\(number)",
-            status: running ? .running : .terminal, outcome: running ? nil : .completed))
-        items.append(
-          DisplayItem(
-            id: "u\(number)", threadId: thread, turnId: "t\(number)", role: .user, type: "userMessage",
-            payload: ["text": .string("Question \(number)")], sequence: number * 2, provenance: .live))
-        items.append(
-          DisplayItem(
-            id: "a\(number)", threadId: thread, turnId: "t\(number)", nativeItemId: running ? "n-live" : nil,
-            role: .assistant, type: "agentMessage",
-            payload: [
-              "text": .string(
-                running ? "" : "Answer **\(number)** with `code` and a [link](https://example.com).")
-            ],
-            sequence: number * 2 + 1, provenance: .live))
-      }
-      #expect(items.count == 150)
-      let detail = ThreadDetail(
-        thread: ConversationThread(
-          id: thread, connectionId: "c1", nativeThreadId: "n-\(thread)", title: "Timing",
-          createdAt: "2026-11-17T10:00:00Z", updatedAt: "2026-11-17T10:00:00Z"),
-        turns: turns, items: items, requests: [])
-      let ticker = ManualTicker()
-      let streams = MessageStreamStore(pacing: .paced, makeTicker: { ticker })
+    @Test(arguments: [1, 75]) func aTickOfAPacedRevealIsCheap(turns: Int) async throws {
+      // With Reduce Motion on, the reply would be shown as it arrives, with no tick.
+      SystemMotion.on()
+      let live = try await WorkloadModel(
+        TranscriptWorkload(seed: 5, turns: turns, toolsPerTurn: 3, textLength: 200, mix: .tools))
+      // Not a `HostedScreen`, whose accessibility tree would be timed too.
+      let size = CGSize(width: 720, height: 480)
       let window = SnapshotWindow(
-        rootView: TranscriptView(detail: detail, streams: streams).frame(
-          width: 720, height: 480),
-        untitled: true, size: CGSize(width: 720, height: 480))
-      defer { window.window.close() }
+        rootView: ThreadCardViewTests.Live(model: live.model).frame(width: size.width, height: size.height),
+        untitled: true, size: size)
+      defer { window.close() }
       let root = window.host
+      let deadline = ContinuousClock.now + .seconds(30)
+      while !live.isAtRest {
+        try #require(ContinuousClock.now < deadline, "the thread's read did not end")
+        await pass(root)
+      }
       for _ in 0..<10 { await pass(root) }
 
       // Every block kind three times over, arriving 24 characters a tick, as a fast stream would.
-      let reply = Array(repeating: MarkdownViewTests.everyKind, count: 3).joined(separator: "\n\n")
+      let streams = live.model.streams
+      let native = "n-a\(turns)"
+      let reply = Array(repeating: TranscriptWorkload.everyKind, count: 3).joined(separator: "\n\n")
       var rest = Substring(reply)
-      var times: [Duration] = []
-      let clock = ContinuousClock()
-      func tick() async {
-        var start = clock.now
-        ticker.fire()
+      var times: [UInt64] = []
+      func tick(_ delta: String = "") async {
+        let start = threadTime()
+        streams.append(delta, to: native)
+        live.ticker.fire()
         root.layoutSubtreeIfNeeded()
-        var spent = clock.now - start
         turnRunLoop()
-        await Task.yield()
         // Work SwiftUI deferred to the run loop is laid out here.
-        start = clock.now
         root.layoutSubtreeIfNeeded()
-        spent += clock.now - start
-        times.append(spent)
+        times.append(threadTime() - start)
+        await Task.yield()
       }
       while !rest.isEmpty {
-        streams.append(String(rest.prefix(24)), to: "n-live")
+        let delta = String(rest.prefix(24))
         rest = rest.dropFirst(24)
-        await tick()
+        await tick(delta)
       }
-      streams.complete("n-live", finalText: reply)
-      while ticker.running { await tick() }
-      #expect(streams.stream(for: "n-live")?.shown == reply)
+      streams.complete(native, finalText: reply)
+      while live.ticker.running { await tick() }
+      #expect(streams.stream(for: native)?.shown == reply)
+      #if DEBUG
+        let thread = live.workload.detail.thread.id
+        #expect((RenderWork.counts(of: thread)[.cards] ?? 0) > 0, "no card was drawn")
+      #endif
 
+      func ms(_ nanoseconds: UInt64) -> Double { Double(nanoseconds) / 1e6 }
       let sorted = times.sorted()
-      let median = sorted[sorted.count / 2]
-      let worst = sorted[sorted.count - 1]
-      #expect(worst < .milliseconds(250), "worst tick \(worst), median \(median), \(times.count) ticks")
+      let median = ms(sorted[sorted.count / 2])
+      let worst = ms(sorted[sorted.count - 1])
+      #expect(worst < 250, "worst tick \(worst) ms, median \(median) ms, \(times.count) ticks")
       if let directory = ProcessInfo.processInfo.environment["B4APP_TIMING_DIR"] {
-        func ms(_ duration: Duration) -> Double {
-          Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15
-        }
         let numbers: [String: Double] = [
-          "ticks": Double(times.count), "characters": Double(reply.count), "medianMs": ms(median),
-          "p95Ms": ms(sorted[sorted.count * 95 / 100]), "worstMs": ms(worst),
+          "ticks": Double(times.count), "characters": Double(reply.count), "medianMs": median,
+          "p95Ms": ms(sorted[sorted.count * 95 / 100]), "worstMs": worst,
         ]
         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: numbers, options: [.sortedKeys, .prettyPrinted])
-          .write(to: URL(fileURLWithPath: "\(directory)/streaming-tick.json"))
+          .write(to: URL(fileURLWithPath: "\(directory)/streaming-tick-\(turns).json"))
       }
+      await live.model.disconnect()
     }
 
     private func pass(_ root: NSView) async {
@@ -107,4 +90,7 @@
     /// Synchronous by design: `RunLoop.run` is unavailable from async code.
     private func turnRunLoop() { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
   }
+
+  /// The calling thread's CPU time in nanoseconds.
+  private func threadTime() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
 #endif
