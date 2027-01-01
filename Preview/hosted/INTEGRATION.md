@@ -126,9 +126,10 @@ The existing Hub health and backup checks remain separate.
    organization suspension. This project rollout cannot migrate the Hub.
    Use the reviewed `install.sql` once on a database with no project schema.
    It stops if `b4projects`, `b4beta` or the worker role exists. An install
-   without `b4projects.objects` and `b4projects.usage` cannot be upgraded,
-   and the project server refuses to start on it. Drain and retire it, then
-   recreate it from the current `install.sql`. Use
+   without `b4projects.objects`, `b4projects.usage` and their triggers cannot
+   be upgraded, and the project server refuses to start on it.
+   **Do not replace a hosted install yet.** See
+   [Replacing an install](#replacing-an-install). Use
    `psql -X` with a direct verified TLS connection to the exact beta host as
    `b4hub_owner`. Never put connection secrets in arguments. Each script
    rechecks its target. Use a fresh window directory for `open.sql` and its
@@ -170,6 +171,22 @@ The existing Hub health and backup checks remain separate.
    Do not restore an active grant from a backup. Another window requires a
    reviewed retirement procedure.
 
+## Replacing an install
+
+The only existing install is the owner's local one. It is recreated by
+recreating its local database, as the
+[companion guide](../hub/README.md#run-against-a-dedicated-development-hub)
+describes.
+
+No reviewed procedure exists for retiring `b4projects`, `b4beta` and the
+worker role from a shared hosted Hub database. None was written or run, and
+`install.sql` refuses while any of them exists. One must be written and
+reviewed before any hosted install is replaced. It must say what happens to
+the cleanup ledger in `b4projects.jobs`, which can hold the only record of a
+provider target that still needs removal. Moving to a new database instead
+loses the Hub's own accounts, devices and sessions, so every Mac has to enroll
+again.
+
 ## Project limits and usage totals
 
 The `projects.count` and `projects.retainedBytes` entitlements limit each
@@ -185,7 +202,8 @@ If one is wrong, run the
 connection as `install.sql`. That organization's saves wait until its
 transaction ends. Nothing schedules it. Totals after a dump and restore have
 not been verified, so recount each organization in a restored database before
-relying on them.
+relying on them. The recount has run only in local tests, not on a hosted
+database or as its real owner role.
 
 ## Repeatable local evidence
 

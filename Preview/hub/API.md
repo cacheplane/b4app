@@ -93,7 +93,9 @@ organization and owner. Another active Mac for that owner can read them.
 `projects.count` and `projects.retainedBytes` [entitlements](../../Hub/API.md).
 With nothing assigned they are the values above. Each is a whole number, or
 `null` when the account has no limit or one too large for the client's
-integer. Zero is a real limit.
+integer. Zero is a real limit. A Mac build from before this change expects
+positive numeric limits, so with `null` or `0` its usage line reads
+unavailable. Its backups are unaffected.
 
 Every head counts, including a pause before first upload. Each retained
 content digest counts once per project across all saved manifests.

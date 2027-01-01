@@ -23,19 +23,22 @@ so the owner password stays out of process arguments.
 psql -X -v ON_ERROR_STOP=1 -f Preview/hub/schema.sql
 ```
 
-For the invitation policy, then apply [beta-offer.sql](beta-offer.sql) in a
-single transaction. Installing the policy creates no offer.
+To add the invitation policy, apply [beta-offer.sql](beta-offer.sql) next, in
+a single transaction. Installing the policy creates no offer.
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 -1 -f Preview/hub/beta-offer.sql
 ```
 
 **An older pilot must be recreated.** The companion refuses to start on a
-database without `b4projects.objects` and `b4projects.usage`, and only
-`schema.sql` creates them. The earlier [writer](upgrade-writer.sql) and
+database without `b4projects.objects`, `b4projects.usage` and the triggers
+that keep them, and only `schema.sql` creates them. The earlier [writer](upgrade-writer.sql) and
 [usage and cleanup](upgrade-usage.sql) upgrades do not add them, so a pilot
 upgraded with those scripts no longer starts. There is no upgrade to this
-version.
+version. The only existing install is the owner's local one, and the steps
+below recreate its local database. They do not apply to a shared hosted Hub
+database. Nothing reviewed
+[retires the schemas there](../hosted/INTEGRATION.md#replacing-an-install).
 
 1. Stop the companion and workers. Reconcile and remove outstanding preview
    servers and tracing resources as described in
@@ -43,7 +46,8 @@ version.
    files and receipts until that is confirmed.
 2. Create a new dedicated database, migrate the Hub in it and apply
    `schema.sql` as above. Projects, revisions, receipts and offers do not
-   carry over.
+   carry over. Neither do the Hub's own accounts, devices and sessions, so
+   every Mac has to enroll again.
 
 In invited mode, startup verifies the current offer and binding columns,
 tenant isolation, one-project uniqueness, consent permissions and cleanup
@@ -94,8 +98,10 @@ Configure the companion's process environment separately.
 cargo +1.93.1 run --manifest-path Preview/hub/Cargo.toml --locked
 ```
 
-The companion refuses to start if the schema, including the two usage tables,
-or the storage settings are missing.
+The companion refuses to start if the schema, including the two usage tables
+and their triggers, or the storage settings are missing. When it cannot read a
+limit it answers 500 and writes the entitlement's key and the kind of failure
+to standard error.
 
 The preview worker needs a dedicated, unprivileged login on this development
 database. Grant `USAGE` on the schema and the specific table and column grants
@@ -242,8 +248,9 @@ GROUP BY state;
 `b4projects.usage` holds each owner's project count and retained bytes.
 Triggers keep both when a project or revision is added, or a project is
 deleted, including by an operator's own SQL and by a cascade from a deleted
-device or account. A total that drifted low stops at zero instead of making a
-deletion fail. The application role can only read the two tables.
+device or account. An owner left with no project and no bytes loses the row, so
+none outlives its account. A total that drifted low stops at zero instead of
+making a deletion fail. The application role can only read the two tables.
 `b4hub accounts show` prints the totals.
 
 The triggers do not see a revision edited or deleted by hand, or a statement
@@ -267,8 +274,10 @@ fails. It is safe while the companion runs, but it locks each owner in turn
 and holds every lock until the transaction ends, so that organization's
 saves, pauses and handoffs wait meanwhile. Commit promptly and choose a quiet
 moment. The time on a large organization has not been measured. If it
-deadlocks with another operator statement, PostgreSQL ends one of the two.
-If that was the recount, nothing changed, so run it again.
+deadlocks with another operator statement or a user's account deletion,
+PostgreSQL ends one of the two. If that was the recount, nothing changed, so
+run it again. These `psql` commands have not been run as written. The tests
+call the same function from Rust.
 
 ### Deletion and retention
 
