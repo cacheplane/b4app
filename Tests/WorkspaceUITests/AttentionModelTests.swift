@@ -148,6 +148,10 @@ final class ScriptedTransport: WorkspaceTransport {
     ConditionNudge.post()
   }
 
+  /// Raises the sequence and sends nothing: the next event leaves a gap of `count`.
+  func lose(_ count: Int = 1) { state.withLock { $0.sequence += count } }
+  var sequence: Int { state.withLock { $0.sequence } }
+
   /// Every command's method, in the order received.
   func methods() -> [String] { state.withLock { $0.calls.map(\.method) } }
 
@@ -2178,5 +2182,215 @@ private struct AttentionDocument: Decodable {
     }
     #expect(model.selectedThreadId == "ap")
     #expect(!model.isAcknowledged(model.threads[0]))
+  }
+}
+
+/// The counts of broken rules. They must mean the same before and after the gap fix and the stale-read
+/// fix, so a repair is seen here as a second `events.snapshot`, true of both.
+@Suite(.serialized) @MainActor struct InUseCountTests {
+  private func turnEvent(_ id: String, in threadId: String) throws -> AdapterEvent {
+    AdapterEvent(
+      kind: .turnStateChanged, connectionId: "c1", threadId: threadId, turnId: id,
+      payload: ["turn": try JSONValue(encoding: turn(id, in: threadId, status: .running))])
+  }
+
+  /// Connected, and past the point where `observe` has asked for desync signals.
+  private func observing(_ transport: ScriptedTransport) async throws -> WorkspaceModel {
+    transport.set(threads: [thread("t1"), thread("t2")])
+    let model = try await connected(transport)
+    model.refetchDelay = .seconds(3600)
+    transport.emit(try turnEvent("u0", in: "t2"))
+    try await waitUntil("events are applied") { model.activeTurns["t2"]?.id == "u0" }
+    return model
+  }
+
+  @Test func aGapAndItsRepairAreCounted() async throws {
+    let transport = ScriptedTransport()
+    let model = try await observing(transport)
+    #expect(model.inUse.faults.gaps == 0 && model.inUse.faults.repairs == 0)
+    transport.lose(2)
+    transport.emit(try turnEvent("u1", in: "t2"))
+    try await waitUntil("the repair") { transport.recorded(.eventsSnapshot).count == 2 }
+    let faults = model.inUse.faults
+    #expect(faults.gaps == 1 && faults.eventsMissed == 2 && faults.repairs == 1)
+    #expect(faults.epochChanges == 0)
+    await model.disconnect()
+  }
+
+  /// `observe` asks for signals only after the first snapshot, so today nobody hears this one.
+  @Test func aGapNobodyHeardIsStillCounted() async throws {
+    let transport = ScriptedTransport()
+    transport.script(.eventsSnapshot, [.hold])
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.connect()
+    try await waitUntil("snapshot asked") { transport.heldCount(.eventsSnapshot) == 1 }
+    transport.lose()
+    transport.emit(try turnEvent("u1", in: "t2"))
+    let snapshot = EventsSnapshot.Result(epoch: "scripted-epoch", sequence: 2, connections: [], threads: [])
+    transport.release(.eventsSnapshot, with: .result(try JSONValue(encoding: snapshot)))
+    try #require(await model.settledLink() == .ready)
+    #expect(model.inUse.faults.gaps == 1 && model.inUse.faults.eventsMissed == 1)
+    await model.disconnect()
+    #expect(model.inUse.faults.gaps == 1)
+  }
+
+  @Test func aSnapshotAnEventOvertookIsCounted() async throws {
+    let transport = ScriptedTransport()
+    let model = try await observing(transport)
+    #expect(model.inUse.faults.snapshots == 1 && model.inUse.faults.snapshotsOvertaken == 0)
+    let old = EventsSnapshot.Result(
+      epoch: "scripted-epoch", sequence: 1, connections: [], threads: [thread("t1"), thread("t2")])
+    transport.script(.eventsSnapshot, [.hold])
+    let refresh = Task { try await model.refreshSnapshot() }
+    try await waitUntil("snapshot asked") { transport.heldCount(.eventsSnapshot) == 1 }
+    transport.emit(try turnEvent("u1", in: "t2"))
+    try await waitUntil("the event") { model.activeTurns["t2"]?.id == "u1" }
+    transport.release(.eventsSnapshot, with: .result(try JSONValue(encoding: old)))
+    try await refresh.value
+    #expect(model.inUse.faults.snapshots == 2 && model.inUse.faults.snapshotsOvertaken == 1)
+    // One nothing overtook.
+    try await model.refreshSnapshot()
+    #expect(model.inUse.faults.snapshots == 3 && model.inUse.faults.snapshotsOvertaken == 1)
+    await model.disconnect()
+  }
+
+  private func item(
+    _ kind: EventKind, _ id: String, in threadId: String, unfinished: Bool? = nil
+  ) throws -> AdapterEvent {
+    let row = DisplayItem(
+      id: id, threadId: threadId, nativeItemId: "n-\(id)", role: .assistant, type: "agentMessage",
+      payload: ["text": "x"], sequence: 1, provenance: .live)
+    var payload: [String: JSONValue] = ["displayItem": try JSONValue(encoding: row)]
+    if let unfinished { payload["unfinished"] = .bool(unfinished) }
+    return AdapterEvent(
+      kind: kind, connectionId: "c1", threadId: threadId, nativeIds: ["itemId": "n-\(id)"],
+      payload: .object(payload))
+  }
+
+  @Test(arguments: ["loadDetail", "reconcileThread", "refetch"])
+  func aReadAnItemOvertookIsCounted(path: String) async throws {
+    let transport = ScriptedTransport()
+    let model = try await observing(transport)
+    transport.setRead(read(thread("t1")))
+    await model.openThread(id: "t1")
+    try #require(model.detail?.thread.id == "t1")
+    #expect(model.inUse.faults.reads == 1 && model.inUse.faults.readsOvertaken == 0)
+
+    let method: WorkspaceProtocol.Method = path == "reconcileThread" ? .threadReconcile : .threadRead
+    transport.script(method, [.hold])
+    var reading: Task<Void, Never>?
+    switch path {
+    case "loadDetail": reading = Task { await model.openThread(id: "t1") }
+    case "reconcileThread": reading = Task { await model.reconcileThread(id: "t1") }
+    default:
+      model.refetchDelay = .zero
+      model.scheduleRefetch(threadId: "t1")
+      reading = model.refetchTasks["t1"]
+    }
+    try await waitUntil("the read is out") { transport.heldCount(method) == 1 }
+    model.refetchDelay = .seconds(3600)
+    transport.emit(try item(.toolCompleted, "i1", in: "t1"))
+    try await waitUntil("the item") { model.detail?.items.map(\.id) == ["i1"] }
+    transport.release(method, with: .result(try JSONValue(encoding: read(thread("t1")))))
+    try #require(reading != nil)
+    await reading?.value
+    // Not judged by the rows: today the read removes the item, and the stale-read fix keeps it.
+    #expect(model.inUse.faults.reads == 2 && model.inUse.faults.readsOvertaken == 1)
+    await model.disconnect()
+  }
+
+  /// There is no `detail` yet, so the item is counted before `applyToDetail` gives it up.
+  @Test func aFirstOpenAnItemOvertookIsCounted() async throws {
+    let transport = ScriptedTransport()
+    let model = try await observing(transport)
+    transport.script(.threadRead, [.hold])
+    let opening = Task { await model.openThread(id: "t1") }
+    try await waitUntil("the read is out") { transport.heldCount(.threadRead) == 1 }
+    transport.emit(try item(.toolCompleted, "i1", in: "t1"))
+    transport.emit(try turnEvent("u9", in: "t2"))
+    try await waitUntil("both were applied") { model.activeTurns["t2"]?.id == "u9" }
+    transport.release(.threadRead, with: .result(try JSONValue(encoding: read(thread("t1")))))
+    await opening.value
+    #expect(model.inUse.faults.reads == 1 && model.inUse.faults.readsOvertaken == 1)
+    await model.disconnect()
+  }
+
+  /// Text, and another thread's rows, do not make a read stale.
+  @Test func aDeltaOrAnotherThreadsRowOvertakesNoRead() async throws {
+    let transport = ScriptedTransport()
+    let model = try await observing(transport)
+    transport.script(.threadRead, [.hold])
+    let opening = Task { await model.openThread(id: "t1") }
+    try await waitUntil("the read is out") { transport.heldCount(.threadRead) == 1 }
+    transport.emit(delta("t1"))
+    transport.emit(try turnEvent("u9", in: "t2"))
+    try await waitUntil("both were applied") { model.activeTurns["t2"]?.id == "u9" }
+    transport.release(.threadRead, with: .result(try JSONValue(encoding: read(thread("t1")))))
+    await opening.value
+    #expect(model.inUse.faults.reads == 1 && model.inUse.faults.readsOvertaken == 0)
+    await model.disconnect()
+  }
+
+  /// A peek never lands in the open thread. `observing` leaves t2 a refetch that waits an hour, which a
+  /// second would join, so t2 is the open thread here and t1 the peeked one.
+  @Test func aPeekCountsNoRead() async throws {
+    let transport = ScriptedTransport()
+    let model = try await observing(transport)
+    transport.setRead(read(thread("t1")))
+    transport.setRead(read(thread("t2")))
+    await model.openThread(id: "t2")
+    try #require(model.detail?.thread.id == "t2")
+    let sent = transport.recorded(.threadRead).count
+    model.refetchDelay = .zero
+    model.scheduleRefetch(threadId: "t1")
+    let peek = try #require(model.refetchTasks["t1"])
+    await peek.value
+    #expect(transport.recorded(.threadRead).count == sent + 1)
+    #expect(model.inUse.faults.reads == 1)
+    await model.disconnect()
+  }
+
+  /// Only the open thread's count: another thread's text does not stream.
+  @Test func cutTextTurnsAndBurstsAreCounted() async throws {
+    let transport = ScriptedTransport()
+    transport.set(threads: [thread("t1")])
+    transport.setRead(read(thread("t1"), turns: [turn("u1", in: "t1", status: .running)]))
+    let ticker = ManualTicker()
+    let model = WorkspaceModel(
+      transportProvider: { transport }, streams: MessageStreamStore(pacing: .paced, makeTicker: { ticker }))
+    model.refetchDelay = .seconds(3600)
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: "t1")
+    model.apply(try item(.messageCompleted, "i1", in: "t1", unfinished: true))
+    model.apply(try item(.messageCompleted, "i1", in: "t1"))
+    model.apply(try item(.messageCompleted, "i2", in: "t2", unfinished: true))
+    #expect(model.inUse.faults.liveTextCut == 1)
+    model.apply(delta("t1"))
+    model.apply(try finished(turn("u1", in: "t1")))
+    model.apply(try finished(turn("u9", in: "t2")))
+    #expect(model.inUse.faults.turns == 1)
+    #expect(model.inUse.faults.endBursts == .init(count: 1, sum: 1, largest: 1))
+    await model.disconnect()
+  }
+
+  @Test func recordingSendsNothing() async throws {
+    func methods(recording: Bool) async throws -> [String] {
+      let transport = ScriptedTransport()
+      let model = try await observing(transport)
+      model.inUse.isOn = recording
+      transport.setRead(read(thread("t1")))
+      await model.openThread(id: "t1")
+      transport.emit(try turnEvent("u1", in: "t1"))
+      transport.emit(delta("t1"))
+      transport.emit(try item(.messageCompleted, "i1", in: "t1"))
+      transport.emit(try finished(turn("u1", in: "t1")))
+      try await waitUntil("read") { transport.recorded(.threadMarkRead).count == 1 }
+      model.inUse.flush()
+      #expect(model.inUse.faults.turns == (recording ? 1 : 0))
+      await model.disconnect()
+      return transport.methods().sorted()
+    }
+    #expect(try await methods(recording: true) == methods(recording: false))
   }
 }

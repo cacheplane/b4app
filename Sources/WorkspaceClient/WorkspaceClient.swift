@@ -1,8 +1,26 @@
 import Foundation
+import Synchronization
 import WorkspaceProtocol
 
 public enum DesyncReason: Sendable, Equatable {
   case gap, epochChanged
+}
+
+/// How often a client's event stream broke its order.
+public struct ClientFaults: Sendable, Equatable {
+  /// Holes in the event sequence: the first gap at each cursor position. The events refused after it
+  /// while the cursor stays there belong to the same hole.
+  public var gaps: Int
+  /// The events those holes skipped: the event's sequence minus the cursor's, minus 1.
+  public var eventsMissed: Int
+  /// The first event of another epoch at each cursor position.
+  public var epochChanges: Int
+
+  public init(gaps: Int = 0, eventsMissed: Int = 0, epochChanges: Int = 0) {
+    self.gaps = gaps
+    self.eventsMissed = eventsMissed
+    self.epochChanges = epochChanges
+  }
 }
 
 public struct RequestOptions: Sendable {
@@ -23,6 +41,10 @@ public actor WorkspaceClient {
   private let lifecycleObserver: ClientLifecycleObserver?
   private var pending: [String: CheckedContinuation<ResponseEnvelope, any Error>] = [:]
   private var cursor = EventCursor()
+  private nonisolated let faultCounts = Mutex(ClientFaults())
+  /// Where the cursor stood when the last gap, and the last epoch change, was counted.
+  private var countedGapAt: EventCursor?
+  private var countedEpochChangeAt: EventCursor?
   private var counter = 0
   private var helloContinuations: [CheckedContinuation<HelloEnvelope, any Error>] = []
   private var hello: HelloEnvelope?
@@ -86,6 +108,10 @@ public actor WorkspaceClient {
   }
 
   public var currentCursor: EventCursor { cursor }
+
+  /// What has gone wrong with the event order, over this client's whole life. Read without suspending,
+  /// and already counted when `desync()` gives its signal.
+  public nonisolated var faults: ClientFaults { faultCounts.withLock { $0 } }
 
   /// Positions the cursor after a snapshot. A snapshot of the current epoch older than the events
   /// already delivered leaves it where it is: its caller may have awaited other reads after it while
@@ -230,11 +256,29 @@ public actor WorkspaceClient {
       case .duplicate:
         break
       case .gap:
+        countGap(before: event.sequence)
         for continuation in desyncContinuations.values { continuation.yield(.gap) }
       case .epochChanged:
+        countEpochChange()
         for continuation in desyncContinuations.values { continuation.yield(.epochChanged) }
       }
     }
+  }
+
+  private func countGap(before sequence: Int) {
+    guard countedGapAt != cursor else { return }
+    countedGapAt = cursor
+    let missed = sequence - cursor.sequence - 1
+    faultCounts.withLock {
+      $0.gaps += 1
+      $0.eventsMissed += missed
+    }
+  }
+
+  private func countEpochChange() {
+    guard countedEpochChangeAt != cursor else { return }
+    countedEpochChangeAt = cursor
+    faultCounts.withLock { $0.epochChanges += 1 }
   }
 
   private func handleClosed(error: Error?) {

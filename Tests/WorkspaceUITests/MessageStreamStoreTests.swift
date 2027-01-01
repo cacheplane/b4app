@@ -169,4 +169,29 @@ import WorkspaceProtocol
     tickers[1].fire()  // any stream's reveal
     #expect(store.revision == start + 3)
   }
+
+  /// What a turn's end shows at once is reported before it is shown, so the pace can be judged from use.
+  @Test func aTurnsEndReportsWhatWasNotYetShown() throws {
+    let ticker = ManualTicker()
+    let store = MessageStreamStore(pacing: .paced, makeTicker: { ticker })
+    var bursts: [Int] = []
+    store.onEndBurst = { bursts.append($0) }
+    store.append(String(repeating: "a", count: 24), to: "m1")
+    ticker.fire()
+    let shown = try #require(store.stream(for: "m1")?.shown.count)
+    try #require(shown > 0 && shown < 24)
+    store.turnFinished()
+    #expect(bursts == [24 - shown])
+    // Its other callers find no streams, and say nothing.
+    store.turnFinished()
+    #expect(bursts.count == 1)
+  }
+
+  @Test func anEndWithNothingHeldBackIsNoBurst() {
+    var bursts = 0
+    store.onEndBurst = { _ in bursts += 1 }  // the suite's store is immediate
+    store.append("Hello", to: "m1")
+    store.turnFinished()
+    #expect(bursts == 0)
+  }
 }
