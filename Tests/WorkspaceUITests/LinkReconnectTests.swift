@@ -96,4 +96,29 @@ private func thread(_ id: String) -> ConversationThread {
     #expect(transports.count == 1)
     #expect(model.link == .unavailable)
   }
+
+  /// A reconcile can outlive its connection: its answer says nothing of the new one.
+  @Test func aReconcileOfAReplacedConnectionIsDropped() async throws {
+    let first = ScriptedTransport()
+    let second = ScriptedTransport()
+    for transport in [first, second] { transport.set(threads: [thread("t")]) }
+    let transports = TransportQueue([first, second])
+    let model = WorkspaceModel(transportProvider: { try transports.next() })
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    first.script(.threadReconcile, [.hold])
+    let reconcile = Task { await model.reconcileThread(id: "t") }
+    try await waitUntil("the reconcile is out") { first.heldCount(.threadReconcile) == 1 }
+    // Unlike `reconnect()`, this leaves the old client open, so its answer still comes.
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    var old = thread("t")
+    old.title = "from the old connection"
+    let read = ThreadRead.Result(thread: old, turns: [], items: [], requests: [])
+    #expect(first.release(.threadReconcile, with: .result(try JSONValue(encoding: read))))
+    await reconcile.value
+    #expect(model.threads.first?.title == "t")
+    await first.close()
+    await model.disconnect()
+  }
 }

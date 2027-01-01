@@ -2582,7 +2582,7 @@ private struct AttentionDocument: Decodable {
     transport.release(method, with: .result(try JSONValue(encoding: read(thread("t1")))))
     try #require(reading != nil)
     await reading?.value
-    // Not judged by the rows: today the read removes the item, and the stale-read fix keeps it.
+    // Not judged by the rows: the item stands, and the read is counted all the same.
     #expect(model.inUse.faults.reads == 2 && model.inUse.faults.readsOvertaken == 1)
     await model.disconnect()
   }

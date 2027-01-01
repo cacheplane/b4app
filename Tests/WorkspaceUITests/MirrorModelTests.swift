@@ -1117,7 +1117,7 @@ extension MirrorModelTests {
     try await waitUntil("the live item") { older.ids == ["old-5", "old-6", "item-9"] }
     try older.answer(request.id, items: [Self.old(6), agent("the page's older copy")], next: 6)
     await page.value
-    await withKnownIssue("A3") { #expect(text() == "heard meanwhile") }
+    #expect(text() == "heard meanwhile")
     // A page asked for after it began is the newer one.
     try await dropMac(older)
     older.presence(online: true)
