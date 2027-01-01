@@ -457,6 +457,19 @@ async fn show_prints_project_usage_where_the_project_schema_is_installed(pool: P
         shown.json["projects"],
         json!({ "count": 3, "retainedBytes": 4096 })
     );
+
+    // An operator role without the grants still gets the rest of the account.
+    sqlx::query("REVOKE ALL ON SCHEMA b4projects FROM b4hub_app")
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    let withheld = run(&app, &SHOW).await.unwrap();
+    assert_eq!(
+        section(&withheld.text, "usage:")[2..],
+        ["  projects not readable by this role"]
+    );
+    assert_eq!(withheld.json["projects"], json!({ "readable": false }));
+    assert_eq!(withheld.json["username"], "ada");
 }
 
 #[sqlx::test(migrations = false)]

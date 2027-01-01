@@ -10,7 +10,7 @@ use b4hub_core::change::Change;
 use b4hub_core::hlc::Hlc;
 use b4hub_db::accounts::{self, Deletion, DeviceSpec, Identity, Principal, SealedAppleTokens};
 use b4hub_db::devices::{self, AuthedDevice, Platform};
-use b4hub_db::usage::ProjectUsage;
+use b4hub_db::usage::{ProjectTotals, ProjectUsage};
 use b4hub_db::{changes, usage, Db};
 use common::{enrolled, enrolled_in, insert, migrated, row, sum_row_bytes, update};
 use serde_json::{json, Value};
@@ -433,7 +433,7 @@ async fn project_usage_is_the_owners_own_and_absent_without_the_schema(pool: PgP
         let (app, org_id, user_id) = (app.clone(), who.org_id, who.user_id);
         async move { usage::project_usage(&app, org_id, user_id).await.unwrap() }
     };
-    assert_eq!(read(&ada).await, None);
+    assert_eq!(read(&ada).await, ProjectTotals::NotInstalled);
 
     install_project_usage(&admin).await;
     for (who, count, retained_bytes) in [(&ada, 3_i64, 4096_i64), (&eve, 5, 7)] {
@@ -451,6 +451,71 @@ async fn project_usage_is_the_owners_own_and_absent_without_the_schema(pool: PgP
             count,
             retained_bytes,
         };
-        assert_eq!(read(who).await, Some(expected));
+        assert_eq!(read(who).await, ProjectTotals::Known(expected));
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn project_usage_says_when_this_role_may_not_read_it(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = enrolled(&admin, &app, "ada").await;
+    install_project_usage(&admin).await;
+    let known = ProjectTotals::Known(ProjectUsage {
+        count: 0,
+        retained_bytes: 0,
+    });
+    // Neither right is enough alone.
+    for (change, expected) in [
+        (
+            "REVOKE USAGE ON SCHEMA b4projects",
+            ProjectTotals::NotReadable,
+        ),
+        (
+            "REVOKE SELECT ON b4projects.usage",
+            ProjectTotals::NotReadable,
+        ),
+        (
+            "GRANT USAGE ON SCHEMA b4projects",
+            ProjectTotals::NotReadable,
+        ),
+        ("GRANT SELECT ON b4projects.usage", known),
+    ] {
+        let to = if change.starts_with("GRANT") {
+            "TO"
+        } else {
+            "FROM"
+        };
+        sqlx::query(&format!("{change} {to} b4hub_app"))
+            .execute(&admin.pool)
+            .await
+            .unwrap();
+        let read = usage::project_usage(&app, ada.org_id, ada.user_id).await;
+        assert_eq!(read.unwrap(), expected, "{change}");
+    }
+    // A schema of that name without the table is not an install.
+    sqlx::raw_sql("DROP TABLE b4projects.usage; REVOKE USAGE ON SCHEMA b4projects FROM b4hub_app;")
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    let read = usage::project_usage(&app, ada.org_id, ada.user_id).await;
+    assert_eq!(read.unwrap(), ProjectTotals::NotInstalled);
+}
+
+/// The hand-made table above, and the one in `accounts_cli.rs`, stand in for the real one.
+#[test]
+fn the_project_usage_fixture_has_the_columns_of_the_real_table() {
+    let schema = include_str!("../../../../Preview/hub/schema.sql");
+    let (_, rest) = schema
+        .split_once("CREATE TABLE b4projects.usage (")
+        .expect("schema.sql makes the table");
+    let (body, _) = rest.split_once("\n);").unwrap();
+    let columns: Vec<&str> = body
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| !matches!(*name, "PRIMARY" | "--"))
+        .collect();
+    assert_eq!(
+        columns,
+        ["org_id", "owner_id", "project_count", "retained_bytes"]
+    );
 }

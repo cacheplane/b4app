@@ -3,7 +3,8 @@
 
 use b4hub_db::accounts::{self, IdentitySummary, Principal, Suspension};
 use b4hub_db::directory::{self, Account};
-use b4hub_db::{devices, entitlements, orgs, usage, Db};
+use b4hub_db::usage::{self, ProjectTotals};
+use b4hub_db::{devices, entitlements, orgs, Db};
 use clap::builder::RangedU64ValueParser;
 use clap::Subcommand;
 use serde_json::{json, Value};
@@ -364,8 +365,11 @@ async fn show(db: &Db, args: &AccountArgs) -> Result<Report, CliError> {
     let recounted = usage.recounted_at.as_deref().unwrap_or("never");
     let recounted = format!("recountedAt {recounted}");
     let owned = match &projects {
-        Some(p) => format!("projects {} · retainedBytes {}", p.count, p.retained_bytes),
-        None => "projects not installed".to_string(),
+        ProjectTotals::NotInstalled => "projects not installed".to_string(),
+        ProjectTotals::NotReadable => "projects not readable by this role".to_string(),
+        ProjectTotals::Known(p) => {
+            format!("projects {} · retainedBytes {}", p.count, p.retained_bytes)
+        }
     };
     push_section(&mut lines, "usage:", [stored, recounted, owned]);
     let values = effective
@@ -396,10 +400,14 @@ async fn show(db: &Db, args: &AccountArgs) -> Result<Report, CliError> {
                 "storedBytes": usage.stored_bytes,
                 "recountedAt": usage.recounted_at,
             },
-            "projects": projects.map(|p| json!({
-                "count": p.count,
-                "retainedBytes": p.retained_bytes,
-            })),
+            "projects": match projects {
+                ProjectTotals::NotInstalled => Value::Null,
+                ProjectTotals::NotReadable => json!({ "readable": false }),
+                ProjectTotals::Known(p) => json!({
+                    "count": p.count,
+                    "retainedBytes": p.retained_bytes,
+                }),
+            },
             "entitlements": effective
                 .iter()
                 .map(|e| value_json(e.key, e.allowance, e.source))

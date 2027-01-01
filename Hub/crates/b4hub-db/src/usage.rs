@@ -26,6 +26,17 @@ pub struct ProjectUsage {
     pub retained_bytes: i64,
 }
 
+/// What a read of the project server's totals found. Its schema (`Preview/hub/schema.sql`) is
+/// optional and not one of the hub's migrations, so neither the table nor the right to read it
+/// is a given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectTotals {
+    NotInstalled,
+    /// Installed, but this role may not use the schema or select from the table.
+    NotReadable,
+    Known(ProjectUsage),
+}
+
 /// A user whose recorded number a recount found wrong, and corrected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Drift {
@@ -63,15 +74,25 @@ pub async fn usage(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Usage> {
     })
 }
 
-/// What the project server holds for the user; zeros when it has recorded nothing, and `None` when
-/// its schema (`Preview/hub/schema.sql`, not one of the hub's migrations) is not installed.
-pub async fn project_usage(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Option<ProjectUsage>> {
+/// What the project server holds for the user; zeros when it has recorded nothing.
+pub async fn project_usage(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<ProjectTotals> {
     let mut tx = db.tenant_tx(org_id).await?;
-    let installed: bool = sqlx::query_scalar("SELECT to_regclass('b4projects.usage') IS NOT NULL")
-        .fetch_one(&mut *tx)
-        .await?;
-    if !installed {
-        return Ok(None);
+    // Found in the catalogs, which every role can read: `to_regclass` is an error, not null, for a
+    // role without USAGE on the schema.
+    let readable: Option<bool> = sqlx::query_scalar(
+        "SELECT has_schema_privilege(current_user, n.oid, 'USAGE') \
+            AND has_table_privilege(current_user, c.oid, 'SELECT') \
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = 'b4projects' AND c.relname = 'usage' AND c.relkind = 'r'",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if readable != Some(true) {
+        tx.commit().await?;
+        return Ok(match readable {
+            None => ProjectTotals::NotInstalled,
+            Some(_) => ProjectTotals::NotReadable,
+        });
     }
     let row: Option<(i64, i64)> = sqlx::query_as(
         "SELECT project_count, retained_bytes FROM b4projects.usage \
@@ -83,7 +104,7 @@ pub async fn project_usage(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Optio
     .await?;
     tx.commit().await?;
     let (count, retained_bytes) = row.unwrap_or((0, 0));
-    Ok(Some(ProjectUsage {
+    Ok(ProjectTotals::Known(ProjectUsage {
         count,
         retained_bytes,
     }))
