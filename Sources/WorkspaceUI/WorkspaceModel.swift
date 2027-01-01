@@ -736,8 +736,11 @@ public final class WorkspaceModel {
   /// Background page pushed.
   private var pendingBackgroundOpen = false
   /// The last ask to scroll the open transcript to a background task's launching step
-  /// (`revealInTranscript(_:)`); `TranscriptView` reacts to a change.
+  /// (`revealInTranscript(_:)`). It is never cleared, so its serial counts on; the transcripts are given it
+  /// only until one has answered it (`unansweredReveal`).
   public internal(set) var transcriptReveal: TranscriptReveal?
+  /// The newest serial a transcript has answered (`revealed(_:_:)`). Not observed: an answer draws nothing.
+  @ObservationIgnored var answeredReveal = 0
   /// Each Mac's presence by device id, from `host.presence`; only `MirrorTransport` emits it.
   public internal(set) var hostPresence: [String: HostPresence] = [:]
   /// Whether the hub has said, over the link there is now, which Macs are online. It says so once right

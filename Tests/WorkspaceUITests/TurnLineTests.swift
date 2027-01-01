@@ -274,7 +274,7 @@ import WorkspaceProtocol
   // MARK: Show in Transcript
 
   private func reveal(_ id: String, _ items: [DisplayItem], turn: Turn = F.ended()) -> Set<String>? {
-    DenseTranscript.reveal(itemId: id, items: F.numbered(items), turns: [turn], form: .card)?.groups
+    DenseTranscript.reveal(itemId: id, items: F.numbered(items), turns: [turn], form: .card).row?.groups
   }
 
   @Test func aCommandIsRevealedInItsStep() throws {
@@ -291,7 +291,9 @@ import WorkspaceProtocol
     #expect(open == ["t1", F.stepId(1), "a1"])
     #expect(F.ids(F.entries([F.ended()], agents, open: open)).contains("c1"))
     // The card shows its own turn's.
-    #expect(reveal("c1", F.working, turn: F.turn()) == nil)
+    #expect(
+      DenseTranscript.reveal(itemId: "c1", items: F.numbered(F.working), turns: [F.turn()], form: .card)
+        == .card)
   }
 
   // MARK: A usage limit's end

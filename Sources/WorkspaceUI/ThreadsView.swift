@@ -180,8 +180,8 @@ struct ThreadDetailView: View {
     TranscriptView(
       detail: detail, streams: model.streams, pending: model.pendingMessage(for: thread.id),
       pendingStatus: model.sendStatus(for: thread.id), sent: model.ownSends(in: thread.id),
-      reveal: model.transcriptReveal, older: model.olderHistory, historyIsEmpty: model.historyIsEmpty,
-      card: card(detail))
+      reveal: model.unansweredReveal, revealed: model.revealed, older: model.olderHistory,
+      historyIsEmpty: model.historyIsEmpty, card: card(detail))
   }
 
   private func card(_ detail: ThreadDetail) -> CardTranscript? {
