@@ -260,6 +260,74 @@
       await model.disconnect()
     }
 
+    /// Commands whose outputs are of very different heights.
+    private static let unequal = zip(["c1", "c2", "c3", "c4"], [1, 30, 3, 1]).map { id, lines in
+      var item = F.runs(id)
+      item.payload = F.payload(
+        item.payload,
+        with: [
+          "cwd": "/Users/me/project",
+          "output": .string((1...lines).map { "Line \($0) of \(id)" }.joined(separator: "\n")),
+        ])
+      return item
+    }
+
+    /// Every step's row is as tall as it was closed, and none is over another or over an output.
+    private func expectWholeRows(_ screen: HostedScreen, _ height: CGFloat) {
+      let rows = frames(screen, "step-row")
+      #expect(rows.count == 4 && rows.allSatisfy { abs($0.height - height) < 1 }, "\(height): \(rows)")
+      let drawn = (rows + frames(screen, "step-output")).sorted { $0.midY < $1.midY }
+      #expect(zip(drawn, drawn.dropFirst()).allSatisfy { $0.maxY <= $1.minY + 1 }, "\(drawn)")
+    }
+
+    /// A long output takes no height from the rows around it, its own command's included.
+    @Test func openedCommandsInALineKeepTheirRows() async throws {
+      let model = try await model([F.ended()], [F.user()] + Self.unequal + [F.says("reply")])
+      let screen = try await screen(model, height: 900)
+      defer { screen.close() }
+      try await screen.until("the line") { screen.has("turn-line") }
+      let line = try #require(frame(screen, "turn-line"))
+      screen.click(at: CGPoint(x: line.minX + 40, y: line.midY))
+      try await screen.until("its commands") { frames(screen, "step-row").count == 4 }
+      let closed = try #require(frames(screen, "step-row").first).height
+      #expect(closed > 10)
+      // One open among closed rows, then a second, shorter one under it.
+      for (index, open) in [(1, 1), (2, 2)] {
+        let row = frames(screen, "step-row")[index]
+        screen.click(at: CGPoint(x: row.midX, y: row.midY))
+        try await screen.until("output \(open)") { frames(screen, "step-output").count == open }
+        try await Task.sleep(for: .milliseconds(150))
+        expectWholeRows(screen, closed)
+      }
+      await model.disconnect()
+    }
+
+    /// The same in the card of a running turn, which scrolls and grows no taller than half the room.
+    @Test func openedCommandsInTheCardKeepTheirRowsAndItsCap() async throws {
+      let items =
+        [F.user()] + Self.unequal + [F.runs("now", "sleep 9", status: "inProgress")]
+      let model = try await model([F.turn()], items)
+      let screen = try await screen(model, height: WindowColumns.minimumWindow.height)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("card-doing") }
+      model.transcriptReveal = TranscriptReveal(threadId: "t1", itemId: "c2", serial: 1)
+      try await screen.until("its commands") { frames(screen, "step-row").count == 4 }
+      try await Task.sleep(for: .milliseconds(700))
+      let closed = try #require(frames(screen, "step-row").first).height
+      #expect(closed > 10)
+      let row = frames(screen, "step-row")[1]
+      screen.click(at: CGPoint(x: row.midX, y: row.midY))
+      try await screen.until("its output") { frames(screen, "step-output").count == 1 }
+      try await Task.sleep(for: .milliseconds(700))
+      expectWholeRows(screen, closed)
+      let card = try #require(frame(screen, "turn-card"))
+      let transcript = try #require(frame(screen, "transcript"))
+      let output = try #require(frame(screen, "step-output"))
+      #expect(output.height > card.height, "The output is too short to test the cap: \(output) \(card)")
+      #expect(card.height <= (card.height + transcript.height) / 2 + LLA.Space.s, "\(card) \(transcript)")
+      await model.disconnect()
+    }
+
     /// What a line opens to below the view is brought into it, and the line never goes over the top.
     @Test(arguments: [(4, 500), (4, 400), (40, 500), (40, 620)] as [(Int, CGFloat)])
     func openingALineShowsWhatItOpensTo(commands: Int, height: CGFloat) async throws {
