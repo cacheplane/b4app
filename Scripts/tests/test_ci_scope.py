@@ -32,6 +32,11 @@ class ScopeTests(unittest.TestCase):
             ("Tests/iOSLayoutOther/File.swift", {"apple", "apps", "layout"}),
             ("Tests/Fixtures/sync/relay.json", self.all_jobs),
             ("Package.swift", {"apple", "apps", "layout"}),
+            ("Scripts/test-swift.sh", {"apple"}), ("Scripts/tests/test_swift_batches.py", set()),
+            ("Scripts/ci_database_batch.py", set()), ("Scripts/tests/test_ci_database_batch.py", set()),
+            ("Scripts/ci_timings.py", set()), ("Scripts/tests/test_ci_timings.py", set()),
+            ("Scripts/ci_compare.py", set()), ("Scripts/tests/test_ci_compare.py", set()),
+            ("Scripts/ci_timings.py.bak", self.all_jobs), ("Scripts/ci_resources.py", self.all_jobs),
             ("Scripts/ci_scope.py", self.all_jobs), (".github/workflows/ci.yml", self.all_jobs),
             ("Hubris/x", self.all_jobs), ("docs", self.all_jobs), ("Hub/../Sources/x", self.all_jobs),
             ("/Hub/x", self.all_jobs), ("Tests/Other/x", {"apple", "apps", "layout"}),
@@ -56,6 +61,10 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(scope(files + ["Hub/Cargo.lock"]), {"apple", "layout", "hub"})
 
     def test_a_rename_or_multiple_queued_changes_take_the_union(self):
+        self.assertEqual(scope(["Scripts/test-swift.sh", "Tests/iOSLayout/Harness/App.swift"]),
+                         {"apple", "layout"})
+        self.assertEqual(scope(["Scripts/ci_compare.py", "Sources/Coordinator/Router.swift"]),
+                         {"apple", "apps"})
         self.assertEqual(scope(["Hub/lib.rs", "Sources/WorkspaceUI/x.swift", "Tests/B4Runtime/x"]),
                          self.all_jobs)
         self.assertEqual(scope(["docs/x", "Sources/WorkspaceUI/x.swift"]), {"apple", "apps", "layout"})

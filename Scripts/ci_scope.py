@@ -26,6 +26,16 @@ def jobs_for(path):
     # Only the always-on lint job runs the record validator and its Bats tests.
     if path in ("Scripts/docs-index.sh", "Scripts/check_docs.py", "Scripts/tests/docs-index.bats"):
         return set()
+    # The timing reports read downloaded results. Lint runs their tests and
+    # the Swift driver's recording harness. Only the package job runs the driver.
+    if path in (
+        "Scripts/ci_timings.py", "Scripts/ci_compare.py", "Scripts/ci_database_batch.py",
+        "Scripts/tests/test_ci_timings.py", "Scripts/tests/test_ci_compare.py",
+        "Scripts/tests/test_ci_database_batch.py", "Scripts/tests/test_swift_batches.py",
+    ):
+        return set()
+    if path == "Scripts/test-swift.sh":
+        return {"apple"}
     if path.startswith("Hub/"):
         return {"hub"}
     if path.startswith("Tests/Fixtures/"):

@@ -14,8 +14,17 @@
         SidebarView(model: model).frame(width: width).environment(SidebarPeek()),
         size: CGSize(width: width, height: 500), scale: scale)
       screen.window.appearance = NSAppearance(named: .aqua)
-      let whole = ["new-thread-toolbar", "view-options", "sidebar-tile-needYou", "profile-button"]
+      let faces = ["new-thread-toolbar", "view-options", "sidebar-tile-needYou"]
+      let whole = faces + ["profile-button"]
       try await screen.until("the sidebar") { whole.allSatisfy(screen.has) }
+      // The real pointer can start over one of the fills we sample. Our synthetic pointer
+      // sends an exit only for areas it entered, so visit each before resting in the gap.
+      for id in faces {
+        let frame = try screen.place(id)
+        screen.move(to: CGPoint(x: frame.midX, y: frame.midY))
+      }
+      screen.move(to: CGPoint(x: width / 2, y: 36))
+      screen.window.host.layoutSubtreeIfNeeded()
       return screen
     }
 

@@ -97,14 +97,14 @@ name_skipped() {
   python3 Scripts/ios_layout_results.py "$1" || true
 }
 
-# On a full parallel build the app Mac can take about 21 minutes of the layout
+# On a full parallel build the app Mac can take about 23 minutes of the layout
 # suite. Select and exclude the same classes so new classes run by default.
 case "${B4APP_LAYOUT_PART:-all}" in
   all) ;;
   apps|rest)
     flag=-only-testing
     if [ "$B4APP_LAYOUT_PART" = rest ]; then flag=-skip-testing; fi
-    for suite in BackgroundPageTests GlassComposerTests TabSwipeTests; do
+    for suite in BackgroundPageTests BannerLayoutTests DeviceLayoutTests GlassComposerTests TabSwipeTests; do
       set -- "$flag:WorkspaceLayoutTests/$suite" "$@"
     done
     ;;

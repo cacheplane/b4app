@@ -6,7 +6,7 @@ The audit found 6,662 declarations on `ea64f132`. Each parameterized function co
 
 | Decision | Baseline declarations | Disposition |
 | --- | ---: | --- |
-| Keep | 6,610 | Preserve distinct inputs, observable outcomes, independent fixtures and compatibility checks. Repair eight flaky scenarios in place. |
+| Keep | 6,610 | Preserve distinct inputs, observable outcomes, independent fixtures and compatibility checks. Repair ten flaky scenarios in place. |
 | Trim | 28 | Remove redundant assertions and report two opt-in picture generators as skipped when disabled. |
 | Delete | 24 | Retire duplicates and checks of types, fixtures or old features. |
 | Added | 1 | Exercise the layout gate with both worker and step failures. |
@@ -23,18 +23,20 @@ The net change is 23 fewer declarations, leaving 6,639 on the measured tree. The
 
 Ten repetitions on a shared Mac, run serially by family before changing the tested code. Each total adds the nth run of each family. Build-only preparation and measured database maintenance are excluded. The Swift driver ran the CI batches plus parser and colouring timing tests. The other commands covered Hub and Preview Rust, Preview and runtime JavaScript, script and hosted Python, hosted Mac and tag scripts, Bats, Helm, both mock Terraform suites, desktop recovery, iOS layout, and the standalone status phone harness. Paid live sessions, signing, deployments and cluster provisioning were outside this exercise.
 
-| Family | Median before | Failed before | First run after |
-| --- | ---: | ---: | ---: |
-| Swift package including timings | 14m55s | 5/10 | 18m17s |
-| Hub | 4m02s | 0/10 | 2m30s |
-| Desktop recovery | 4m45s | 7/10 | 6m07s |
-| iOS layout | 35m44s | 3/10 | 50m33s |
-| Standalone status phone | 1m47s | 0/10 | 5m42s |
-| Other eleven families | 3m48s | 0/10 | 3m22s |
-| First fifteen without the standalone phone | 63m54s | 9/10 | 80m49s |
-| All sixteen | 65m54s | 9/10 | 86m30s |
+| Family | Median before | Failed before | First run after | Second run after |
+| --- | ---: | ---: | ---: | ---: |
+| Swift package including timings | 14m55s | 5/10 | 18m17s | 28m05s |
+| Hub | 4m02s | 0/10 | 2m30s | 4m40s |
+| Desktop recovery | 4m45s | 7/10 | 6m07s | 7m26s |
+| iOS layout | 35m44s | 3/10 | 50m33s | 46m46s |
+| Standalone status phone | 1m47s | 0/10 | 5m42s | 1m47s |
+| Other eleven families | 3m48s | 0/10 | 3m22s | 5m35s |
+| First fifteen without the standalone phone | 63m54s | 9/10 | 80m49s | 92m33s |
+| All sixteen | 65m54s | 9/10 | 86m30s | 94m20s |
 
-The measured post-change pass was slower. The shared machine's one-minute load average rose above 400 during the layout run. This comparison cannot isolate a speed difference caused by the patch. The desktop and phone alert regressions each passed ten targeted repetitions, then both passed again in their full suites. All Swift batches passed. The layout run passed 134 of 135 tests. Its recording showed two identical drags at large text that never scrolled. The subsequent test change varies the second drag when the first leaves the list stationary. The two-drag limit and every command's visibility check remain. Retesting time is outside the table. See the PR for the hosted rerun and focused results.
+Both measured post-change passes were slower. The shared machine's one-minute load average rose above 400 during the layout run. This comparison cannot isolate a speed difference caused by the patch. The desktop and phone alert regressions each passed ten targeted repetitions, then both passed again in their full suites. In the first pass all Swift batches passed. The layout run passed 134 of 135 tests. Its recording showed two identical drags at large text that never scrolled. The subsequent test change varies the second drag when the first leaves the list stationary. The two-drag limit and every command's visibility check remain. Retesting time is outside the table. Both slash list journeys then passed in five consecutive runs each.
+
+In the second pass Xcode recorded 135 layout tests passed with no skips. Editing the wrapper while its shell was waiting for Xcode caused a nonzero exit after the summary. This run counts as failed. The one Swift failure was a hover tint in the sidebar grid test. Injecting the hover reproduced the same two darker samples at 220, 240 and 400 pt. Moving directly into the gap left them dark. Entering each sampled control and then moving to the gap cleared all three cases. Sampling a point just outside the fill instead of the edge still failed at all three widths. Both sidebar suites passed all 39 tests. The grid and hover tests also passed five times each in fresh processes. The PR gives the subsequent full results with the files held fixed.
 
 - Seven additional desktop starts failed to enter UI automation and produced no useful test run. The ten desktop runs in the table all reached the suite.
 - On repetition ten the relay size test exceeded its one-minute limit under heavy host contention. Its child was waiting for a manual clock when the test exited. After 30 minutes without progress the stuck process was stopped. The timing batch ran and the entire interrupted batch was rechecked unchanged. The total includes time lost to the stall and excludes the separate recheck. The stall counts as a failure.
@@ -59,7 +61,21 @@ For a comparable recent wall time, use every successful first attempt since Dece
 
 The 13 run IDs were 53070456003, 53068731764, 53059212531, 53041554874, 53036191017, 53022331184, 53014926306, 53003156555, 52903000577, 52899944286, 52891873342, 52885996387 and 52879023206.
 
-The result bundles for [53022331184](https://github.com/cacheplane/b4app/actions/runs/53022331184), [53041554874](https://github.com/cacheplane/b4app/actions/runs/53041554874) and [53070456003](https://github.com/cacheplane/b4app/actions/runs/53070456003) gave median class times of 659 s for Background, 481 s for the glass composer and 111 s for tab swipes. These classes move to the existing app Mac on a full parallel run. Each Mac builds the harness, so this trades some runner minutes for lower wall time. The PR description records the resulting hosted measurements.
+The result bundles for [53022331184](https://github.com/cacheplane/b4app/actions/runs/53022331184), [53041554874](https://github.com/cacheplane/b4app/actions/runs/53041554874) and [53070456003](https://github.com/cacheplane/b4app/actions/runs/53070456003) gave median class times of 659 s for Background, 481 s for the glass composer and 111 s for tab swipes. The first split moved these classes to the existing app Mac. Both Macs now build the harness.
+
+### Measuring and adjusting the split
+
+[The first full PR run](https://github.com/cacheplane/b4app/actions/runs/53184548101) passed in **108m08s**. The longest Mac execution fell by 17m43s, but assignment delays put the package job last. Its gate finished five seconds after the worker. The two Xcode result bundles contained exactly the same 135 test IDs as the unsplit local run. All passed with no duplicate IDs, skipped tests or retries.
+
+| Worker | Waiting for a runner | Execution | Layout tests |
+| --- | ---: | ---: | ---: |
+| App builds | 12m21s | 31m49s | 46 |
+| iOS layout | 44m13s | 49m14s | 89 |
+| Swift package | 75m09s | 32m20s | — |
+
+Moving the banner and device classes to the app Mac takes another 195 s off the layout Mac in that sample. Across the three earlier bundles and this run, the median of the longer predicted job fell from 46m22s to 44m25s. This estimate transfers each class's observed time unchanged and charges both jobs the full layout overhead on the earlier runs. The PR description gives the subsequent hosted measurement.
+
+To avoid unnecessary assignments, the Swift driver now selects the package Mac alone. Lint always exercises the recording harness and the tools that analyze CI timings. The scope rules use exact filenames and take the union for mixed changes. Replaying the 279 first-parent changes on main during the same 30 days as individual PR diffs would have avoided six layout jobs, five app jobs and two package jobs across seven changes. Assignment times for the remaining jobs depend on GitHub capacity. Main still runs every suite.
 
 ### Good tests
 
