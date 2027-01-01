@@ -83,7 +83,9 @@ private struct CardRevealLayout: Layout {
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
     guard let subview = subviews.first else { return }
     if fraction >= 1 {
-      subview.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+      // As it was measured. Its own height instead would have a stack inside share it out again, and a long
+      // output take it from its command's row; no height at all would take the card's cap off.
+      subview.place(at: bounds.origin, proposal: proposal)
       return
     }
     let whole = ProposedViewSize(width: bounds.width, height: nil)
