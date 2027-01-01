@@ -160,6 +160,8 @@ out/ipa/Payload/Agent Workspace.app/Agent Workspace
 archive/dSYMs/Agent Workspace.app.dSYM
 out/ipa/Payload/Agent Workspace.app/PlugIns/B4App-iOSWidget.appex/B4App-iOSWidget
 archive/dSYMs/B4App-iOSWidget.appex.dSYM" ]
+  # After the dry run's exit, so that a dry run pushes no shipped build's symbols out.
+  [ "$(line upload-ios.sh 'not uploaded.')" -lt "$(line upload-ios.sh 'keep_symbols "$FLAVOR-ios"')" ]
   [ "$(line upload-ios.sh 'keep_symbols "$FLAVOR-ios"')" -lt "$(line upload-ios.sh 'altool --upload-app')" ]
   grep -qFx '. ./Scripts/package-dist.sh' "$BATS_TEST_DIRNAME/../upload-ios.sh"
 }

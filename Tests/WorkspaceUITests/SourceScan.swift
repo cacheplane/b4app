@@ -8,7 +8,8 @@ enum SourceScan {
     .deletingLastPathComponent()
 
   /// Every Swift file under a directory of the checkout, by its path from the root. A comment's line (`//`)
-  /// is emptied, not removed, so the lines keep their numbers.
+  /// is emptied, not removed, so the lines keep their numbers. A directory with no Swift file is an error, so
+  /// that a rule never passes because nothing was read.
   static func code(in directory: String) throws -> [String: String] {
     let files = try #require(
       FileManager.default.enumerator(atPath: root.appendingPathComponent(directory).path))
@@ -20,6 +21,7 @@ enum SourceScan {
         .map { $0.drop(while: \.isWhitespace).hasPrefix("//") ? "" : $0 }
         .joined(separator: "\n")
     }
+    try #require(!code.isEmpty, "No Swift files under \(directory)")
     return code
   }
 

@@ -10,10 +10,13 @@ import Testing
           .filter { try !SourceScan.matches(of: word, in: $0.value).isEmpty }.map(\.key)
       }.sorted()
     }
-    #expect(try files(naming: "repeatForever") == [])
+    // Read before each check, so that a failure names the files.
+    let endless = try files(naming: "repeatForever")
+    #expect(endless == [])
     // The control: the scan reads the files where such motion belongs.
+    let coreAnimation = try files(naming: "CABasicAnimation")
     #expect(
-      try files(naming: "CABasicAnimation") == [
+      coreAnimation == [
         "Sources/WorkspaceUI/Theme/BreathingLight.swift", "Sources/WorkspaceUI/Theme/LayerMotion.swift",
       ])
   }
