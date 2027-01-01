@@ -145,7 +145,9 @@ extension SessionService {
   }
 
   /// Never share an observer between accounts, credential revisions or native threads.
-  func observeProtocolConversation(_ thread: ConversationThread) async throws -> ProtocolConversation {
+  func observeProtocolConversation(
+    _ thread: ConversationThread, reconcileOnOpen: Bool = true
+  ) async throws -> ProtocolConversation {
     let key = Data(thread.id.utf8)
     guard let connection = try db.connection(id: thread.connectionId), thread.userDeletedAt == nil else {
       throw Self.recoveryRefusal
@@ -172,7 +174,7 @@ extension SessionService {
         defer { refresh.cancel() }
         try? await observeStagedProtocolThread(
           connectionId: connection.id, threadId: thread.id, coverage: coverage, via: conversation.link,
-          conversation: conversation)
+          conversation: conversation, reconcileOnOpen: reconcileOnOpen)
       }
       protocolConversations[key] = (conversation, task)
     }
@@ -204,12 +206,12 @@ extension SessionService {
   }
 
   /// Only the account-bound conversation can supply a validated target to the receipt writer.
-  struct StopTarget {
+  struct VerifiedSnapshot {
     let thread: UUID
     let image: AgentProtocol.Recovery
-    let deadline: TimeInterval
+    let deadline: TimeInterval?
 
-    fileprivate init(thread: UUID, image: AgentProtocol.Recovery, deadline: TimeInterval) {
+    fileprivate init(thread: UUID, image: AgentProtocol.Recovery, deadline: TimeInterval? = nil) {
       self.thread = thread
       self.image = image
       self.deadline = deadline
@@ -287,7 +289,7 @@ extension SessionService {
       }
       image = fresh
     }
-    let target = StopTarget(thread: native, image: image, deadline: deadline)
+    let target = VerifiedSnapshot(thread: native, image: image, deadline: deadline)
     guard try db.activeTurn(threadId: thread.id)?.id == active.id,
       image.generation.rawValue == generation, image.maintenance == nil,
       let turn = image.turn, turn.turnID.rawValue.uuidString.lowercased() == root,
@@ -301,14 +303,14 @@ extension SessionService {
         try db.activeTurn(threadId: thread.id)?.id == active.id
       {
         _ = try await checkStagedProtocolOperation(
-          current.thread.projection, id: submission, via: link, stopTarget: target)
+          current.thread.projection, id: submission, via: link, verifiedSnapshot: target)
       }
       guard let saved = try db.turn(id: active.id), saved.status == .terminal else { throw changed }
       return TurnSend.Result(turn: saved)
     }
     let result = try await stagedProtocolOperation(
       current.thread.projection, id: id, action: .stop(run: run.runID.rawValue), attempt: .submit,
-      via: link, stopTarget: target)
+      via: link, verifiedSnapshot: target)
     guard result.status == .stopping, let saved = try db.turn(id: active.id) else {
       throw WorkspaceError(
         .cancellationUnconfirmed, "Refresh this thread to check whether the turn stopped.",
@@ -400,7 +402,9 @@ extension SessionService {
 
   func reconcileProtocolConversation(_ thread: ConversationThread) async throws {
     closeProtocolConversation(Data(thread.id.utf8))
-    let owner = try await observeProtocolConversation(thread)
+    // This caller owns the first receipt check. Starting a second one in the observer
+    // would race the same operation while a permission is still pending.
+    let owner = try await observeProtocolConversation(thread, reconcileOnOpen: false)
     guard let image = owner.image else { throw Self.recoveryRefusal }
     try await reconcileProtocolReceipts(image, via: owner)
   }
@@ -412,7 +416,15 @@ extension SessionService {
     let state = image.thread.projection
     let thread = state.precondition.owner.threadId
     if let turn = try db.activeTurn(threadId: thread), let id = UUID(uuidString: turn.operationId) {
-      _ = try await checkStagedProtocolOperation(state, id: id, via: owner.link)
+      let snapshot: VerifiedSnapshot?
+      if let recovery = image.recovery, recovery.run?.phase == .settled,
+        let native = UUID(uuidString: state.precondition.owner.nativeThreadId)
+      {
+        snapshot = VerifiedSnapshot(thread: native, image: recovery)
+      } else {
+        snapshot = nil
+      }
+      _ = try await checkStagedProtocolOperation(state, id: id, via: owner.link, verifiedSnapshot: snapshot)
     }
     let pending = try db.unresolvedProtocolAnswers(state.precondition, admission: state.admission)
     for id in pending {

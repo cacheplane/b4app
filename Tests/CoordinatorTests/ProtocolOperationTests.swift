@@ -187,7 +187,9 @@ enum ProtocolOperationTests {
     #expect(stopping.turn.status == .stopping && stopping.turn.outcome == nil)
     // Only now can that read find the end, and write it.
     #expect(try revision() == before)
-    await peer.setHead(.running)
+    // Only the first settled Thread read succeeds. The matching Run receipt is
+    // available, even if an immediate second full transcript read would fail.
+    await peer.allowOneFinalSnapshot()
     // The peer completes normally but never emits the final lifecycle event.
     // Leave the original subscription open, with no thread read or manual reconcile.
     let deadline = ContinuousClock.now + .seconds(9)
@@ -196,6 +198,7 @@ enum ProtocolOperationTests {
     }
     let completed = try #require(try scope.database.turn(operationId: operation))
     #expect(completed.outcome == .completed)
+    #expect(await peer.finalSnapshots == 1)
     let replies = try scope.database.displayItems(threadId: id).filter { $0.role == .assistant }
     #expect(replies.map { $0.payload["text"]?.stringValue } == ["complete reply"])
     let creation = UUID().uuidString.lowercased()
@@ -676,6 +679,14 @@ private actor OperationPeer: ProtocolRecoveryTransport {
 
   func setHead(_ head: Head) { self.head = head }
 
+  private var limitFinalReads = false
+  private(set) var finalSnapshots = 0
+
+  func allowOneFinalSnapshot() {
+    head = .running
+    limitFinalReads = true
+  }
+
   private var endedUnannounced = false
   private(set) var refusedReads: [any Error] = []
   private var refusedRuns = 0
@@ -837,6 +848,10 @@ private actor OperationPeer: ProtocolRecoveryTransport {
     if let refuseRead, outageOwner?.image == nil {
       self.refuseRead = nil
       throw refuseRead
+    }
+    if limitFinalReads && id == creations.first && !cancelled.isEmpty {
+      finalSnapshots += 1
+      guard finalSnapshots == 1 else { throw AgentProtocolTransportError.http(status: 503) }
     }
     guard head != .unreadable else { throw AgentProtocolTransportError.invalidResponse }
     let generation = head == .stale ? UUID().uuidString.lowercased() : self.generation

@@ -63,7 +63,7 @@
       switch request.ask {
       case .command(let command): code(command, id: "card-command")
       case .tool(let given): if let given { code(given, id: "card-input") }
-      case .plan(let plan): CardPlan(text: plan)
+      case .plan(let plan): CardPlan(text: plan, thread: source?.threadId ?? "")
       case .files(let files):
         VStack(alignment: .leading, spacing: 0) {
           ForEach(Array(files.enumerated()), id: \.offset) { index, file in
@@ -148,20 +148,24 @@
   /// A plan to go ahead with: the agent's own words, whole.
   private struct CardPlan: View {
     let text: String
+    let thread: String
     @State private var memo = Memo()
 
     /// Parsed once, not each time the card is drawn.
     private final class Memo {
       private var text: String?
       private var document = MarkdownDocument()
-      func document(of text: String) -> MarkdownDocument {
-        if self.text != text { (self.text, document) = (text, MarkdownParser.parse(text)) }
+      func document(of text: String, in thread: String) -> MarkdownDocument {
+        if self.text != text {
+          RenderWork.note(.parses, in: thread)
+          (self.text, document) = (text, MarkdownParser.parse(text))
+        }
         return document
       }
     }
 
     var body: some View {
-      MarkdownText(document: memo.document(of: text), streaming: false)
+      MarkdownText(document: memo.document(of: text, in: thread), streaming: false, thread: thread)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("card-plan")
     }

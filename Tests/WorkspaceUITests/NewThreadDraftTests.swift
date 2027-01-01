@@ -97,10 +97,10 @@ enum Phone {
   static func macModel(
     _ transport: ScriptedTransport, preferences: InMemoryPreferences = InMemoryPreferences(),
     threads: [ConversationThread] = [], connections: [Connection] = macConnections,
-    environments: [WorkEnvironment] = macEnvironments
+    environments: [WorkEnvironment] = macEnvironments, streams: MessageStreamStore = MessageStreamStore()
   ) async throws -> WorkspaceModel {
     transport.set(connections: connections, threads: threads, environments: environments)
-    let model = WorkspaceModel(transportProvider: { transport })
+    let model = WorkspaceModel(transportProvider: { transport }, streams: streams)
     model.preferences = preferences
     model.connect()
     try #require(await model.settledLink() == .ready)
