@@ -134,7 +134,13 @@ private struct Maker {
   /// Plain words of exactly `count` characters.
   private mutating func text(_ count: Int) -> String {
     var text = word()
-    while text.count < count { text += " " + word() }
+    // Kept as it grows: counting the whole text for each word would be quadratic.
+    var length = text.count
+    while length < count {
+      let next = word()
+      text += " " + next
+      length += 1 + next.count
+    }
     text = String(text.prefix(count))
     // Cut at a space, it would end in one.
     if text.last == " " { text = text.dropLast() + "s" }

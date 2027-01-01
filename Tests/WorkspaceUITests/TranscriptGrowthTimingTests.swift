@@ -9,9 +9,13 @@ import WorkspaceProtocol
 /// fastest of each: linear work gives a ratio of about 16 and quadratic work about 256. Time is the calling
 /// thread's CPU time, as in `ParserTimingTests`. No absolute bound is asserted.
 ///
+/// A text ratio is well under 16, because most of the work does not depend on the texts' length: its limit
+/// catches only strongly super-linear growth.
+///
 /// Run only when `B4APP_TIMING` is set, alone in a process (CI's Test step does). A rule that takes under a
 /// millisecond at n runs several times inside the clock (`repeats`). `B4APP_TIMING_DIR=<dir>`
-/// also writes each test's numbers to `<dir>/transcript-growth-<test>.json`.
+/// also writes each test's numbers to `<dir>/transcript-growth-<test>.json`, where `shortMs` and `longMs` are
+/// totals over the rule's repeats.
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["B4APP_TIMING"] != nil))
 struct TranscriptGrowthTimingTests {
   enum Rule: String, CaseIterable { case line, card, workCard }

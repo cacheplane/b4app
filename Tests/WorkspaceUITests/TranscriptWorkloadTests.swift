@@ -50,7 +50,31 @@ extension ThreadDetail {
       #expect(made.detail.items.count == items)
     }
     let texts = made(.tools).detail.items.filter { $0.role == .assistant }.dropLast()
+    #expect(texts.count == 3)
     #expect(texts.allSatisfy { $0.payload["text"]?.stringValue?.count == 200 })
+  }
+
+  /// The last reply streams in parts, a new command runs to its end, and the reply and its turn end.
+  @Test func theEventsFollowTheirContract() throws {
+    let workload = made(.tools)
+    let kinds =
+      Array(repeating: EventKind.messageDelta, count: 24) + Array(repeating: .toolStarted, count: 4)
+      + [.toolCompleted, .messageCompleted, .turnFinished]
+    #expect(workload.events.map(\.kind) == kinds)
+
+    func row(_ kind: EventKind) throws -> DisplayItem {
+      let event = try #require(workload.events.first { $0.kind == kind })
+      return try #require(event.payload["displayItem"]).decode(DisplayItem.self)
+    }
+    let deltas = workload.events.filter { $0.kind == .messageDelta }
+      .compactMap { $0.payload["delta"]?.stringValue }
+    #expect(deltas.count == 24)
+    #expect(try row(.messageCompleted).payload["text"]?.stringValue == deltas.joined())
+
+    let turn = try #require(workload.detail.turns.last)
+    let highest = try #require(
+      workload.detail.items.filter { $0.turnId == turn.id }.map(\.sequence).max())
+    #expect(try row(.toolStarted).sequence == highest + 1)
   }
 
   @Test(arguments: TranscriptWorkload.Mix.allCases)
