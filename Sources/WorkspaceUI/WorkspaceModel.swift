@@ -782,6 +782,9 @@ public final class WorkspaceModel {
   /// Threads with a `thread.read` already scheduled; further events inside the window join it.
   // internal for tests
   @ObservationIgnored var refetchTasks: [String: Task<Void, Never>] = [:]
+  /// The reads of a thread that are out, by the order they were asked for (`WorkspaceModel+ThreadReads.swift`).
+  @ObservationIgnored var threadReadsOut: [Int: ThreadReadOut] = [:]
+  @ObservationIgnored var threadReadCount = 0
   @ObservationIgnored private var deferredDetailRefresh: String?
   private enum RefetchPhase { case reading, changedDuringRead }
   @ObservationIgnored private var refetchPhase: [String: RefetchPhase] = [:]
@@ -1637,9 +1640,11 @@ public final class WorkspaceModel {
     requestTargetRevisions[id, default: 0] += 1
     let requestRevision = requestTargetRevisions[id, default: 0]
     let markerAtStart = actionThread(id: id)?.readTurnId
+    let asked = beginThreadRead(of: id)
+    defer { endThreadRead(asked) }
     do {
       let ready = prepared?.activate(id: id)
-      let read: ThreadRead.Result
+      var read: ThreadRead.Result
       if let ready {
         read = ready.read
       } else {
@@ -1685,6 +1690,7 @@ public final class WorkspaceModel {
       guard !deletedThreadIds.contains(id), read.thread.id == id, read.thread.userDeletedAt == nil else {
         return true
       }
+      read = upToDate(read, asked: asked)
       let requests = projectRequests(read, revision: requestRevision)
       let thread = mergingReadMarker(read.thread, markerAtStart: markerAtStart)
       let next = ThreadDetail(
@@ -1790,15 +1796,18 @@ public final class WorkspaceModel {
     let generation = accountGeneration
     requestTargetRevisions[id, default: 0] += 1
     let requestRevision = requestTargetRevisions[id, default: 0]
+    let asked = beginThreadRead(of: id)
+    defer { endThreadRead(asked) }
     let read: ThreadRead.Result? = await perform {
       try await $0.request(
         ThreadReconcile.self, ThreadReconcile.Params(threadId: id),
         options: Self.mutation(timeout: .seconds(60)))
     }
-    guard let read, !Task.isCancelled, generation == accountGeneration,
+    guard var read, !Task.isCancelled, generation == accountGeneration,
       !deletedThreadIds.contains(id), read.thread.id == id, read.thread.userDeletedAt == nil,
       actionThread(id: id) != nil
     else { return }
+    read = upToDate(read, asked: asked)
     let requests = projectRequests(read, revision: requestRevision)
     threads.removeAll { $0.id == read.thread.id }
     threads.insert(read.thread, at: 0)
@@ -2214,7 +2223,9 @@ public final class WorkspaceModel {
     let peek = threadId != selectedThreadId || (tabsEnabled && !isDetailColumnShown)
     if peek && threadId == selectedThreadId { deferredDetailRefresh = threadId }
     let preview = peek && tabs.onScreen && isDetailColumnShown && neighbourIds.contains(threadId)
-    let read: ThreadRead.Result
+    let asked = beginThreadRead(of: threadId)
+    defer { endThreadRead(asked) }
+    var read: ThreadRead.Result
     do {
       if peek {
         let scope = ThreadPeek(
@@ -2235,6 +2246,8 @@ public final class WorkspaceModel {
       if requestTargetRevision(of: threadId) == requestRevision { scheduleRefetch(threadId: threadId) }
       return
     }
+    // A peek's turns are only some of the thread's, and none is shown as the open thread's.
+    if !peek { read = upToDate(read, asked: asked) }
     let requests = projectRequests(read, revision: requestRevision)
     let thread = mergingReadMarker(read.thread, markerAtStart: markerAtStart)
     if preview && neighbourIds.contains(threadId) {
@@ -2714,7 +2727,9 @@ public final class WorkspaceModel {
         applyAccountStatus(status)
       }
     case .turnAcknowledged, .turnStateChanged, .turnFinished:
-      if let threadId = event.threadId, let turn = try? event.payload["turn"]?.decode(Turn.self) {
+      if let threadId = event.threadId, let said = try? event.payload["turn"]?.decode(Turn.self) {
+        let turn = newest(said, of: threadId)
+        noteTurns([turn], of: threadId)
         if turn.status != .terminal {
           activeTurns[threadId] = turn
         } else if activeTurns[threadId].map({ $0.id == turn.id }) ?? true {
@@ -2851,7 +2866,9 @@ public final class WorkspaceModel {
         }
       }
     case .turnAcknowledged, .turnStateChanged, .turnFinished:
-      if let turn = try? event.payload["turn"]?.decode(Turn.self) { current.upsert(turn) }
+      if let turn = try? event.payload["turn"]?.decode(Turn.self) {
+        current.upsert(newest(turn, of: current.thread.id))
+      }
       // The turn's end, or a turn event that leaves no turn running (its `turn.finished` was lost).
       if (event.kind == .turnFinished && current.activeTurn == nil)
         || (current.activeTurn == nil && !predatesRunningTurn(current.thread.id, turns: current.turns))

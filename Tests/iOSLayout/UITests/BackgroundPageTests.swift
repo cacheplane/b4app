@@ -759,7 +759,11 @@ final class BackgroundPageTests: XCTestCase {
     tab.tap()
     waitForThread(app)
     push(app)
-    swipeBack(app, fromX: app.frame.width * 0.3, y: app.frame.height * 0.5)
+    // Under the tiles: on one, a finger that a slow Mac leaves at rest for half a second opens its menu,
+    // which takes the swipe.
+    let start = CGPoint(x: app.frame.width * 0.3, y: app.frame.height * 0.8)
+    XCTAssertFalse(tiles(app).contains { $0.frame.contains(start) }, "The swipe starts on no tile")
+    swipeBack(app, fromX: start.x, y: start.y)
     onThread(app, "A swipe from mid-screen returns to thread-1")
     XCTAssertFalse(title(app, third).exists, "Not the other neighbour")
     shot(app, "background-back-second-mid")
