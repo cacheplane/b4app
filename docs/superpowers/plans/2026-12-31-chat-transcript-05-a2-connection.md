@@ -1,5 +1,7 @@
 # Connection: Event Gaps and Repairs (A2) Implementation Plan
 
+Amended 2027-01-01 for D-439 (pull request 554).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Live events never stop after a gap in the event stream, and one gap costs one repair.
@@ -10,17 +12,17 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-31-chat-transcript-defects-and-evidence-design.md`: section A2 in full, "Order" (step 5), and "Where the sections disagree, this holds", which overrides A2's text.
 
-**Branch and dependencies:** one branch, one pull request. It follows step 1 (B1) and step 3 (F1) and does not need step 4 (A1). It lands **before** step 6 (A3); both edit `observe`. F1 leaves `WorkspaceClient.faults`, `inUse` calls in `observe` and `refreshSnapshot`, `ScriptedTransport.lose` and the suite `InUseCountTests`; Tasks 2 to 4 say what to keep. If F1 is not on main, stop: the baseline would be lost.
+**Branch and dependencies:** one branch, one pull request. It follows step 1 (B1) and step 3 (F1) and does not need step 4 (A1). It lands **before** step 6 (A3); both edit `observe`. F1 leaves `WorkspaceClient.faults`, `inUse` calls in `observe` and `refreshSnapshot`, `ScriptedTransport.lose` and the suite `InUseCountTests`; Tasks 2 to 4 say what to keep. If F1 is not on main, stop: the baseline would be lost. Pull request 554 (D-439) must be on main before Task 4. Tasks 1 to 3 do not need it.
 
 ## Global Constraints
 
 - `WorkspaceClient` and `WorkspaceProtocol` import Foundation only. `WorkspaceUI` talks only to `WorkspaceClient`. No view changes. No wire, hub or `Tests/Fixtures/sync` changes.
 - Replace `EventLog.subscribe()`; do not keep both forms. The new method must not suspend.
 - `EventCursor` does not change: it reports, and the client decides. `.epochChanged` handling does not change.
-- A gap still requires a fresh snapshot (roadmap spec, line 308). There is no replay, second buffer or buffer bound.
+- A gap still requires a fresh snapshot (roadmap spec, line 308). There is no replay, second buffer or buffer bound. Once D-439 is merged, `heardForSnapshots` remembers rows heard while a snapshot is out. It delays no event. Leave it.
 - A gap never sends `workspace.reconcile`. Wake still does.
 - Only the repair holds events. Every other caller of `refreshSnapshot` still applies events while its request is out.
-- Held events are applied in order, all of them, including those at or before the snapshot's sequence.
+- Held events are applied in order. One at or before the snapshot's sequence changes none of the lists the snapshot gave (rows, connections, running turns; not on the phone), and does everything else it does. *Amended after review on pull request 555: the plan applied all of them in full, as the code and Task 4's `anEventTheSnapshotOvertookIsStillApplied` below still show; see D-441.*
 - Do not add a counter here. Gap and repair reasons belong to F1.
 - Tests use `FakeTransport`, `ScriptedTransport` and `TestClock`, assert counts and state, and never assert time. No test may depend on a real runtime.
 - Run focused tests with `./Scripts/test-swift.sh --filter '...'`, one run at a time. Before each commit run `swift format lint --strict --recursive Sources Tests Apps Package.swift`.
@@ -65,7 +67,7 @@
 
 **Interfaces:**
 - Consumes: nothing from earlier Order steps.
-- Produces, in `EventLog.swift` (A3 adds `position` to the same actor):
+- Produces, in `EventLog.swift` (D-439 adds `position` to the same actor: if it is there already, keep it, and keep `publish` setting it before it yields; if it is not, do not add it):
 
 ```swift
 public struct EventSubscription: Sendable {
@@ -252,7 +254,7 @@ Expected: PASS, including `aSnapshotOlderThanDeliveredEventsKeepsTheCursor` and 
 - Consumes: Task 2's `desync()`. From F1, `ScriptedTransport.lose(_ count: Int = 1)`, which raises `sequence` and sends nothing, and `inUse.repairTaken()`: it stays the first line of the desync loop, once per signal taken, before `repairAfterGap` and never inside its retry. F1's other calls in `observe` and `refreshSnapshot` stay.
 - Consumes: `WorkspaceModel.reconnectDelays`, `clock`, `showsStore`, `briefFailures`, `refreshBriefs()` as they are.
 - Produces:
-  - `private func observe(_ client: WorkspaceClient, events: AsyncStream<EventEnvelope>, desync: AsyncStream<DesyncReason>, covered: (epoch: String, sequence: Int)) async` (A3 edits this next)
+  - `private func observe(_ client: WorkspaceClient, events: AsyncStream<EventEnvelope>, desync: AsyncStream<DesyncReason>, covered: (epoch: String, sequence: Int)) async` (A3 edits this next). Its loop calls `apply(envelope.event)` today and `apply(envelope.event, at: envelope.sequence)` once D-439 is merged; whichever lands second keeps `at:`.
   - `private func repairAfterGap(_ client: WorkspaceClient) async` (Task 4 adds a parameter)
   - A repair now shows in `ScriptedTransport.recorded` as `events.snapshot`, no longer as `workspace.reconcile`.
 
@@ -268,12 +270,12 @@ private func thread(_ id: String, _ title: String) -> ConversationThread {
 }
 
 private func snapshot(
-  at sequence: Int, _ threads: [ConversationThread], active: [Turn] = []
+  at sequence: Int, _ threads: [ConversationThread], active: [Turn] = [], connections: [Connection] = []
 ) throws -> ScriptedTransport.Reply {
   .result(
     try JSONValue(
       encoding: EventsSnapshot.Result(
-        epoch: "scripted-epoch", sequence: sequence, connections: [], threads: threads,
+        epoch: "scripted-epoch", sequence: sequence, connections: connections, threads: threads,
         activeTurns: active)))
 }
 
@@ -398,7 +400,7 @@ Expected: three FAIL. `aGapBeforeTheFirstSnapshotIsRepaired` times out on "the r
   - `observe`'s desync loop awaits `repairAfterGap(client)` for each signal, so signals during a repair wait in the stream's one place.
   - `repairAfterGap` runs one loop:
     1. Return unless `!Task.isCancelled`, `self.client === client` and `showsStore`.
-    2. Clear `briefFailures` and `try await refreshSnapshot()`. On success call `refreshBriefs()` and return. `refreshSnapshot` already rereads the open thread.
+    2. Clear `briefFailures` and `try await refreshSnapshot()`. On success call `refreshBriefs()` and return. `refreshSnapshot` already rereads the open thread. Any return without an error is success: today that is a full refresh, and once D-439 is merged `refreshSnapshot` may also return early because a later snapshot was already shown.
     3. If it threw, `try await clock.sleep(for: reconnectDelays[min(attempt, reconnectDelays.count - 1)])` on the model's `clock`, return if the sleep is cancelled, raise `attempt`, and start again at 1.
 
     `attempt` starts at 0 for each signal.
@@ -420,9 +422,11 @@ Expected: PASS.
 
 ### Task 4: Hold events while the repair's snapshot is out
 
+**D-439 (pull request 554) must be on main, and in this branch, before this task starts.** If `WorkspaceModel` has no `heardForSnapshots`, stop.
+
 **Files:**
 - Create: `Sources/WorkspaceUI/EventHold.swift`
-- Modify: `Sources/WorkspaceUI/WorkspaceModel.swift` (`refreshSnapshot`, lines 1212-1292; `observe`; `repairAfterGap`)
+- Modify: `Sources/WorkspaceUI/WorkspaceModel.swift` (`refreshSnapshot`, lines 1212-1292; `connect()`; `observe`; `repairAfterGap`)
 - Modify: `Tests/WorkspaceUITests/LinkReconnectTests.swift` (`TransportQueue` is no longer private)
 - Test: `Tests/WorkspaceUITests/EventGapTests.swift`, `Tests/WorkspaceUITests/SignInTests.swift` (beside `readsSentForTheOldAccountAreDropped`, line 318)
 
@@ -548,9 +552,33 @@ private func turnEvent(_ kind: EventKind, _ status: TurnStatus) throws -> Adapte
   await waiting.value
   #expect(hold.isHeld)
 }
+
+/// A snapshot assigns the connections outright, so only the hold keeps what was heard of one.
+@Test func aConnectionHeardDuringTheRepairStands() async throws {
+  let ready = Connection(id: "c1", kind: .codex, label: "Codex", target: "", status: .ready)
+  let transport = ScriptedTransport()
+  transport.set(connections: [ready])
+  let model = try await connected(transport)
+  transport.script(.eventsSnapshot, [.hold])
+  transport.lose()
+  transport.emit(try .threadUpdated(thread("t1", "one")))  // 2
+  try await waitUntil("the repair asks") { transport.heldCount(.eventsSnapshot) == 1 }
+  transport.emit(
+    .connectionChanged(
+      connectionId: "c1", status: .offline, authStatus: .unknown, transport: .disconnected))  // 3
+  transport.release(
+    .eventsSnapshot, with: try snapshot(at: 2, [thread("t1", "one")], connections: [ready]))
+  try await waitUntil("the repair ran") { transport.calls(.usageRead).count == 2 }
+  transport.emit(try .threadUpdated(thread("t1", "after")))
+  try await waitUntil("events go on") { title(model) == "after" }
+  #expect(model.connections.first?.status == .offline)
+  await model.disconnect()
+}
 ```
 
 `TransportQueue` is in `LinkReconnectTests.swift`, private to that file: drop `private` there and use it here.
+
+`aConnectionHeardDuringTheRepairStands` was added for D-439 and has not been compiled: if it does not build, mend it and keep what it checks.
 
 And in `SignInTests`:
 
@@ -581,7 +609,7 @@ And in `SignInTests`:
 - [ ] **Step 2: Run them**
 
 Run: `./Scripts/test-swift.sh --filter 'EventGapTests|SignInTests'`
-Expected: does not compile without `EventHold`. Add the type with empty methods (`isHeld` false) and run again. A failed wait takes 60 seconds. `aGapWhileEventsKeepComingIsRepairedOnce` FAILS (the snapshot puts "one" back over "two"), `aTurnsEndDuringTheRepairStands` FAILS (the turn is active again), `anEventTheSnapshotOvertookIsStillApplied` FAILS at "the held event" (the snapshot clears the running turn), and `aCancelledWaitReturns` FAILS (`isHeld` is false). The sign-out and new-connection tests are guards and pass. After Step 4's hold but before its cursor rule, `anEventTheSnapshotOvertookIsStillApplied` must still fail, now at "the turn ends" (the reset to 4 drops event 4): run it once there.
+Expected: does not compile without `EventHold`. Add the type with empty methods (`isHeld` false) and run again. A failed wait takes 60 seconds. `aConnectionHeardDuringTheRepairStands` FAILS (the snapshot puts "ready" back), `anEventTheSnapshotOvertookIsStillApplied` FAILS at "the held event" (the snapshot clears the running turn), and `aCancelledWaitReturns` FAILS (`isHeld` is false). `aGapWhileEventsKeepComingIsRepairedOnce` and `aTurnsEndDuringTheRepairStands` are guards and pass: D-439 already puts heard rows and turns over a late snapshot. The sign-out and new-connection tests are guards and pass. After Step 4's hold but before its cursor rule, `anEventTheSnapshotOvertookIsStillApplied` must still fail, now at "the turn ends" (the reset to 4 drops event 4): run it once there.
 
 - [ ] **Step 3: Implement `EventHold`**
 
@@ -589,11 +617,11 @@ Expected: does not compile without `EventHold`. Add the type with empty methods 
 
 - [ ] **Step 4: Wire it**
 
-  - `observe` makes one `EventHold` for its client. For each envelope, first `await hold.wait()`, then leave the loop if `Task.isCancelled` or `self.client !== client`, then the `covered` check and `apply`, with no `await` between the wait and `apply`.
+  - `observe` makes one `EventHold` for its client. For each envelope, first `await hold.wait()`, then leave the loop if `Task.isCancelled` or `self.client !== client`, then the `covered` check and `apply(envelope.event, at: envelope.sequence)`, with no `await` between the wait and `apply`.
   - `repairAfterGap` calls `hold.hold()` before `refreshSnapshot`, passes `listsIn: { hold.release() }`, and releases as each attempt ends, by `defer`, so an early return, an error and the retry's wait all release it.
   - `refreshSnapshot` calls `listsIn()` between applying presence and asking for `server.list`.
-  - `refreshSnapshot`'s generation guard right after the snapshot's answer also returns when `self.client !== client` (ahead of F1's `snapshotAnswered`, so a dropped answer is not counted): an old connection's answer must not replace the new one's lists.
-  - `refreshSnapshot` calls `client.resetCursor` only while `link != .ready` or when the snapshot's epoch differs from `client.currentCursor.epoch`. `snapshotPosition` is set as before.
+  - `refreshSnapshot`'s generation guard right after the snapshot's answer also returns when `self.client !== client` (ahead of F1's `snapshotAnswered`, so a dropped answer is not counted): an old connection's answer must not replace the new one's lists. It goes after `beginSnapshot()` and its `defer`. In `connect()`, where `self.client = client` is set, also set `heardForSnapshots = []`: numbers of the old stream say nothing of the new one.
+  - `refreshSnapshot` calls `client.resetCursor` only while `link != .ready` or when the snapshot's epoch differs from `client.currentCursor.epoch`. Leave `snapshotPosition` where D-439 sets it, before the lists, and leave the early return above it.
   - Say in `refreshSnapshot`'s comment that only the repair holds events.
 
 - [ ] **Step 5: Run the tests and the guards**
@@ -606,6 +634,8 @@ Expected: PASS. `aSnapshotDoesNotUndoLaterPresence` and `aRepairThatFailsIsTried
 ---
 
 ### Task 5: Records, whole suite and pull request
+
+**D-439 (pull request 554) must be on main first**, as for Task 4: the known limits below count on it.
 
 **Files:**
 - Create: `docs/decisions/D-NNN-event-gaps-and-repairs.md`, `docs/verification/YYYY-MM-DD-event-gaps-and-repairs.md` (the day it is run)
@@ -627,8 +657,8 @@ Expected: PASS and two builds. The iOS build matters: the client and model are s
   - Why there is no buffer and no replay gate (the spec's four reasons).
   - Known limits:
     - Text lost in a gap leaves a hole in the streaming reply until `message.completed`.
-    - An `events.snapshot` asked for outside the repair (wake, `removeServer`, `serverRemoved`, an unseen connection, sign-in, the phone's swiped question) can still land over newer events. Another thread can then go on showing "running". This is not fixed in this series; F1's `snapshotsOvertaken` counts it.
-    - `loadDetail`'s older read is A3's.
+    - An `events.snapshot` asked for outside the repair no longer undoes newer rows or turns (D-439). It can still put back an old connection status. The repair does not, since it holds events. `snapshotsOvertaken` still counts every snapshot an event overtook, harmful or not.
+    - An item event that arrives after a read already covering it is A3's.
     - While connecting, the first snapshot's reset can still mark an event on its way as a duplicate. The snapshot covers its rows.
     - `agent-workspace send` now goes on past a gap without a word, where it used to stop printing.
     - If the coordinator does not answer, events wait for up to the 15-second request timeout.

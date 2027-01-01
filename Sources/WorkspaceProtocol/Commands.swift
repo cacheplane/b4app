@@ -1007,8 +1007,9 @@ public enum WorkspaceStopLocalWork: WorkspaceCommand {
   public static let method = Method.workspaceStopLocalWork
 }
 
-/// Spec 10.3 wake and reconnect: ask every runtime about every unresolved turn and re-check
-/// offline connections. Never re-sends; what stays unknown stays visibly unknown.
+/// Spec 10.3, after a wake: ask every runtime about every unresolved turn, and re-check the connections
+/// that are offline or need a sign-in. Never re-sends; what stays unknown stays visibly unknown. A
+/// viewer that missed events does not send this: it takes a fresh `events.snapshot`.
 public enum WorkspaceReconcile: WorkspaceCommand {
   public struct Params: Codable, Sendable, Equatable {
     public var reason: String?

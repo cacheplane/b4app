@@ -761,7 +761,7 @@ public final class WorkspaceModel {
   /// Counts the phone's link coming up, so a lost send's reply can tell it already came back.
   @ObservationIgnored var linkGeneration = 0
   /// Where the latest snapshot left the event stream.
-  @ObservationIgnored private var snapshotPosition: (epoch: String, sequence: Int)?
+  @ObservationIgnored private(set) var snapshotPosition: (epoch: String, sequence: Int)?
   @ObservationIgnored var sendTimer: Task<Void, Never>?
   @ObservationIgnored var phaseTimer: Task<Void, Never>?
 
@@ -974,11 +974,15 @@ public final class WorkspaceModel {
         }
         let client = WorkspaceClient(transport: transport)
         self.client = client
+        // Numbers of the old stream say nothing of the new one.
+        heardForSnapshots = []
         inUse.watch(client)
         let hello = try await client.ready()
         // Subscribed before the first snapshot, so nothing emitted after it is lost (presence
         // included); the events the snapshot already covers are skipped in `observe`.
         let events = await client.events()
+        // So is the repair's signal: a gap found while that snapshot is out waits for `observe`.
+        let desync = await client.desync()
         // Who is signed in comes first: nothing of a store is read, or shown, before it is known.
         try await readAccountState(client)
         try Task.checkCancellation()
@@ -993,7 +997,7 @@ public final class WorkspaceModel {
         settleLink()
         // Not awaited: a slow `thread.read` must not hold up `observe` (events, desync handling).
         openRequestedThread()
-        await observe(client, events: events, covered: covered)
+        await observe(client, events: events, desync: desync, covered: covered)
       } catch {
         guard !Task.isCancelled else { return }
         link = .unavailable
@@ -1239,7 +1243,11 @@ public final class WorkspaceModel {
   /// there nothing else touches the model during the read (`observe` has not started and the link is
   /// not ready), while any other refresh (an event's, a removed server's) must apply its snapshot without
   /// waiting, or a thread made meanwhile would be overwritten by the older list.
-  public func refreshSnapshot(settingsFirst: Bool = false) async throws {
+  ///
+  /// Events go on being applied while the request is out. Only the repair after a gap holds them
+  /// (`repairAfterGap`): `listsIn` is called once the snapshot's lists and presence are applied, before the
+  /// reads that follow, and not at all when the snapshot is dropped or fails.
+  public func refreshSnapshot(settingsFirst: Bool = false, listsIn: () -> Void = {}) async throws {
     guard let client else { return }
     let generation = accountGeneration
     let heardPresence = presenceEvents
@@ -1247,14 +1255,15 @@ public final class WorkspaceModel {
     beginSnapshot()
     defer { endSnapshot() }
     var snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
-    guard generation == accountGeneration else { return }
+    // An old connection's answer must not replace the new one's lists.
+    guard generation == accountGeneration, self.client === client else { return }
     inUse.snapshotAnswered(asked: asked)
     // A read that fails, or that a set overtook, is left to `refreshViewSettings` below, as before.
     var settingsShown = false
     if settingsFirst {
       let settingsChanges = viewSettingsChanges
       let earlySettings = try? await client.request(ViewSettingsGet.self, EmptyParams())
-      guard generation == accountGeneration else { return }
+      guard generation == accountGeneration, self.client === client else { return }
       if let earlySettings, viewSettingsSetsOut == 0, settingsChanges == viewSettingsChanges {
         showViewSettings(earlySettings)
         settingsShown = true
@@ -1302,6 +1311,7 @@ public final class WorkspaceModel {
     if let presence = snapshot.presence, link != .ready || presenceEvents == heardPresence {
       applyPresence(presence)
     }
+    listsIn()
     let listed = (try? await client.request(ServerList.self, EmptyParams()).servers) ?? []
     guard generation == accountGeneration else { return }
     servers = listed
@@ -1311,7 +1321,12 @@ public final class WorkspaceModel {
     }
     await refreshEnvironments()
     guard generation == accountGeneration else { return }
-    await client.resetCursor(epoch: snapshot.epoch, sequence: snapshot.sequence)
+    // On a ready link the cursor follows the stream by itself. The answer can overtake events that the
+    // snapshot counts, and moved on to it the cursor would drop them as duplicates.
+    let cursorEpoch = await client.currentCursor.epoch
+    if link != .ready || cursorEpoch != snapshot.epoch {
+      await client.resetCursor(epoch: snapshot.epoch, sequence: snapshot.sequence)
+    }
     // The snapshot cursor covers missed draft events: the thread in the composer, behind another pane too,
     // and the one being opened are owed a read, under the same guards as for a live update.
     for id in [detail?.thread.id, selectedThreadId].compactMap(\.self) { draftReadsOwed.insert(id) }
@@ -2431,8 +2446,8 @@ public final class WorkspaceModel {
     }
   }
 
-  /// After the Mac wakes or the link comes back: fresh snapshot, then ask every runtime about every
-  /// unresolved turn. Nothing is re-sent.
+  /// After the Mac wakes: fresh snapshot, then ask every runtime about every unresolved turn. Nothing
+  /// is re-sent.
   public func reconcileAfter(_ reason: String) async {
     guard showsStore else { return }
     briefFailures = [:]
@@ -2666,21 +2681,28 @@ public final class WorkspaceModel {
   }
 
   /// `covered` is the first snapshot's position: events at or before it are already in the snapshot
-  /// (presence too, which the phone's snapshot carries).
+  /// (presence too, which the phone's snapshot carries). While a repair's snapshot is out the events wait
+  /// in their stream, and then all of them are applied in order. Those a later snapshot already counts are
+  /// not skipped, since a text delta is in no snapshot, but they leave its lists alone (`isInSnapshot`).
   private func observe(
-    _ client: WorkspaceClient, events: AsyncStream<EventEnvelope>, covered: (epoch: String, sequence: Int)
+    _ client: WorkspaceClient, events: AsyncStream<EventEnvelope>, desync: AsyncStream<DesyncReason>,
+    covered: (epoch: String, sequence: Int)
   ) async {
-    let desync = await client.desync()
+    let hold = EventHold()
     let desyncTask = Task { @MainActor in
       // Why the signal came is not read: `gaps` and `epochChanges` already say which it was.
       for await _ in desync {
         self.inUse.repairTaken()
-        await self.reconcileAfter("reconnect")
+        // One at a time: the signals of a repair's own time wait in the stream as one.
+        await self.repairAfterGap(client, hold: hold)
       }
     }
     for await envelope in events {
+      await hold.wait()
+      // No `await` from here to `apply`. A client replaced meanwhile has nothing more to say.
+      if Task.isCancelled || self.client !== client { break }
       if envelope.epoch == covered.epoch, envelope.sequence <= covered.sequence { continue }
-      apply(envelope.event, at: envelope.sequence)
+      apply(envelope.event, at: envelope.sequence, inSnapshot: isInSnapshot(envelope))
     }
     inUse.collect()
     desyncTask.cancel()
@@ -2689,6 +2711,28 @@ public final class WorkspaceModel {
       link = .unavailable
       linkMessage = "Coordinator connection closed."
       reconnectAfterClose()
+    }
+  }
+
+  /// This viewer missed events: one fresh snapshot, asked for again after each of `reconnectDelays` in
+  /// turn while it fails, since no later event would signal again. The runtimes are not asked, as they
+  /// are after a wake: the coordinator lost nothing. `hold` keeps the events from before the request until
+  /// the lists are in, or an older snapshot could undo what was heard meanwhile; it ends with each attempt.
+  private func repairAfterGap(_ client: WorkspaceClient, hold: EventHold) async {
+    var attempt = 0
+    while !Task.isCancelled, self.client === client, showsStore {
+      briefFailures = [:]
+      do {
+        hold.hold()
+        defer { hold.release() }
+        try await refreshSnapshot(listsIn: { hold.release() })
+        refreshBriefs()
+        return
+      } catch {
+        let delay = Self.reconnectDelays[min(attempt, Self.reconnectDelays.count - 1)]
+        do { try await clock.sleep(for: delay) } catch { return }
+        attempt += 1
+      }
     }
   }
 
@@ -2717,15 +2761,18 @@ public final class WorkspaceModel {
     }
   }
 
-  /// `sequence` is the event's position; without one it is newer than every answer.
-  func apply(_ event: AdapterEvent, at sequence: Int = .max) {
+  /// `sequence` is the event's position; without one it is newer than every answer. With `inSnapshot` the
+  /// shown snapshot already counts the event (`isInSnapshot`), which then changes no row, connection or
+  /// running turn of the lists, and does everything else it does.
+  func apply(_ event: AdapterEvent, at sequence: Int = .max, inSnapshot: Bool = false) {
     if let threadId = event.threadId, deletedThreadIds.contains(threadId) { return }
     inUse.heard(event)
     noteItem(of: event, at: sequence)
     switch event.kind {
     case .threadUpdated:
       if let thread = try? event.payload["thread"]?.decode(ConversationThread.self) {
-        store(thread)
+        // A deletion does more than take the row out of the list.
+        if !inSnapshot || thread.userDeletedAt != nil { store(thread) }
         note(.row(thread), at: sequence)
         if detail?.thread.id == thread.id || selectedThreadId == thread.id {
           reloadRemoteDraftIfIdle(threadId: thread.id)
@@ -2751,6 +2798,7 @@ public final class WorkspaceModel {
     case .usageChanged:
       applyUsage(event)
     case .connectionChanged:
+      if inSnapshot { break }
       noteCheck(event)
       // A change made elsewhere (a rename, a new key) carries the whole connection.
       if let connection = try? event.payload["connection"]?.decode(Connection.self) { merge(connection) }
@@ -2778,7 +2826,7 @@ public final class WorkspaceModel {
         noteTurns([turn], of: threadId)
         note(.turn(turn, threadId: threadId), at: sequence)
         if turn.status != .terminal {
-          activeTurns[threadId] = turn
+          if !inSnapshot { activeTurns[threadId] = turn }
         } else if activeTurns[threadId].map({ $0.id == turn.id }) ?? true {
           // Only a turn's own end clears it: another turn's end (or its open-work update) must not.
           activeTurns[threadId] = nil

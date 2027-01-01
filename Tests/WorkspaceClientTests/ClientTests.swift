@@ -198,6 +198,42 @@ private let hello = HelloEnvelope(
     #expect(reason == .gap)
   }
 
+  /// Sends `sequences`, ends the transport, and gives what each stream held.
+  private func streams(
+    sending sequences: [Int]
+  ) async throws -> (events: [Int], desyncs: [DesyncReason]) {
+    let transport = FakeTransport()
+    let client = WorkspaceClient(transport: transport)
+    try transport.receive(.hello(hello))
+    _ = try await client.ready()
+    let events = await client.events()
+    let desync = await client.desync()
+    let event = AdapterEvent.connectionChanged(
+      connectionId: "c", status: .ready, authStatus: .unknown, transport: .connected)
+    for sequence in sequences {
+      try transport.receive(.event(EventEnvelope(epoch: "e1", sequence: sequence, event: event)))
+    }
+    // Not `client.close()`, which can end the streams before the lines are read.
+    await transport.close()
+    var seen: [Int] = []
+    for await envelope in events { seen.append(envelope.sequence) }
+    var reasons: [DesyncReason] = []
+    for await reason in desync { reasons.append(reason) }
+    return (seen, reasons)
+  }
+
+  @Test func eventsAfterAGapAreDelivered() async throws {
+    let got = try await streams(sending: [1, 3, 4, 5])
+    #expect(got.events == [1, 3, 4, 5])
+    #expect(got.desyncs == [.gap])
+  }
+
+  @Test func signalsNobodyHasTakenBecomeOne() async throws {
+    let got = try await streams(sending: [1, 3, 5, 7])
+    #expect(got.events == [1, 3, 5, 7])
+    #expect(got.desyncs == [.gap])
+  }
+
   private func event(_ sequence: Int, epoch: String = "e1") -> ServerEnvelope {
     .event(
       EventEnvelope(
@@ -249,7 +285,8 @@ private let hello = HelloEnvelope(
   }
 
   /// A snapshot answered before events its caller has not got round to yet (it was still awaiting other
-  /// reads) must not move the cursor back: the next event would read as a gap and be dropped.
+  /// reads) must not move the cursor back: the next event would read as a gap. It would still be
+  /// delivered, but the false gap would cost a repair nobody needs.
   @Test func aSnapshotOlderThanDeliveredEventsKeepsTheCursor() async throws {
     let transport = FakeTransport()
     let client = WorkspaceClient(transport: transport)

@@ -374,7 +374,7 @@ public actor HubSync {
       await startLink()
       fetchDisplayNameIfMissing()
     }
-    let events = await eventLog.subscribe()
+    let events = await eventLog.subscribe().events
     guard started, !closed else { return }
     if api != nil { nudge() }
     nudgeTask = Task { [weak self] in
