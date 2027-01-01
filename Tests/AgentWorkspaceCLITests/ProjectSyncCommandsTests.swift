@@ -67,6 +67,39 @@ struct ProjectSyncCommandsTests {
     #expect(try AgentWorkspace.parseAsRoot(["project-sync", "status"]) is ProjectSyncCommand.Status)
   }
 
+  @Test func usagePrintsOnlyTheLimitsTheAccountHas() throws {
+    let usage = try #require(
+      AgentWorkspace.parseAsRoot(["project-sync", "usage"]) as? ProjectSyncCommand.Usage)
+    let previews = "Previews  2 queued · 1 active · 0 awaiting removal"
+    for (projects, bytes, lines) in [
+      (32, 8192, ["Projects  12/32", "Storage   4096/8192 bytes"]),
+      (nil, 8192, ["Projects  12", "Storage   4096/8192 bytes"]),
+      (32, nil, ["Projects  12/32", "Storage   4096 bytes"]),
+      (0, 0, ["Projects  12/0", "Storage   4096/0 bytes"]),
+      (nil, nil, ["Projects  12", "Storage   4096 bytes"]),
+    ] as [(Int?, Int?, [String])] {
+      let output = usage.render(
+        .init(
+          projectCount: 12, projectLimit: projects, storedBytes: 4096, storageLimitBytes: bytes,
+          queuedJobs: 2, inFlightJobs: 1, cleanupPending: 0))
+      #expect(output == (lines + [previews]).joined(separator: "\n"))
+    }
+  }
+
+  @Test func usageJSONLeavesOutTheLimitsTheAccountDoesNotHave() throws {
+    func keys(_ projects: Int?, _ bytes: Int?) throws -> Set<String> {
+      let output = try Format.jsonOk(
+        ProjectUsageSummary(
+          projectCount: 12, projectLimit: projects, storedBytes: 4096, storageLimitBytes: bytes,
+          queuedJobs: 2, inFlightJobs: 1, cleanupPending: 0))
+      let envelope = try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]
+      return Set(try #require(envelope?["result"] as? [String: Any]).keys)
+    }
+    let figures: Set = ["projectCount", "storedBytes", "queuedJobs", "inFlightJobs", "cleanupPending"]
+    #expect(try keys(nil, nil) == figures)
+    #expect(try keys(32, 8192) == figures.union(["projectLimit", "storageLimitBytes"]))
+  }
+
   @Test func separatesSavedSourceFromPreviewFailures() {
     let result = ProjectSyncCommand.summary(
       .init(

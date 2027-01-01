@@ -75,14 +75,17 @@ struct ProjectSyncCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
       abstract: "Read project usage and preview queues for this account.")
     @OptionGroup var global: GlobalOptions
+    func render(_ usage: ProjectUsageSummary) -> String {
+      let projectLimit = usage.projectLimit.map { "/\($0)" } ?? ""
+      let storageLimit = usage.storageLimitBytes.map { "/\($0)" } ?? ""
+      return """
+        Projects  \(usage.projectCount)\(projectLimit)
+        Storage   \(usage.storedBytes)\(storageLimit) bytes
+        Previews  \(usage.queuedJobs) queued · \(usage.inFlightJobs) active · \(usage.cleanupPending) awaiting removal
+        """
+    }
     func run() async throws {
-      await request(ProjectUsage.self, .init(), json: global.json) { result in
-        """
-        Projects  \(result.projectCount)/\(result.projectLimit)
-        Storage   \(result.storedBytes)/\(result.storageLimitBytes) bytes
-        Previews  \(result.queuedJobs) queued · \(result.inFlightJobs) active · \(result.cleanupPending) awaiting removal
-        """
-      }
+      await request(ProjectUsage.self, .init(), json: global.json, render: render)
     }
   }
 

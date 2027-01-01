@@ -89,6 +89,14 @@ organization and owner. Another active Mac for that owner can read them.
 }
 ```
 
+`projectLimit` and `storageLimitBytes` are the owner's effective
+`projects.count` and `projects.retainedBytes` [entitlements](../../Hub/API.md).
+With nothing assigned they are the values above. Each is a whole number, or
+`null` when the account has no limit or one too large for the client's
+integer. Zero is a real limit. A Mac build from before this change expects
+positive numeric limits, so with `null` or `0` its usage line reads
+unavailable. Its backups are unaffected.
+
 Every head counts, including a pause before first upload. Each retained
 content digest counts once per project across all saved manifests.
 `inFlightJobs` counts builds, submissions, uncertain outcomes and removals.
@@ -96,10 +104,14 @@ content digest counts once per project across all saved manifests.
 a ready server or a nested rollback. These counts can overlap. The response
 omits source, receipts, provider IDs and other owners' activity.
 
-An over-limit plan or commit returns HTTP 409 `project_quota`. The Hub
-rechecks both limits after uploading, under a lock shared by all commits for
-that owner. Replaying an existing receipt, pausing an existing project and
-transferring its writer remain possible. Stored bytes exclude unreferenced
+A plan or commit returns HTTP 409 `project_quota` only when it would add a
+project or new source and leave that total above its limit. Ending exactly on
+a limit is allowed. A first pause that creates a project is held to the
+project limit too. The Hub rechecks both limits after uploading, under a lock
+shared by all commits for that owner. An account already over a limit, for
+example after an operator lowers it, can still replay a receipt, pause an
+existing project, transfer its writer and save a tree whose objects that
+project already holds. Stored bytes exclude unreferenced
 uploads, private storage versions and database overhead.
 
 ## Accept a private project preview

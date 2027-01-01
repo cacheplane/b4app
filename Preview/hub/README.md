@@ -23,28 +23,31 @@ so the owner password stays out of process arguments.
 psql -X -v ON_ERROR_STOP=1 -f Preview/hub/schema.sql
 ```
 
-**Upgrading a previous local pilot.** Stop the companion and workers,
-back up the database and bring Hub through migration 0029 first. A fresh
-install includes both upgrades. On an existing pilot, run the following
-steps as owner in order.
-
-1. If `projects.writer_generation` is missing, apply the one-time
-   [writer upgrade](upgrade-writer.sql).
-2. If `b4projects.job_status` is missing, apply the one-time
-   [usage and cleanup upgrade](upgrade-usage.sql). It backfills the source
-   reference on existing jobs under an exclusive lock. Verify row security
-   is forced before starting the API.
-3. For a pilot running the invitation policy, apply
-   [beta-offer.sql](beta-offer.sql) in a single transaction. Existing
-   starter grants retain their bindings, expiry and closure. Installing
-   policy creates no offer.
+To add the invitation policy, apply [beta-offer.sql](beta-offer.sql) next, in
+a single transaction. Installing the policy creates no offer.
 
 ```sh
-# Run only the applicable steps.
-psql -X -v ON_ERROR_STOP=1 -f Preview/hub/upgrade-writer.sql
-psql -X -v ON_ERROR_STOP=1 -f Preview/hub/upgrade-usage.sql
 psql -X -v ON_ERROR_STOP=1 -1 -f Preview/hub/beta-offer.sql
 ```
+
+**An older pilot must be recreated.** The companion refuses to start on a
+database without `b4projects.objects`, `b4projects.usage` and the triggers
+that keep them, and only `schema.sql` creates them. The earlier [writer](upgrade-writer.sql) and
+[usage and cleanup](upgrade-usage.sql) upgrades do not add them, so a pilot
+upgraded with those scripts no longer starts. There is no upgrade to this
+version. The only existing install is the owner's local one, and the steps
+below recreate its local database. They do not apply to a shared hosted Hub
+database. Nothing reviewed
+[retires the schemas there](../hosted/INTEGRATION.md#replacing-an-install).
+
+1. Stop the companion and workers. Reconcile and remove outstanding preview
+   servers and tracing resources as described in
+   [Limits and cleanup](#limits-and-cleanup). Keep the old database, grant
+   files and receipts until that is confirmed.
+2. Create a new dedicated database, migrate the Hub in it and apply
+   `schema.sql` as above. Projects, revisions, receipts and offers do not
+   carry over. Neither do the Hub's own accounts, devices and sessions, so
+   every Mac has to enroll again.
 
 In invited mode, startup verifies the current offer and binding columns,
 tenant isolation, one-project uniqueness, consent permissions and cleanup
@@ -69,11 +72,10 @@ expiry, pause and handoff cannot renew an offer. Never edit or delete a grant
 to rearm a project. A new preview requires a fresh project UUID, independent
 source and budget review, a new grant and explicit writer consent.
 
-Run only the updated companion after upgrading. Existing projects keep
-their writers, revisions, receipts and pending work. Older Macs can keep
-saving until the first [writer handoff](API.md#move-the-writer). After a
-claim, every save and pause must carry the new writer generation. Downgrading
-to the old companion could bypass that check.
+Older Macs can keep saving until the first
+[writer handoff](API.md#move-the-writer). After a claim, every save and pause
+must carry the new writer generation. Never run an older companion on this
+database. It could bypass that check.
 
 Run the [storage service](../storage.mjs) with a dedicated versioned bucket.
 Configure the companion's process environment separately.
@@ -96,7 +98,10 @@ Configure the companion's process environment separately.
 cargo +1.93.1 run --manifest-path Preview/hub/Cargo.toml --locked
 ```
 
-The companion refuses to start if the schema or storage settings are missing.
+The companion refuses to start if the schema, including the two usage tables
+and their triggers, or the storage settings are missing. When it cannot read a
+limit it answers 500 and writes the entitlement's key and the kind of failure
+to standard error.
 
 The preview worker needs a dedicated, unprivileged login on this development
 database. Grant `USAGE` on the schema and the specific table and column grants
@@ -208,9 +213,17 @@ Migration 0028 limits transcript history served from Hub. Neither meter
 counts project object storage or applies to the project revision API.
 Project usage and provider reservations have independent limits.
 
-An owner may have 32 heads and 128 MiB of unique retained source objects.
+Two Hub entitlements limit each owner. `projects.count` is the number of
+project heads and falls back to 32. `projects.retainedBytes` is the unique
+retained source and falls back to 134217728 bytes (128 MiB). An operator sets
+either for a user, an organization or the whole Hub with the
+[`b4hub entitlements` commands](../../Infra/README.md#14-entitlements-usage-the-storage-ceiling-and-the-recent-window),
+and the companion reads them on each request.
 [Account usage](API.md#read-account-usage) explains the counts and error
-response. A project lock serializes changes to one writer. A second
+response. Raising `projects.retainedBytes` does not raise the separate
+128 MiB archive limit in [the beta backup](../hosted/BACKUP.md).
+
+A project lock serializes changes to one writer. A second
 transaction-scoped lock covers the owner's final quota check across all
 projects. The limits apply to accepted backups. Interrupted transfers can
 leave unreferenced objects and versioned storage requires separate monitoring.
@@ -229,6 +242,44 @@ WHERE owner_id=:'owner'::uuid
 GROUP BY state;
 ```
 
+### Stored totals and the recount
+
+`b4projects.objects` holds one row for each distinct object in a project, and
+`b4projects.usage` holds each owner's project count and retained bytes.
+Triggers keep both when a project or revision is added, or a project is
+deleted, including by an operator's own SQL and by a cascade from a deleted
+device or account. An owner left with no project and no bytes loses the row, so
+none outlives its account. A total that drifted low stops at zero instead of
+making a deletion fail. The application role can only read the two tables.
+`b4hub accounts show` prints the totals.
+
+The triggers do not see a revision edited or deleted by hand, or a statement
+run with triggers disabled. After one of those, or whenever a total looks
+wrong, recount. **Nothing schedules a recount**, and the Hub's daily recount
+does not cover projects. Run it as the schema owner, one organization at a
+time. `b4hub accounts show` prints the organization's ID.
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -v org="$org" <<'SQL'
+BEGIN;
+SELECT set_config('b4hub.org_id', :'org', true);
+SELECT b4projects.recount_usage();
+COMMIT;
+SQL
+```
+
+It rebuilds that organization's rows from its projects and revisions and
+returns how many owners' totals changed. Without an organization set it
+fails. It is safe while the companion runs, but it locks each owner in turn
+and holds every lock until the transaction ends, so that organization's
+saves, pauses and handoffs wait meanwhile. Commit promptly and choose a quiet
+moment. The time on a large organization has not been measured. If it
+deadlocks with another operator statement or a user's account deletion,
+PostgreSQL ends one of the two. If that was the recount, nothing changed, so
+run it again. These `psql` commands have not been run as written. The tests
+call the same function from Rust.
+
+### Deletion and retention
 
 Project revision metadata and receipts live outside the ordinary Hub change
 feed. Revoking a lost Mac preserves backups for the owner's other Macs.

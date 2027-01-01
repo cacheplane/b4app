@@ -199,6 +199,8 @@ async fn entitlements_show_prints_each_key_with_its_source(pool: PgPool) {
             { "key": "history.servedDays", "value": 30, "source": "default" },
             { "key": "history.servedBytes", "value": "unlimited", "source": "org" },
             { "key": "storage.retainedBytes", "value": 100, "source": "user" },
+            { "key": "projects.count", "value": 32, "source": "fallback" },
+            { "key": "projects.retainedBytes", "value": 134_217_728, "source": "fallback" },
         ])
     );
     for (entry, line) in shown["entitlements"]
@@ -254,6 +256,8 @@ async fn entitlements_changes_and_defaults_print_json(pool: PgPool) {
                 { "key": "history.servedDays", "value": "unlimited", "source": "fallback" },
                 { "key": "history.servedBytes", "value": "unlimited", "source": "fallback" },
                 { "key": key, "value": "unlimited", "source": "default" },
+                { "key": "projects.count", "value": 32, "source": "fallback" },
+                { "key": "projects.retainedBytes", "value": 134_217_728, "source": "fallback" },
             ] }),
         ),
         (

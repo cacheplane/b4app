@@ -5,7 +5,9 @@ mod common;
 
 use std::time::Duration;
 
-use b4hub_core::entitlements::{Allowance, Source, KEYS, STORAGE_RETAINED_BYTES};
+use b4hub_core::entitlements::{
+    Allowance, Source, KEYS, PROJECTS_COUNT, PROJECTS_RETAINED_BYTES, STORAGE_RETAINED_BYTES,
+};
 use b4hub_db::{entitlements, Db, Error};
 use common::{enrolled, enrolled_in, migrated};
 use serde_json::{json, Value};
@@ -148,22 +150,79 @@ async fn a_lock_not_granted_in_time_fails_the_migration_whole(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn nothing_configured_is_unlimited(pool: PgPool) {
+async fn nothing_configured_is_each_keys_fallback(pool: PgPool) {
     let (admin, app) = migrated(&pool).await;
     let d = enrolled(&admin, &app, "ada").await;
     let all = entitlements::effective(&app, d.org_id, d.user_id)
         .await
         .unwrap();
-    assert_eq!(all.len(), 3);
-    assert!(all
-        .iter()
-        .all(|e| e.allowance == Allowance::Unlimited && e.source == Source::Fallback));
+    let resolved: Vec<_> = all.iter().map(|e| (e.key, e.allowance, e.source)).collect();
+    assert_eq!(
+        resolved,
+        [
+            ("history.servedDays", Allowance::Unlimited, Source::Fallback),
+            (
+                "history.servedBytes",
+                Allowance::Unlimited,
+                Source::Fallback
+            ),
+            (
+                "storage.retainedBytes",
+                Allowance::Unlimited,
+                Source::Fallback
+            ),
+            ("projects.count", Allowance::Limit(32), Source::Fallback),
+            (
+                "projects.retainedBytes",
+                Allowance::Limit(134_217_728),
+                Source::Fallback
+            ),
+        ]
+    );
     assert!(entitlements::defaults(&app).await.unwrap().is_empty());
     // Signing up wrote nothing.
     assert_eq!(
         common::count_rows_any_tenant(&admin, "entitlement_assignments").await,
         0
     );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_user_assignment_overrides_the_project_count(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    entitlements::assign(
+        &admin,
+        d.org_id,
+        Some(d.user_id),
+        "projects.count",
+        Allowance::Limit(5),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let all = entitlements::effective(&app, d.org_id, d.user_id)
+        .await
+        .unwrap();
+    let count = all.iter().find(|e| e.key == "projects.count").unwrap();
+    assert_eq!(
+        (count.allowance, count.source),
+        (Allowance::Limit(5), Source::User)
+    );
+
+    // The same answer inside a caller's own transaction, which other crates read it in. The other
+    // project key keeps its fallback.
+    let mut tx = app.tenant_tx(d.org_id).await.unwrap();
+    for (key, expected) in [
+        (PROJECTS_COUNT, Allowance::Limit(5)),
+        (PROJECTS_RETAINED_BYTES, Allowance::Limit(134_217_728)),
+    ] {
+        let allowance = entitlements::effective_in(&mut tx, d.org_id, d.user_id, key)
+            .await
+            .unwrap();
+        assert_eq!(allowance, expected, "{key}");
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -382,6 +441,8 @@ async fn unknown_stored_key_is_ignored(pool: PgPool) {
             (Allowance::Unlimited, Source::Default),
             (Allowance::Unlimited, Source::Fallback),
             (Allowance::Limit(300), Source::Default),
+            (Allowance::Limit(32), Source::Fallback),
+            (Allowance::Limit(134_217_728), Source::Fallback),
         ]
     );
     let defaults = entitlements::defaults(&app).await.unwrap();

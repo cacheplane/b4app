@@ -493,6 +493,23 @@
       await model.disconnect()
     }
 
+    @Test func usageNamesOnlyTheLimitsTheAccountHas() {
+      func line(_ projects: Int?, _ bytes: Int?, count: Int = 2) -> String {
+        ProjectUsageView.stored(
+          ProjectUsageSummary(
+            projectCount: count, projectLimit: projects, storedBytes: 650, storageLimitBytes: bytes,
+            queuedJobs: 0, inFlightJobs: 0, cleanupPending: 0))
+      }
+      #expect(line(8, 4096) == "2 of 8 projects · 650 bytes of 4 KB stored")
+      #expect(line(nil, 4096) == "2 projects · 650 bytes of 4 KB stored")
+      #expect(line(8, nil) == "2 of 8 projects · 650 bytes stored")
+      #expect(line(0, 4096) == "2 of 0 projects · 650 bytes of 4 KB stored")
+      #expect(line(nil, nil) == "2 projects · 650 bytes stored")
+      #expect(line(nil, nil, count: 1) == "1 project · 650 bytes stored")
+      #expect(line(nil, nil, count: 0) == "0 projects · 650 bytes stored")
+      #expect(line(8, nil, count: 1) == "1 of 8 projects · 650 bytes stored")
+    }
+
     @Test func hostedBackupThenPreviewNeedsSeparateConsentForTheSavedGeneration() async throws {
       let transport = ScriptedTransport()
       let model = try await hosted(transport)

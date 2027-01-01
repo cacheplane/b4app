@@ -410,6 +410,8 @@ async fn me_reports_entitlements_and_usage(pool: PgPool) {
             "history.servedDays": null,
             "history.servedBytes": null,
             "storage.retainedBytes": null,
+            "projects.count": 32,
+            "projects.retainedBytes": 134_217_728,
         })
     );
     assert_eq!(
@@ -464,6 +466,8 @@ async fn me_reports_entitlements_and_usage(pool: PgPool) {
             "history.servedDays": 30,
             "history.servedBytes": null,
             "storage.retainedBytes": null,
+            "projects.count": 32,
+            "projects.retainedBytes": 134_217_728,
         })
     );
     assert!(after["usage"]["storedBytes"].as_i64().unwrap() > 0);

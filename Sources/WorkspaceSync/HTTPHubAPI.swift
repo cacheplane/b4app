@@ -441,10 +441,11 @@ extension HTTPHubAPI: ProjectSyncAPI {
   package func projectUsage() async throws -> ProjectUsageSummary {
     let usage: ProjectUsageSummary = try await send(
       .get, "v1/projects/usage", bearer: try await writerToken(), confinedStatus: 200)
-    guard usage.projectLimit > 0, usage.storageLimitBytes > 0,
+    // An absent limit is no limit; zero is a limit the hub can assign.
+    guard
       [
-        usage.projectCount, usage.storedBytes, usage.queuedJobs, usage.inFlightJobs,
-        usage.cleanupPending,
+        usage.projectCount, usage.projectLimit ?? 0, usage.storedBytes, usage.storageLimitBytes ?? 0,
+        usage.queuedJobs, usage.inFlightJobs, usage.cleanupPending,
       ].allSatisfy({ $0 >= 0 })
     else { throw Self.hostedUnavailable }
     return usage

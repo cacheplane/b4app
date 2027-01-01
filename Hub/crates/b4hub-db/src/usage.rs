@@ -1,6 +1,7 @@
 //! The bytes the hub stores for each user (`user_usage`). The `meter_row` triggers of
 //! `0027_entitlements.sql` keep the number in the transaction that writes a synced row; this
-//! module reads it and recounts it from the rows.
+//! module reads it and recounts it from the rows. It also reads the totals the project server
+//! keeps.
 
 use b4hub_core::change::SYNCED_TABLES;
 use sqlx::types::Uuid;
@@ -16,6 +17,24 @@ pub struct Usage {
     pub stored_bytes: i64,
     /// RFC 3339 in UTC.
     pub recounted_at: Option<String>,
+}
+
+/// What the project server records for the projects a user owns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectUsage {
+    pub count: i64,
+    pub retained_bytes: i64,
+}
+
+/// What a read of the project server's totals found. Its schema (`Preview/hub/schema.sql`) is
+/// optional and not one of the hub's migrations, so neither the table nor the right to read it
+/// is a given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectTotals {
+    NotInstalled,
+    /// Installed, but this role may not use the schema or select from the table.
+    NotReadable,
+    Known(ProjectUsage),
 }
 
 /// A user whose recorded number a recount found wrong, and corrected.
@@ -53,6 +72,42 @@ pub async fn usage(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Usage> {
         stored_bytes,
         recounted_at,
     })
+}
+
+/// What the project server holds for the user; zeros when it has recorded nothing.
+pub async fn project_usage(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<ProjectTotals> {
+    let mut tx = db.tenant_tx(org_id).await?;
+    // Found in the catalogs, which every role can read: `to_regclass` is an error, not null, for a
+    // role without USAGE on the schema.
+    let readable: Option<bool> = sqlx::query_scalar(
+        "SELECT has_schema_privilege(current_user, n.oid, 'USAGE') \
+            AND has_table_privilege(current_user, c.oid, 'SELECT') \
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = 'b4projects' AND c.relname = 'usage' AND c.relkind = 'r'",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if readable != Some(true) {
+        tx.commit().await?;
+        return Ok(match readable {
+            None => ProjectTotals::NotInstalled,
+            Some(_) => ProjectTotals::NotReadable,
+        });
+    }
+    let row: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT project_count, retained_bytes FROM b4projects.usage \
+         WHERE org_id = $1 AND owner_id = $2",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let (count, retained_bytes) = row.unwrap_or((0, 0));
+    Ok(ProjectTotals::Known(ProjectUsage {
+        count,
+        retained_bytes,
+    }))
 }
 
 /// The user's stored bytes, read inside the caller's tenant transaction.

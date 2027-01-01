@@ -3,7 +3,8 @@
 
 use b4hub_db::accounts::{self, IdentitySummary, Principal, Suspension};
 use b4hub_db::directory::{self, Account};
-use b4hub_db::{devices, entitlements, orgs, usage, Db};
+use b4hub_db::usage::{self, ProjectTotals};
+use b4hub_db::{devices, entitlements, orgs, Db};
 use clap::builder::RangedU64ValueParser;
 use clap::Subcommand;
 use serde_json::{json, Value};
@@ -337,6 +338,7 @@ async fn show(db: &Db, args: &AccountArgs) -> Result<Report, CliError> {
     let identities = accounts::list_identities(db, Principal { org_id, user_id }).await?;
     let devices = devices::list(db, org_id, user_id).await?;
     let usage = usage::usage(db, org_id, user_id).await?;
+    let projects = usage::project_usage(db, org_id, user_id).await?;
     let effective = entitlements::effective(db, org_id, user_id).await?;
 
     let mut lines = vec!["account:".to_string()];
@@ -362,7 +364,14 @@ async fn show(db: &Db, args: &AccountArgs) -> Result<Report, CliError> {
     let stored = format!("storedBytes {}", usage.stored_bytes);
     let recounted = usage.recounted_at.as_deref().unwrap_or("never");
     let recounted = format!("recountedAt {recounted}");
-    push_section(&mut lines, "usage:", [stored, recounted]);
+    let owned = match &projects {
+        ProjectTotals::NotInstalled => "projects not installed".to_string(),
+        ProjectTotals::NotReadable => "projects not readable by this role".to_string(),
+        ProjectTotals::Known(p) => {
+            format!("projects {} · retainedBytes {}", p.count, p.retained_bytes)
+        }
+    };
+    push_section(&mut lines, "usage:", [stored, recounted, owned]);
     let values = effective
         .iter()
         .map(|e| describe_value(e.key, e.allowance, e.source));
@@ -390,6 +399,14 @@ async fn show(db: &Db, args: &AccountArgs) -> Result<Report, CliError> {
             "usage": {
                 "storedBytes": usage.stored_bytes,
                 "recountedAt": usage.recounted_at,
+            },
+            "projects": match projects {
+                ProjectTotals::NotInstalled => Value::Null,
+                ProjectTotals::NotReadable => json!({ "readable": false }),
+                ProjectTotals::Known(p) => json!({
+                    "count": p.count,
+                    "retainedBytes": p.retained_bytes,
+                }),
             },
             "entitlements": effective
                 .iter()
