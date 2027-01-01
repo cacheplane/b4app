@@ -37,6 +37,19 @@ private func snapshot(
   model.threads.first { $0.id == id }?.title
 }
 
+private func turn(_ status: TurnStatus) -> Turn {
+  Turn(
+    id: "u1", threadId: "t1", operationId: "op-u1", status: status, submission: .acknowledged,
+    outcome: status == .terminal ? .completed : nil, createdAt: "2026-12-31T10:00:00Z",
+    updatedAt: "2026-12-31T10:00:00Z")
+}
+
+private func turnEvent(_ kind: EventKind, _ status: TurnStatus) throws -> AdapterEvent {
+  AdapterEvent(
+    kind: kind, connectionId: "c1", threadId: "t1", turnId: "u1",
+    payload: ["turn": try JSONValue(encoding: turn(status))])
+}
+
 /// A hole in the event stream: one fresh snapshot, and live events go on. (A `usage.read` is the last
 /// thing a refresh asks for, so its count says how many refreshes have run to their end.)
 @Suite(.serialized, .timeLimit(.minutes(5))) @MainActor struct EventGapTests {
@@ -126,6 +139,146 @@ private func snapshot(
     let model = try await connected(transport)
     await model.reconcileAfter("wake")
     #expect(transport.calls(.workspaceReconcile).map { $0["reason"] } == ["wake"])
+    await model.disconnect()
+  }
+
+  /// A guard, as the next one is: a late snapshot already gives way to the rows and turns heard since (D-439).
+  @Test func aGapWhileEventsKeepComingIsRepairedOnce() async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(transport)
+    transport.script(.eventsSnapshot, [.hold])
+    transport.lose()
+    transport.emit(try .threadUpdated(thread("t1", "one")))  // 2
+    try await waitUntil("the repair asks") { transport.heldCount(.eventsSnapshot) == 1 }
+    transport.emit(try .threadUpdated(thread("t1", "two")))  // 3
+    transport.release(
+      .eventsSnapshot, with: try snapshot(at: 2, [thread("t1", "one"), thread("t2", "missed")]))
+    try await waitUntil("repaired") { title(model, "t2") == "missed" && title(model) == "two" }
+    try await waitUntil("the repair ran") { transport.calls(.usageRead).count == 2 }
+    transport.emit(try .threadUpdated(thread("t1", "three")))
+    try await waitUntil("events go on") { title(model) == "three" }
+    #expect(transport.calls(.eventsSnapshot).count == 2)
+    await model.disconnect()
+  }
+
+  @Test func aTurnsEndDuringTheRepairStands() async throws {
+    let transport = ScriptedTransport()
+    transport.script(
+      .eventsSnapshot, [try snapshot(at: 0, [thread("t1", "start")], active: [turn(.running)])])
+    let model = try await connected(transport)
+    try #require(model.activeTurns["t1"]?.id == "u1")
+    transport.script(.eventsSnapshot, [.hold])
+    transport.lose()
+    transport.emit(try .threadUpdated(thread("t1", "one")))  // 2
+    try await waitUntil("the repair asks") { transport.heldCount(.eventsSnapshot) == 1 }
+    transport.emit(try turnEvent(.turnFinished, .terminal))  // 3
+    transport.release(
+      .eventsSnapshot, with: try snapshot(at: 2, [thread("t1", "one")], active: [turn(.running)]))
+    try await waitUntil("the repair ran") { transport.calls(.usageRead).count == 2 }
+    transport.emit(try .threadUpdated(thread("t1", "after")))
+    try await waitUntil("events go on") { title(model) == "after" }
+    #expect(model.activeTurns["t1"] == nil)
+    await model.disconnect()
+  }
+
+  /// The coordinator writes answers and events from two tasks, so an answer can overtake events its
+  /// snapshot already counts. The cursor follows the stream, never the snapshot.
+  @Test func anEventTheSnapshotOvertookIsStillApplied() async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(transport)
+    transport.script(.eventsSnapshot, [.hold])
+    transport.lose()
+    transport.emit(try .threadUpdated(thread("t1", "one")))  // 2
+    try await waitUntil("the repair asks") { transport.heldCount(.eventsSnapshot) == 1 }
+    transport.emit(try turnEvent(.turnStateChanged, .running))  // 3
+    transport.release(.eventsSnapshot, with: try snapshot(at: 4, [thread("t1", "one")]))
+    try await waitUntil("the repair ran") { transport.calls(.usageRead).count == 2 }
+    try await waitUntil("the held event") { model.activeTurns["t1"]?.id == "u1" }
+    transport.emit(try turnEvent(.turnFinished, .terminal))  // 4
+    try await waitUntil("the turn ends") { model.activeTurns["t1"] == nil }
+    await model.disconnect()
+  }
+
+  /// A repair held on a connection that was replaced holds nothing on the new one.
+  @Test func aNewConnectionDoesNotWaitForTheOldRepair() async throws {
+    let first = ScriptedTransport()
+    let second = ScriptedTransport()
+    second.set(threads: [thread("t1", "second")])
+    let transports = TransportQueue([first, second])
+    first.set(threads: [thread("t1", "first")])
+    let model = WorkspaceModel(transportProvider: { try transports.next() })
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    first.script(.eventsSnapshot, [.hold])
+    first.lose()
+    first.emit(try .threadUpdated(thread("t1", "one")))
+    try await waitUntil("the repair asks") { first.heldCount(.eventsSnapshot) == 1 }
+    first.emit(try .threadUpdated(thread("t9", "from the old connection")))
+    model.reconnect()
+    try #require(await model.settledLink() == .ready)
+    second.emit(try .threadUpdated(thread("t1", "live")))
+    try await waitUntil("the new events show") { title(model) == "live" }
+    #expect(model.threads.map(\.id) == ["t1"])
+    #expect(second.calls(.eventsSnapshot).count == 1)
+    await model.disconnect()
+  }
+
+  @Test func aCancelledWaitReturns() async {
+    let hold = EventHold()
+    hold.hold()
+    let waiting = Task { await hold.wait() }
+    await Task.yield()  // so that it is waiting, not only about to
+    waiting.cancel()
+    await waiting.value
+    #expect(hold.isHeld)
+  }
+
+  /// A snapshot assigns the connections outright, so only the hold keeps what was heard of one.
+  @Test func aConnectionHeardDuringTheRepairStands() async throws {
+    let ready = Connection(id: "c1", kind: .codex, label: "Codex", target: "", status: .ready)
+    let transport = ScriptedTransport()
+    transport.set(connections: [ready])
+    let model = try await connected(transport)
+    transport.script(.eventsSnapshot, [.hold])
+    transport.lose()
+    transport.emit(try .threadUpdated(thread("t1", "one")))  // 2
+    try await waitUntil("the repair asks") { transport.heldCount(.eventsSnapshot) == 1 }
+    transport.emit(
+      .connectionChanged(
+        connectionId: "c1", status: .offline, authStatus: .unknown, transport: .disconnected))  // 3
+    transport.release(
+      .eventsSnapshot, with: try snapshot(at: 2, [thread("t1", "one")], connections: [ready]))
+    try await waitUntil("the repair ran") { transport.calls(.usageRead).count == 2 }
+    transport.emit(try .threadUpdated(thread("t1", "after")))
+    try await waitUntil("events go on") { title(model) == "after" }
+    #expect(model.connections.first?.status == .offline)
+    await model.disconnect()
+  }
+
+  /// What the old connection said is numbered by its own stream, so it is not put over the new one's snapshot.
+  @Test func whatTheOldConnectionSaidIsNotPutOverTheNewSnapshot() async throws {
+    let first = ScriptedTransport()
+    let second = ScriptedTransport()
+    first.set(threads: [thread("t1", "first")])
+    second.set(threads: [thread("t1", "second")])
+    let transports = TransportQueue([first, second])
+    let model = WorkspaceModel(transportProvider: { try transports.next() })
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    first.script(.eventsSnapshot, [.hold])
+    let refresh = Task { try await model.refreshSnapshot() }
+    try await waitUntil("the old snapshot is out") { first.heldCount(.eventsSnapshot) == 1 }
+    first.emit(try .threadUpdated(thread("t1", "heard")))  // 1; the new stream is at 0
+    try await waitUntil("heard") { title(model) == "heard" }
+    // Unlike `reconnect()`, this leaves the old client open, so its snapshot is surely still out.
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    #expect(title(model) == "second")
+    // Nor does its answer, when it comes, replace the new one's lists.
+    first.release(.eventsSnapshot, with: try snapshot(at: 1, [thread("t1", "old")]))
+    try await refresh.value
+    #expect(title(model) == "second")
+    await first.close()
     await model.disconnect()
   }
 }

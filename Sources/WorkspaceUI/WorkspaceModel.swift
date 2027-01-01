@@ -967,6 +967,8 @@ public final class WorkspaceModel {
         }
         let client = WorkspaceClient(transport: transport)
         self.client = client
+        // Numbers of the old stream say nothing of the new one.
+        heardForSnapshots = []
         inUse.watch(client)
         let hello = try await client.ready()
         // Subscribed before the first snapshot, so nothing emitted after it is lost (presence
@@ -1233,7 +1235,11 @@ public final class WorkspaceModel {
   /// there nothing else touches the model during the read (`observe` has not started and the link is
   /// not ready), while any other refresh (an event's, a removed server's) must apply its snapshot without
   /// waiting, or a thread made meanwhile would be overwritten by the older list.
-  public func refreshSnapshot(settingsFirst: Bool = false) async throws {
+  ///
+  /// Events go on being applied while the request is out. Only the repair after a gap holds them
+  /// (`repairAfterGap`): `listsIn` is called once the snapshot's lists and presence are applied, before the
+  /// reads that follow, and not at all when the snapshot is dropped or fails.
+  public func refreshSnapshot(settingsFirst: Bool = false, listsIn: () -> Void = {}) async throws {
     guard let client else { return }
     let generation = accountGeneration
     let heardPresence = presenceEvents
@@ -1241,14 +1247,15 @@ public final class WorkspaceModel {
     beginSnapshot()
     defer { endSnapshot() }
     var snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
-    guard generation == accountGeneration else { return }
+    // An old connection's answer must not replace the new one's lists.
+    guard generation == accountGeneration, self.client === client else { return }
     inUse.snapshotAnswered(asked: asked)
     // A read that fails, or that a set overtook, is left to `refreshViewSettings` below, as before.
     var settingsShown = false
     if settingsFirst {
       let settingsChanges = viewSettingsChanges
       let earlySettings = try? await client.request(ViewSettingsGet.self, EmptyParams())
-      guard generation == accountGeneration else { return }
+      guard generation == accountGeneration, self.client === client else { return }
       if let earlySettings, viewSettingsSetsOut == 0, settingsChanges == viewSettingsChanges {
         showViewSettings(earlySettings)
         settingsShown = true
@@ -1296,6 +1303,7 @@ public final class WorkspaceModel {
     if let presence = snapshot.presence, link != .ready || presenceEvents == heardPresence {
       applyPresence(presence)
     }
+    listsIn()
     let listed = (try? await client.request(ServerList.self, EmptyParams()).servers) ?? []
     guard generation == accountGeneration else { return }
     servers = listed
@@ -1305,7 +1313,12 @@ public final class WorkspaceModel {
     }
     await refreshEnvironments()
     guard generation == accountGeneration else { return }
-    await client.resetCursor(epoch: snapshot.epoch, sequence: snapshot.sequence)
+    // On a ready link the cursor follows the stream by itself. The answer can overtake events that the
+    // snapshot counts, and moved on to it the cursor would drop them as duplicates.
+    let cursorEpoch = await client.currentCursor.epoch
+    if link != .ready || cursorEpoch != snapshot.epoch {
+      await client.resetCursor(epoch: snapshot.epoch, sequence: snapshot.sequence)
+    }
     // The snapshot cursor covers missed draft events: the thread in the composer, behind another pane too,
     // and the one being opened are owed a read, under the same guards as for a live update.
     for id in [detail?.thread.id, selectedThreadId].compactMap(\.self) { draftReadsOwed.insert(id) }
@@ -2660,20 +2673,26 @@ public final class WorkspaceModel {
   }
 
   /// `covered` is the first snapshot's position: events at or before it are already in the snapshot
-  /// (presence too, which the phone's snapshot carries).
+  /// (presence too, which the phone's snapshot carries). While a repair's snapshot is out the events wait
+  /// in their stream, and then all of them are applied in order, those the snapshot counts too: a row is
+  /// whole, so the last word on it stands, and a text delta is in no snapshot.
   private func observe(
     _ client: WorkspaceClient, events: AsyncStream<EventEnvelope>, desync: AsyncStream<DesyncReason>,
     covered: (epoch: String, sequence: Int)
   ) async {
+    let hold = EventHold()
     let desyncTask = Task { @MainActor in
       // Why the signal came is not read: `gaps` and `epochChanges` already say which it was.
       for await _ in desync {
         self.inUse.repairTaken()
         // One at a time: the signals of a repair's own time wait in the stream as one.
-        await self.repairAfterGap(client)
+        await self.repairAfterGap(client, hold: hold)
       }
     }
     for await envelope in events {
+      await hold.wait()
+      // No `await` from here to `apply`. A client replaced meanwhile has nothing more to say.
+      if Task.isCancelled || self.client !== client { break }
       if envelope.epoch == covered.epoch, envelope.sequence <= covered.sequence { continue }
       apply(envelope.event, at: envelope.sequence)
     }
@@ -2689,13 +2708,16 @@ public final class WorkspaceModel {
 
   /// This viewer missed events: one fresh snapshot, asked for again after each of `reconnectDelays` in
   /// turn while it fails, since no later event would signal again. The runtimes are not asked, as they
-  /// are after a wake: the coordinator lost nothing.
-  private func repairAfterGap(_ client: WorkspaceClient) async {
+  /// are after a wake: the coordinator lost nothing. `hold` keeps the events from before the request until
+  /// the lists are in, or an older snapshot could undo what was heard meanwhile; it ends with each attempt.
+  private func repairAfterGap(_ client: WorkspaceClient, hold: EventHold) async {
     var attempt = 0
     while !Task.isCancelled, self.client === client, showsStore {
       briefFailures = [:]
       do {
-        try await refreshSnapshot()
+        hold.hold()
+        defer { hold.release() }
+        try await refreshSnapshot(listsIn: { hold.release() })
         refreshBriefs()
         return
       } catch {
