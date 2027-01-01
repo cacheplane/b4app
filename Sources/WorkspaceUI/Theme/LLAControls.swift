@@ -172,20 +172,17 @@ public struct LLABadge: View {
   }
 }
 
-/// Thread state as a dot (visual-system spec, "State colour"). The running ring is the one moving
-/// element in a view; it holds still under Reduce Motion.
+/// Thread state as a dot (visual-system spec, "State colour"). The running ring is still: a mark that
+/// moves for as long as something goes on is `LayerMotion`'s (D-419).
 public struct LLAStateDot: View {
   public var state: ThreadRowState
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var pulse = false
 
   public init(state: ThreadRowState) { self.state = state }
 
   public var body: some View {
     ZStack {
       if state == .running || state == .stopping {
-        Circle().stroke(LLA.Color.ink.opacity(pulse ? 0.08 : 0.3), lineWidth: 1.5).frame(
-          width: 14, height: 14)
+        Circle().stroke(LLA.Color.ink.opacity(0.3), lineWidth: 1.5).frame(width: 14, height: 14)
       }
       if state == .unknown {
         Circle().stroke(LLA.Color.danger, lineWidth: 1.5).frame(width: 8, height: 8)
@@ -194,10 +191,6 @@ public struct LLAStateDot: View {
       }
     }
     .frame(width: 14, height: 14)
-    .onAppear {
-      guard !reduceMotion, state == .running || state == .stopping else { return }
-      withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { pulse = true }
-    }
     .accessibilityLabel(state.label)
   }
 

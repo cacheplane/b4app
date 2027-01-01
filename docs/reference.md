@@ -95,6 +95,14 @@ B4APP_SIGN_IDENTITY="Developer ID Application: <name> (<team-id>)" ./Scripts/pac
 
 It signs every PostgreSQL binary and library, the CLI, the coordinator bundle, and the app with the hardened runtime and a secure timestamp, verifies, submits the zip to the notary service and waits, staples the ticket to the app, re-zips the stapled app, and fails unless `spctl -a -vv` reports `source=Notarized Developer ID`. A rejected submission prints notarytool's log. `B4APP_NOTARY_PROFILE` names another profile; `B4APP_SKIP_NOTARIZE=1` signs without submitting. The team id comes from the certificate, so the repository stores none (`Config/Signing.xcconfig` includes a gitignored `Config/Signing.local.xcconfig` for Xcode).
 
+Every packaged build, signed or ad hoc, also keeps the symbols (dSYMs) of the app, the coordinator, and the CLI in `~/.b4app/symbols/<flavour>-<UTC time>/`, or under the folder `B4APP_SYMBOLS_DIR` names: about 280 MB a build, the newest five of each flavour. Packaging stops if a dSYM is missing or belongs to another build. To read an address from a crash report or a sample, with the load address it gives for that binary:
+
+```bash
+atos -o "$HOME/.b4app/symbols/<flavour>-<UTC time>/Agent Workspace.app.dSYM/Contents/Resources/DWARF/Agent Workspace" -arch arm64 -l <load address> <address>
+```
+
+The coordinator's file is `b4app-coordinator.dSYM/Contents/Resources/DWARF/b4app-coordinator`, and the CLI's `agent-workspace.dSYM/Contents/Resources/DWARF/agent-workspace`.
+
 A Developer ID build also keeps secrets in the data-protection keychain, shared by the app and the coordinator (D-051). That needs two provisioning profiles, made once at developer.apple.com:
 
 1. Identifiers: register the macOS App IDs `com.cacheplane.b4app` and `com.cacheplane.b4app.coordinator`, each with **Keychain Sharing**.
@@ -114,7 +122,7 @@ The Mac app is not eligible for TestFlight or the Mac App Store: both require Ap
 B4APP_ASC_KEY_ID=<key-id> B4APP_ASC_ISSUER_ID=<issuer-id> ./Scripts/upload-ios.sh
 ```
 
-It archives Release with the team from the Developer ID certificate (or `B4APP_TEAM_ID`) and a build number from the UTC time (or `B4APP_BUILD_NUMBER`). It checks that the archive has a privacy manifest and no localhost ATS exception, then uploads with method `app-store-connect`. Builds are for internal testers unless `B4APP_TESTFLIGHT_EXTERNAL=1`, which needs Beta App Review and a reachable hub; `B4APP_UPLOAD=0` exports the `.ipa` to `dist/ios` instead of uploading. A phone needs a hub it can reach over HTTPS: `localhost` on a device is the phone itself.
+It archives Release with the team from the Developer ID certificate (or `B4APP_TEAM_ID`) and a build number from the UTC time (or `B4APP_BUILD_NUMBER`). It checks that the archive has a privacy manifest and no localhost ATS exception, then uploads with method `app-store-connect`. Builds are for internal testers unless `B4APP_TESTFLIGHT_EXTERNAL=1`, which needs Beta App Review and a reachable hub; `B4APP_UPLOAD=0` exports the `.ipa` to `dist/ios` instead of uploading. A phone needs a hub it can reach over HTTPS: `localhost` on a device is the phone itself. An upload first keeps the symbols of the app and the widget in `~/.b4app/symbols/<flavour>-ios-<UTC time>/` (or under `B4APP_SYMBOLS_DIR`), about 80 MB a build, the newest five of each flavour, counted apart from the Mac's, and stops if a dSYM is missing or belongs to another build. That time is not the build number: find a build's set by comparing `dwarfdump --uuid` on its dSYM with the UUID in the crash report.
 
 ### Build flavours
 
