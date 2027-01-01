@@ -19,6 +19,30 @@ import WorkspaceProtocol
     #expect(decoded.publicText == nil)
   }
 
+  @Test func emptyThinkingEnvelopeDoesNotHideTheRecoveredAnswer() throws {
+    let envelope: AgentProtocol.Object = [
+      "index": .integer(0), "type": .string("thinking"), "thinking": .string(""),
+      "signature": .string("private-signature"),
+    ]
+    let answer: AgentProtocol.Object = [
+      "index": .integer(1), "type": .string("text"), "text": .string("recovered"),
+    ]
+    let message = AgentProtocol.Message.Content.blocks([envelope, answer])
+    let decoded = try JSONDecoder().decode(
+      AgentProtocol.Message.Content.self, from: JSONEncoder().encode(message))
+    #expect(decoded == message)
+    #expect(decoded.publicText == "recovered")
+    #expect(AgentProtocol.Message.Content.blocks([envelope]).publicText == nil)
+    var privateBlock = envelope
+    privateBlock["thinking"] = .string("private")
+    #expect(AgentProtocol.Message.Content.blocks([privateBlock, answer]).publicText == nil)
+    var unsigned = envelope
+    unsigned["signature"] = nil
+    #expect(AgentProtocol.Message.Content.blocks([unsigned, answer]).publicText == nil)
+    let tool: AgentProtocol.Object = ["type": .string("tool_use")]
+    #expect(AgentProtocol.Message.Content.blocks([envelope, answer, tool]).publicText == nil)
+  }
+
   @Test func checkpointForkHasItsOwnRootAndOneEffectAcrossExactRetry() async throws {
     try await ProtocolFixture.withFixture(.negotiatedB4V1) { fixture in
       try await fixture.run { client in
