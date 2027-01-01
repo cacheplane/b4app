@@ -4,7 +4,7 @@ Live events go on after a gap in the event stream, and one gap costs one repair.
 
 **Nothing was built or run locally.** Other work held the Mac, so no Swift was compiled, no test was run and neither app was built there. The faults were traced in the code and not reproduced. **No test was seen to fail before its fix.** Which tests fail on the old code is known by reading only, and is listed below.
 
-`swift format lint --strict`, `Scripts/docs-index.sh --check`, `Scripts/check_target_dependencies.py`, `Scripts/ci_scope.py` and the tests of `Scripts/test-swift.sh` were run. Neither of those two scripts needs a change. This change selects the package tests, the app builds and the iOS layout tests. `SocketServerHelloTests` runs in the batch with PostgreSQL and `EventGapTests` in the last one.
+`swift format lint --strict`, `Scripts/docs-index.sh --check`, `Scripts/check_target_dependencies.py`, `Scripts/ci_scope.py` and `Scripts/tests/test_swift_batches.py`, which checks how `Scripts/test-swift.sh` splits its batches, were run. Neither `ci_scope.py` nor `test-swift.sh` needs a change. This change selects the package tests, the app builds and the iOS layout tests. `SocketServerHelloTests` runs in the batch with PostgreSQL and `EventGapTests` in the last one.
 
 ### CI
 
@@ -29,6 +29,7 @@ Not yet run.
 
 - `aGapBeforeTheFirstSnapshotIsRepaired` times out on "the repair ran": nobody listened for the signal that early.
 - `aRepairThatFailsIsTriedAgain` times out on "the first retry waits": nothing retried.
+- `aNewConnectionEndsTheRetry` times out on "the retry waits", for the same reason. On the finished code it also holds that the wait ends with its connection.
 - `aGapAsksForNoReconcile` fails: a `workspace.reconcile` is recorded.
 - `gapsDuringARepairMakeOneMore` is a guard here. The client's change had already mended it: four snapshots before that, three after.
 - `aWakeStillReconciles` is a guard.
@@ -40,6 +41,7 @@ Not yet run.
 - `aCancelledWaitReturns` needs the new type, `EventHold`.
 - `whatTheOldConnectionSaidIsNotPutOverTheNewSnapshot` fails: "heard", said on the old connection, is laid over the new one's snapshot.
 - `aGapWhileEventsKeepComingIsRepairedOnce` and `aTurnsEndDuringTheRepairStands` are guards, as the next section says.
+- `eventsGoOnBeforeTheRepairHasReadTheRest` is a guard: nothing was held before. It holds that the hold ends with the snapshot's lists, and not with the reads after them.
 - `aNewConnectionDoesNotWaitForTheOldRepair` and `SignInTests.signingOutDuringAHeldRepairLeavesNoThreads` are guards.
 
 ### What changed against the plan
@@ -49,12 +51,12 @@ Not yet run.
 - **A new connection clears `heardForSnapshots`.** Its numbers carry no epoch, so what an old connection said could be laid over a new one's snapshot. Found by reading. `whatTheOldConnectionSaidIsNotPutOverTheNewSnapshot` was added for it, beyond the amended plan.
 - **The check that the client is still the model's** also stands after the early read of the view settings, which only connecting does.
 - `EventHold.isHeld` is worked out from the one stored value and not stored beside it. `TransportQueue`, a test helper, is now shared by two suites.
-- **After review:** four comments were corrected, `theFirstEventFollowsTheHello` always closes its server, and `aRepairThatFailsIsTriedAgain` also holds that one signal counts as one repair.
+- **After review:** six comments were corrected, `theFirstEventFollowsTheHello` always closes its server, and `aRepairThatFailsIsTriedAgain` also holds that one signal counts as one repair. Two tests were added, `aNewConnectionEndsTheRetry` and `eventsGoOnBeforeTheRepairHasReadTheRest`, and `aNewConnectionDoesNotWaitForTheOldRepair` now looks for what was held before the new snapshot could hide it.
 - The plan's run of the whole suite and its two app builds were left to CI.
 
 ### Not shown
 
 - **No gap has been counted in real use.** No build with the counters of D-437 has been used yet, so how often gaps happen, and whether this changes it, is not known.
 - Neither app was used by hand, and no gap was made on purpose in a running app.
-- No test covers a retry's wait that is cut short, by a sign-out or a new connection.
+- No test covers a retry's wait that is cut short by `disconnect()` or a sign-out; a new connection's is covered.
 - No test covers `agent-workspace send` going on past a gap.
