@@ -960,6 +960,7 @@ public final class WorkspaceModel {
         }
         let client = WorkspaceClient(transport: transport)
         self.client = client
+        inUse.watch(client)
         let hello = try await client.ready()
         // Subscribed before the first snapshot, so nothing emitted after it is lost (presence
         // included); the events the snapshot already covers are skipped in `observe`.
@@ -1227,8 +1228,10 @@ public final class WorkspaceModel {
     guard let client else { return }
     let generation = accountGeneration
     let heardPresence = presenceEvents
+    let asked = inUse.snapshotAsked()
     let snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
     guard generation == accountGeneration else { return }
+    inUse.snapshotAnswered(asked: asked)
     // A read that fails, or that a set overtook, is left to `refreshViewSettings` below, as before.
     var settingsShown = false
     if settingsFirst {
@@ -2627,12 +2630,17 @@ public final class WorkspaceModel {
   ) async {
     let desync = await client.desync()
     let desyncTask = Task { @MainActor in
-      for await _ in desync { await self.reconcileAfter("reconnect") }
+      // Why the signal came is not read: `gaps` and `epochChanges` already say which it was.
+      for await _ in desync {
+        self.inUse.repairTaken()
+        await self.reconcileAfter("reconnect")
+      }
     }
     for await envelope in events {
       if envelope.epoch == covered.epoch, envelope.sequence <= covered.sequence { continue }
       apply(envelope.event)
     }
+    inUse.collect()
     desyncTask.cancel()
     // A client replaced by `reconnect()` or `disconnect()` says nothing about the link now.
     if link == .ready, self.client === client {
@@ -2669,6 +2677,7 @@ public final class WorkspaceModel {
 
   func apply(_ event: AdapterEvent) {
     if let threadId = event.threadId, deletedThreadIds.contains(threadId) { return }
+    inUse.heard(event)
     switch event.kind {
     case .threadUpdated:
       if let thread = try? event.payload["thread"]?.decode(ConversationThread.self) {

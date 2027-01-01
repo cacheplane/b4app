@@ -2044,3 +2044,73 @@ private struct AttentionDocument: Decodable {
     #expect(!model.isAcknowledged(model.threads[0]))
   }
 }
+
+/// The counts of broken rules (F1). They must mean the same before and after the connection fix (A2)
+/// and the read fix (A3), so a repair is seen here as a second `events.snapshot`, true of both.
+@Suite(.serialized) @MainActor struct InUseCountTests {
+  private func turnEvent(_ id: String, in threadId: String) throws -> AdapterEvent {
+    AdapterEvent(
+      kind: .turnStateChanged, connectionId: "c1", threadId: threadId, turnId: id,
+      payload: ["turn": try JSONValue(encoding: turn(id, in: threadId, status: .running))])
+  }
+
+  /// Connected, and past the point where `observe` has asked for desync signals.
+  private func observing(_ transport: ScriptedTransport) async throws -> WorkspaceModel {
+    transport.set(threads: [thread("t1"), thread("t2")])
+    let model = try await connected(transport)
+    model.refetchDelay = .seconds(3600)
+    transport.emit(try turnEvent("u0", in: "t2"))
+    try await waitUntil("events are applied") { model.activeTurns["t2"]?.id == "u0" }
+    return model
+  }
+
+  @Test func aGapAndItsRepairAreCounted() async throws {
+    let transport = ScriptedTransport()
+    let model = try await observing(transport)
+    #expect(model.inUse.faults.gaps == 0 && model.inUse.faults.repairs == 0)
+    transport.lose(2)
+    transport.emit(try turnEvent("u1", in: "t2"))
+    try await waitUntil("the repair") { transport.recorded(.eventsSnapshot).count == 2 }
+    let faults = model.inUse.faults
+    #expect(faults.gaps == 1 && faults.eventsMissed == 2 && faults.repairs == 1)
+    #expect(faults.epochChanges == 0)
+    await model.disconnect()
+  }
+
+  /// `observe` asks for signals only after the first snapshot, so today nobody hears this one.
+  @Test func aGapNobodyHeardIsStillCounted() async throws {
+    let transport = ScriptedTransport()
+    transport.script(.eventsSnapshot, [.hold])
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.connect()
+    try await waitUntil("snapshot asked") { transport.heldCount(.eventsSnapshot) == 1 }
+    transport.lose()
+    transport.emit(try turnEvent("u1", in: "t2"))
+    let snapshot = EventsSnapshot.Result(epoch: "scripted-epoch", sequence: 2, connections: [], threads: [])
+    transport.release(.eventsSnapshot, with: .result(try JSONValue(encoding: snapshot)))
+    try #require(await model.settledLink() == .ready)
+    #expect(model.inUse.faults.gaps == 1 && model.inUse.faults.eventsMissed == 1)
+    await model.disconnect()
+    #expect(model.inUse.faults.gaps == 1)
+  }
+
+  @Test func aSnapshotAnEventOvertookIsCounted() async throws {
+    let transport = ScriptedTransport()
+    let model = try await observing(transport)
+    #expect(model.inUse.faults.snapshots == 1 && model.inUse.faults.snapshotsOvertaken == 0)
+    let old = EventsSnapshot.Result(
+      epoch: "scripted-epoch", sequence: 1, connections: [], threads: [thread("t1"), thread("t2")])
+    transport.script(.eventsSnapshot, [.hold])
+    let refresh = Task { try await model.refreshSnapshot() }
+    try await waitUntil("snapshot asked") { transport.heldCount(.eventsSnapshot) == 1 }
+    transport.emit(try turnEvent("u1", in: "t2"))
+    try await waitUntil("the event") { model.activeTurns["t2"]?.id == "u1" }
+    transport.release(.eventsSnapshot, with: .result(try JSONValue(encoding: old)))
+    try await refresh.value
+    #expect(model.inUse.faults.snapshots == 2 && model.inUse.faults.snapshotsOvertaken == 1)
+    // One nothing overtook.
+    try await model.refreshSnapshot()
+    #expect(model.inUse.faults.snapshots == 3 && model.inUse.faults.snapshotsOvertaken == 1)
+    await model.disconnect()
+  }
+}

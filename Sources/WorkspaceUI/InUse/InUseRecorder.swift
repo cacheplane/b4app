@@ -71,7 +71,11 @@ import WorkspaceProtocol
     }
   }
 
-  func repairTaken() { count { $0.repairs += 1 } }
+  /// The desync loop took a signal. What the client counted for it is added too.
+  func repairTaken() {
+    collect()
+    count { $0.repairs += 1 }
+  }
 
   /// What to give `snapshotAnswered` once the snapshot asked for now has its answer.
   func snapshotAsked() -> Int { eventsHeard }
