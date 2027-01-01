@@ -147,6 +147,10 @@ final class ScriptedTransport: WorkspaceTransport {
     ConditionNudge.post()
   }
 
+  /// Raises the sequence and sends nothing: the next event leaves a gap of `count`.
+  func lose(_ count: Int = 1) { state.withLock { $0.sequence += count } }
+  var sequence: Int { state.withLock { $0.sequence } }
+
   /// Every command's method, in the order received.
   func methods() -> [String] { state.withLock { $0.calls.map(\.method) } }
 

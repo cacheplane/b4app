@@ -16,6 +16,7 @@ import WorkspaceUI
 @MainActor private func makeSharedModel() -> WorkspaceModel {
   let model = WorkspaceModel(transportProvider: CoordinatorHost.transport, preferences: UserDefaults.standard)
   let flavor = Flavor.current
+  model.inUse.flavor = FlavorTag(rawValue: flavor.rawValue) ?? .unknown
   model.allowsProtocolExecution = flavor.allowsMacProtocolExecution(accountHubURL:)
   model.signInConfiguration = SignInConfiguration(
     siteDomain: flavor.siteDomain, appleSignIn: flavor.appleSignIn, badge: flavor.badge,
@@ -164,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     if quitDecided { return .terminateNow }
     Task { @MainActor in
       await sharedModel.persistDraftNow()
+      sharedModel.inUse.flush()
       let hosting = await CoordinatorHost.shared.isHosting
       guard hosting, let work = await sharedModel.activeWork(),
         !work.localTurns.isEmpty || !work.servers.isEmpty

@@ -512,7 +512,11 @@ public final class WorkspaceModel {
   /// This device's small choices (the last model and permission a new thread used); `UserDefaults`
   /// in the apps, which pass it to `init`, and in memory otherwise, so a test never shares the test
   /// runner's defaults with another. Never synced.
-  @ObservationIgnored public var preferences: any LocalPreferences
+  @ObservationIgnored public var preferences: any LocalPreferences {
+    didSet { inUse.preferences = preferences }
+  }
+  /// What goes wrong while the app is used, counted and kept in `preferences`.
+  public let inUse: InUseRecorder
   /// Set after `connection.login`; the view opens it in the system browser and clears it.
   public var pendingLoginURL: URL?
 
@@ -807,6 +811,7 @@ public final class WorkspaceModel {
     self.transportProvider = transportProvider
     self.accountSource = accountSource
     self.preferences = preferences
+    inUse = InUseRecorder(preferences: preferences)
     self.streams = streams
   }
 
