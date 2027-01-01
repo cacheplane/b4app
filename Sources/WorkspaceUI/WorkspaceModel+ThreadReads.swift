@@ -130,7 +130,8 @@ extension WorkspaceModel {
       if adopted.keptNewer { refused = true }
     } else {
       refused = true
-      if let detail, detail.thread.id == read.thread.id { read.items = detail.items }
+      // Never its own items: the detail may not be on screen yet, and would open with them.
+      read.items = liveRows.over(loadedHistory?.items ?? [])
     }
     inUse.readMerged(refused: refused)
     return read

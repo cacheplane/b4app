@@ -48,12 +48,15 @@ nonisolated struct LiveRows {
   /// The position of the last read taken, and whether it was whole.
   private var taken: Int?
   private var isWhole = false
+  /// The items of the last read taken, while it is a whole one: of those it covers, `rows` holds none.
+  private var whole: [String: DisplayItem] = [:]
 
-  /// How many rows are held (for tests: a local thread must not grow it).
+  /// How many heard rows are held (for tests: a local thread must not grow it).
   var count: Int { rows.count }
 
-  /// False when a read already covers the row, which must then not be written. `unplaced`: the event has
-  /// no sequence of its own, so its row is always taken.
+  /// False when a read already covers the row, which must then not be written. Such a row may still be
+  /// recorded, when that read was not whole, and the next `adopt` or `over` shows it. `unplaced`: the event
+  /// has no sequence of its own, so its row is always taken.
   mutating func hear(_ item: DisplayItem, at sequence: Int, _ end: End, unplaced: Bool = false) -> Bool {
     let covered = !unplaced && taken.map { sequence <= $0 } ?? false
     if covered, isWhole { return false }
@@ -78,23 +81,26 @@ nonisolated struct LiveRows {
     let keptNewer = rows.values.contains { $0.heardAt > position && given[$0.item.id] != $0.item }
 
     if isWhole {
+      whole = given
       rows = rows.filter { $0.value.heardAt > position }
-      let items = given.merging(rows.mapValues(\.item)) { _, heard in heard }
-      return Adopted(items: Self.ordered(items), keptNewer: keptNewer)
-    }
-    for (id, item) in given {
-      var row = rows[id] ?? Row(item: item, itemAt: position, heardAt: 0, ended: false)
-      if row.heardAt > position { continue }
-      row.item = item
-      row.itemAt = position
-      rows[id] = row
+    } else {
+      whole = [:]
+      for (id, item) in given {
+        var row = rows[id] ?? Row(item: item, itemAt: position, heardAt: 0, ended: false)
+        if row.heardAt > position { continue }
+        row.item = item
+        row.itemAt = position
+        rows[id] = row
+      }
     }
     return Adopted(items: over(pages), keptNewer: keptNewer)
   }
 
-  /// The pages with the live items over them, by `(sequence, id)`.
+  /// All that is known of the thread's items, by `(sequence, id)`: the last read's with those heard since over
+  /// them if it was whole, and otherwise the pages with the live items over them.
   func over(_ pages: [Page]) -> [DisplayItem] {
     var items = rows.mapValues(\.item)
+    if isWhole { return Self.ordered(whole.merging(items) { _, heard in heard }) }
     for page in pages {
       if let row = rows[page.item.id], row.ended || row.heardAt > page.askedAt { continue }
       items[page.item.id] = page.item

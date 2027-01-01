@@ -56,6 +56,17 @@ import WorkspaceProtocol
     #expect(live.adopt(read([item("a", 3)]), at: 5, over: [])?.items == [item("a", 3)])
   }
 
+  /// A refused read leaves what is known: the last read's items, with what was heard since.
+  @Test(arguments: [ThreadHistoryState.local, .onMac])
+  func whatIsKnownOutlivesARefusedRead(history: ThreadHistoryState) {
+    var live = LiveRows()
+    let (a, b, c) = (item("a", 1), item("b", 1, sequence: 2), item("c", 1, sequence: 3))
+    _ = live.adopt(read([a, b], history), at: 5, over: [])
+    _ = live.hear(c, at: 6, .open)
+    #expect(live.adopt(read([item("a", 0)], history), at: 4, over: []) == nil)
+    #expect(live.over([]) == [a, b, c])
+  }
+
   @Test func anUnplacedEventIsAlwaysWrittenAndTheNextReadDecides() {
     var live = LiveRows()
     _ = live.adopt(read([item("a", 1)]), at: 5, over: [])
@@ -68,6 +79,13 @@ import WorkspaceProtocol
     for n in 1...100 { _ = live.hear(item("i\(n)", 1, sequence: n), at: n, .ended) }
     _ = live.adopt(read([]), at: 98, over: [])
     #expect(live.count == 2)
+  }
+
+  /// An `unfinished` event leaves the row's `heardAt` alone, so only its own sequence says it is covered.
+  @Test func anUnfinishedEventIsCoveredByItsOwnSequence() {
+    var live = LiveRows()
+    _ = live.adopt(read([item("a", 3)]), at: 5, over: [])
+    #expect(live.hear(item("a", 1), at: 4, .unfinished) == false)
   }
 
   // MARK: Pages
@@ -90,6 +108,14 @@ import WorkspaceProtocol
     #expect(live.over([.init(item: item("a", 7), askedAt: 2)]) == [item("a", 2)])
   }
 
+  /// An item that ended and then began again is open, so a page asked for since is the newer one.
+  @Test func aLaterStartIsNoLongerEnded() {
+    var live = LiveRows()
+    _ = live.hear(item("a", 1), at: 3, .ended)
+    _ = live.hear(item("a", 2), at: 4, .open)
+    #expect(live.over([.init(item: item("a", 7), askedAt: 4)]) == [item("a", 7)])
+  }
+
   /// Unless the history is local, the read holds only what was heard live: what it lacks stays, and what
   /// only it knows gives way to a page.
   @Test(arguments: [ThreadHistoryState.onMac, .loading])
@@ -103,6 +129,15 @@ import WorkspaceProtocol
     let adopted = live.adopt(read([item("only-read", 1, sequence: 3)], history), at: 4, over: pages)
     #expect(
       adopted?.items == [item("old", 1), item("heard", 1, sequence: 2), item("only-read", 2, sequence: 3)])
+  }
+
+  @Test(arguments: [ThreadHistoryState.onMac, .loading])
+  func aReadThatIsNotWholeDoesNotUndoANewerRow(history: ThreadHistoryState) {
+    var live = LiveRows()
+    _ = live.hear(item("a", 2), at: 5, .open)
+    let adopted = live.adopt(read([item("a", 1)], history), at: 4, over: [])
+    #expect(adopted?.items == [item("a", 2)])
+    #expect(adopted?.keptNewer == true)
   }
 
   /// A covered event writes nothing, but that it ended still counts against a page.
@@ -170,6 +205,9 @@ import WorkspaceProtocol
       }
       let behind = published.prefix(max(applied, taken)).filter { shown[$0.id, default: 0] < version($0) }
       #expect(behind.isEmpty, "seed \(seed)")
+      // What is known is always what shows, so a refused read can fall back to it.
+      let known = Dictionary(uniqueKeysWithValues: live.over([]).map { ($0.id, version($0)) })
+      #expect(known == shown, "seed \(seed)")
     }
     published += unpublished
     while applied < published.count { applyNext() }
