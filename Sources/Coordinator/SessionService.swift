@@ -1828,7 +1828,7 @@ public actor SessionService {
     return open
   }
 
-  /// Wake, reconnect, or an explicit request: reconcile every unresolved turn and re-check connections
+  /// A wake, or an explicit request: reconcile every unresolved turn and re-check connections
   /// that are offline or marked `required` (a sign-in made outside the app shows here, D-269). Turns
   /// still `submitting` are mid-dispatch and left to their own path.
   public func reconcileAll(reason: String) async -> WorkspaceReconcile.Result {

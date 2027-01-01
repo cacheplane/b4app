@@ -36,7 +36,7 @@ nonisolated final class CountingPreferences: LocalPreferences {
     return (client, transport)
   }
 
-  /// Holes of one event each, closed by moving the cursor, as a repair does.
+  /// Holes of one event each; the client goes on past each by itself.
   private func tear(_ holes: Int, in client: WorkspaceClient, _ transport: ScriptedTransport) async throws {
     var desync = await client.desync().makeAsyncIterator()
     for _ in 0..<holes {
@@ -44,7 +44,6 @@ nonisolated final class CountingPreferences: LocalPreferences {
       transport.emit(PhoneFixture.link(.connected))
       let reason = await desync.next()
       try #require(reason == .gap)
-      await client.resetCursor(epoch: "scripted-epoch", sequence: transport.sequence)
     }
   }
 
