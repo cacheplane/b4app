@@ -16,6 +16,7 @@ None of these was done, in a Debug or a Release build of the Mac app or on the i
 - this build's title ends in 8 hexadecimal digits that are not zeros;
 - those digits match `dwarfdump --uuid` of the image that holds the code, which in a Debug build may be the app's `.debug.dylib`;
 - `reads` is kept when the app quits within 30 s of opening a thread and starts again;
+- `reads` is kept when the iPhone app goes to the background within 30 s and is then ended;
 - Copy gives JSON that holds only numbers, enum names and UUIDs;
 - Clear brings back "Not measured".
 
@@ -23,7 +24,7 @@ The section has not been seen on screen, nor used with VoiceOver, and a physical
 
 ### No test covers
 
-That a peek at another thread counts no read; that another thread's finished turn or cut text is not counted; that pressing Clear reads the numbers again, or that Copy and Clear are disabled while there are none.
+That the apps write what is unsaved as the Mac app quits and as the iPhone app goes to the background; that pressing Clear reads the numbers again, or that Copy and Clear are disabled while there are none.
 
 ### The baseline
 
