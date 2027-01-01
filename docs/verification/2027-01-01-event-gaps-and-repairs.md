@@ -1,4 +1,4 @@
-## 2027-01-01: Event gaps and their repairs, not built or run locally
+## 2027-01-01: Event gaps and their repairs, built and tested on CI only
 
 Live events go on after a gap in the event stream, and one gap costs one repair. Decision: [D-441](../decisions/D-441-event-gaps-and-repairs.md).
 
@@ -8,7 +8,9 @@ Live events go on after a gap in the event stream, and one gap costs one repair.
 
 ### CI
 
-Not yet run.
+Run [53189067764](https://github.com/cacheplane/b4app/actions/runs/53189067764) on `8f37e594` was the first to build the whole change, the rule that a snapshot has the last word included. Its Swift package tests passed on the first attempt, with `EventGapTests`, `SocketServerHelloTests`, `SignInTests`, `InUseCountTests` and the client's tests among them, and both apps built. Its iOS layout tests had not reported when this was written. The three runs before it were each replaced by a later push before their Mac jobs ended.
+
+CI ran the tests only with the change in place, so it does not show which of them fail without it.
 
 ### Which tests fail on the old code, by reading
 
