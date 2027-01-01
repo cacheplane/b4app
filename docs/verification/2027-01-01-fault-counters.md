@@ -1,4 +1,4 @@
-## 2027-01-01: Broken-rule counters, written but not built or run locally
+## 2027-01-01: Broken-rule counters, built and tested on CI only
 
 The app counts gaps in its events, repairs, overtaken reads and snapshots, cut text and bursts at a turn's end, and shows them in Diagnostics. Decision: [D-437](../decisions/D-437-numbers-from-use-stay-on-the-device.md).
 
@@ -6,7 +6,13 @@ The app counts gaps in its events, repairs, overtaken reads and snapshots, cut t
 
 ### CI
 
-Not yet run.
+Run [53108341579](https://github.com/cacheplane/b4app/actions/runs/53108341579), the first on commit `6d83c849`, passed every job on its first attempt. It was the first time this code was compiled.
+
+- **Swift package tests** passed, with `InUseReportTests`, `InUseRecorderTests`, `InUseCountTests` and `InUseSectionTests` among them, and `GlyphTests` and `MirrorModelTests`, which the change touches.
+- **App builds** passed: the Mac and the iPhone app both compile with the section.
+- **iOS layout tests** passed.
+
+CI ran the tests only with the change in place, so it does not show that they fail without it.
 
 ### Not checked by hand
 
