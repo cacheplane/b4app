@@ -1038,6 +1038,39 @@ import WorkspaceProtocol
     }
   }
 
+  private func place(_ range: Range<Int>, earlier: Int = 0) -> DenseTranscript.Place {
+    .init(first: "e\(range.lowerBound)", rows: Set(range.map { "e\($0)" }), earlier: earlier)
+  }
+
+  @Test func aHeldPlaceDrawsItsRowsAndAtMostTheLimitBelow() {
+    let window = DenseTranscript.window(rows(1_040), .held(place(28..<40)))
+    #expect(window.hidden == 28)
+    #expect(window.entries.first?.id == "e28" && window.entries.last?.id == "e339")
+    #expect(window.later == 700)
+    #expect(window.hidden + window.entries.count + window.later == 1_040)
+  }
+
+  @Test func earlierRowsAreCountedFromTheFirstAndLookBackToAUsersMessage() {
+    let plain = DenseTranscript.window(rows(400), .held(place(388..<400, earlier: 150)))
+    #expect(plain.hidden == 238)
+    // Twelve rows give a reach of two.
+    let near = DenseTranscript.window(rows(400, usersAt: [236]), .held(place(388..<400, earlier: 150)))
+    #expect(near.hidden == 236)
+    let far = DenseTranscript.window(rows(400, usersAt: [235]), .held(place(388..<400, earlier: 150)))
+    #expect(far.hidden == 238)
+  }
+
+  @Test func aPlaceWithItsFirstRowDoesNotLookBack() {
+    #expect(DenseTranscript.window(rows(400, usersAt: [387]), .held(place(388..<400))).hidden == 388)
+  }
+
+  @Test func aPlaceWithNoRowLeftIsTheLatestPage() {
+    let gone = DenseTranscript.Place(first: "z", rows: ["z"])
+    let all = rows(400)
+    let latest = DenseTranscript.window(all, .latest(DenseTranscript.page))
+    #expect(DenseTranscript.window(all, .held(gone)) == latest)
+  }
+
   // MARK: a step's end time
 
   private func ended(_ status: String = "completed", endedAt: JSONValue?) -> DenseTranscript.StepRow {
