@@ -138,10 +138,17 @@ line print the figure alone when there is no limit ("12 projects · 40 MB").
 
 ### Operator
 
-`b4hub accounts show` adds a projects section: count, retained bytes, and the two effective
-limits with their sources. When the hub's database has no `b4projects.usage` table it prints
-that projects are not installed, and `--json` carries `null` for the section. No new commands:
-limits are set with the existing `entitlements` commands.
+`b4hub accounts show` adds a projects line: count and retained bytes. The two limits already
+appear in its entitlements list, so they are not repeated. It has three states: the project
+schema is not installed (`projects not installed`, `null` in `--json`); it is installed but the
+connecting role cannot read it (`projects not readable by this role`, `{"readable": false}`);
+or the totals. The command never fails because of the project schema. No new commands: limits
+are set with the existing `entitlements` commands.
+
+As built, three further points differ from the first draft of this document: `b4projects.usage`
+has no CHECK constraints and its decrements stop at zero, so a drifted total can never block a
+delete; a usage row is removed when both totals reach zero, so a deleted account leaves none;
+and a limit of 0 is a real limit, while a limit too large for the client is reported as none.
 
 ### Recount
 
