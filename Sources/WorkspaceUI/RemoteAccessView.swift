@@ -215,8 +215,12 @@
       "While Agent Workspace is joined to a hub, your Mac stays awake so your phone can reach it. The display can still sleep. A Mac with its lid closed on battery power sleeps anyway."
 
     /// The relay link in a few words: connected since when, or reconnecting with its last error.
-    static func linkLine(joined: Bool, link: HubLinkStatus?, now: Date = Date()) -> String {
+    static func linkLine(
+      joined: Bool, link: HubLinkStatus?, refusal: HubRefusal? = nil, now: Date = Date()
+    ) -> String {
       guard joined else { return "Not joined to a hub" }
+      // The link's own error for a suspension is "refused (403)", which reads as a fault.
+      if refusal == .accountSuspended { return HubRefusalCopy.suspendedLink }
       guard let link else { return "Joined to the hub" }
       switch link.state {
       case .connected:
@@ -241,11 +245,17 @@
             VStack(alignment: .leading, spacing: LLA.Space.m) {
               HStack(spacing: LLA.Space.s) {
                 LLABadge(badgeText, tone: badgeTone)
-                Text(Self.linkLine(joined: model.hubJoined, link: model.hubLink))
+                Text(Self.linkLine(joined: model.hubJoined, link: model.hubLink, refusal: model.hubRefusal))
                   .llaSmall()
                   .lineLimit(2)
                   .textSelection(.enabled)
                   .accessibilityIdentifier("relay-link-status")
+              }
+              if let refusal = model.hubRefusal {
+                Text(HubRefusalCopy.notice(refusal))
+                  .llaSmallMuted()
+                  .fixedSize(horizontal: false, vertical: true)
+                  .accessibilityIdentifier("hub-refusal")
               }
               HStack(spacing: LLA.Space.m) {
                 Button("Add your iPhone…") { pairing = true }
@@ -318,6 +328,7 @@
 
     private var badgeText: String {
       guard model.hubJoined else { return "Off" }
+      if model.hubRefusal == .accountSuspended { return "Paused" }
       switch model.hubLink?.state {
       case .connected?: return "On"
       case .offline?: return "Offline"

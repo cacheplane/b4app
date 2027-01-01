@@ -311,6 +311,51 @@ private final class ClockBox: @unchecked Sendable {
         == "Offline: no route")
   }
 
+  /// A suspended account's link is refused with a 403, which alone reads as a fault: the line and the
+  /// footer say what it is. A storage ceiling leaves the link's line alone and adds the notice.
+  @Test func aRefusalByTheHubIsSaidInTheFooterAndOnTheLinkLine() async throws {
+    let transport = ScriptedTransport()
+    var suspended = joined
+    suspended.link = HubLinkStatus(state: .connecting, lastError: "refused (403)")
+    suspended.refusal = HubRefusal.accountSuspended.rawValue
+    transport.setHub(suspended)
+    let model = try await connectedModel(transport)
+    await model.refreshAccount()
+    #expect(model.hubRefusal == .accountSuspended)
+    #expect(
+      RemoteAccessView.linkLine(joined: true, link: model.hubLink, refusal: model.hubRefusal)
+        == "The hub has suspended this account")
+    #expect(
+      AccountNotices.shown(in: model) == [
+        .init(
+          kind: .hub,
+          text:
+            "This account is suspended at the hub, so sync and phone access are paused. Work on this Mac is unaffected."
+        )
+      ])
+
+    var full = joined
+    full.refusal = HubRefusal.storageCeiling.rawValue
+    transport.setHub(full)
+    await model.refreshAccount()
+    #expect(
+      RemoteAccessView.linkLine(joined: true, link: model.hubLink, refusal: model.hubRefusal)
+        .hasPrefix("Connected since "))
+    #expect(
+      AccountNotices.shown(in: model).map(\.text) == [
+        "The hub is not accepting more history from this account. Work on this Mac is unaffected."
+      ])
+
+    // A refusal a newer coordinator names, and none at all.
+    full.refusal = "somethingNew"
+    transport.setHub(full)
+    await model.refreshAccount()
+    #expect(model.hubRefusal == nil)
+    transport.setHub(joined)
+    await model.refreshAccount()
+    #expect(AccountNotices.shown(in: model).isEmpty)
+  }
+
   /// The spec: "connected since, or reconnecting with its last error".
   @Test func theLinkLineSaysSinceWhenAndTheLastError() throws {
     let since = try #require(Timestamp.date(from: "2026-11-01T09:30:00.000Z"))
