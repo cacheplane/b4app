@@ -181,6 +181,25 @@ import WorkspaceProtocol
     await client.close()
   }
 
+  /// The client delivers the event after a gap; a recording with a hole in it is still refused.
+  @Test func aGapEndsTheRecording() async throws {
+    let (transport, client) = try await makeClient()
+    let session = RecordingSession(client: client, threadId: "thread")
+    let starting = Task { try await session.start() }
+    try await prepare(transport)
+    try await starting.value
+    try transport.receive(
+      .event(
+        EventEnvelope(
+          epoch: "epoch", sequence: 2, event: AdapterEvent(kind: .environmentChanged, connectionId: ""))))
+    for _ in 0..<100 where await session.failure == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(await session.failure == .gap)
+    await #expect(throws: RecordingFailure.gap) { _ = try await session.finish() }
+    await client.close()
+  }
+
   private func makeClient() async throws -> (FakeTransport, WorkspaceClient) {
     let transport = FakeTransport()
     let client = WorkspaceClient(transport: transport)
