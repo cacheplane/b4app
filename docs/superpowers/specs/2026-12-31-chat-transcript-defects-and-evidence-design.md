@@ -743,7 +743,7 @@ New `UT/TranscriptWorkload.swift`: Foundation and `WorkspaceProtocol` only, so a
 | Test | Grows | Limit now | Limit later |
 |---|---|---|---|
 | `entries`, both forms; `WorkCard.of` | item count | below 64 | the same |
-| the same three | text length, items fixed; one turn opened (the card's `soleId`), every step row in it closed | below 64 | below 4, set by item 8 of the order |
+| the same three | text length, items fixed; one turn opened (the card's `soleId`), every step row in it closed | below 64 | below 64, unchanged. Step 1 measured about 1.7 here, so a lower limit would pass before item 8 and prove nothing; item 8 is held by the count of `.evidence` (0 for closed rows) |
 
 - Projection is meant to be linear in the **thread**: the window is cut afterwards (`UI/TranscriptView.swift:446-452`).
 - The second row matters because undrawn text is read today: `isOwnMessage` trims each reply of an ended turn (`DenseTranscript.swift:487-491`), and `stepRow` builds evidence for each closed row of an opened turn (852, 855). A closed turn's steps never reach `stepRow`, so the test must open one, with object inputs: a string input is not copied. `WorkCard.doing` calls `stepRow` only for a duration (`UI/ThreadCard/WorkCard.swift:589`).

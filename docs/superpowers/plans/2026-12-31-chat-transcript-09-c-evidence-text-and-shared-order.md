@@ -28,6 +28,7 @@ It needs nothing from steps 5 to 7. `UI/` is `Sources/WorkspaceUI/`, `UT/` is `T
 - Both forms (`.card`, `.line`) and both platforms go through the same rule. The memo is the Mac's only; without one, callers build directly.
 - Counting tests use a thread id of their own, never `t1`, and sit inside `#if DEBUG`.
 - `RenderWork` budgets only go down.
+- The text-growth limit stays at 64. Step 1 measured text ratios of about 1.7 (1.68 to 1.75) with closed rows' text still read, so the spec's "below 4" for this step would pass before the change and prove nothing. What fails before and passes after is the count of `.evidence`; the ratios are recorded beside it (D-432: counts gate, time informs).
 - Run tests with `./Scripts/test-swift.sh --filter '...'`, one run at a time. Before each commit: `swift format lint --strict --recursive Sources Tests Apps Package.swift`. End commit messages with the session's `Co-Authored-By` line.
 - `Scripts/ci_scope.py` and `Scripts/test-swift.sh` need no edit: `Tests/WorkspaceUITests/` already selects `apple`, and the one new suite falls in the ordinary batch. Nor does `.github/workflows/ci.yml`: since D-425 a restored build recompiles the callers of a changed signature, so the SwiftPM cache key stays.
 
@@ -73,10 +74,10 @@ Anchors were read at `3dd6359d` and hold. Steps 1, 4 and 8 move them, so find ea
 
 **Files:**
 - Modify: `UI/ToolEvidence.swift:37-63`; `UI/DenseTranscript.swift` (`isOwnMessage` 487-491, `shows` 711-714, `Rows.entries` 783-788, `stepRow` 852 and 855)
-- Test: `UT/ToolEvidenceTests.swift`, `UT/TranscriptCorpusTests.swift` (`check(_:)`, 85), `UT/DenseTranscriptTests.swift`, `UT/RenderWorkTests.swift`, `UT/TranscriptGrowthTimingTests.swift`
+- Test: `UT/ToolEvidenceTests.swift`, `UT/TranscriptCorpusTests.swift` (`check(_:)`, 85), `UT/DenseTranscriptTests.swift`, `UT/RenderWorkTests.swift`
 
 **Interfaces:**
-- Consumes (step 1): `RenderWork.note(_:_:in:)`, `RenderWork.counts(of:)`, the kind `evidence`, `TranscriptGrowthTimingTests.textLimit`.
+- Consumes (step 1): `RenderWork.note(_:_:in:)`, `RenderWork.counts(of:)`, the kind `evidence`, `TranscriptGrowthTimingTests.textGrows(_:)` and its JSON files (read, not changed).
 - Produces: `static func ToolEvidence.hasDetail(of item: DisplayItem) -> Bool`, which counts nothing; `static func ToolEvidence.output(of item: DisplayItem) -> Output`, which counts one `evidence`.
 
 - [ ] **Step 1: Write the table** in `ToolEvidenceTests`. `shows` is the old private rule, copied:
@@ -179,11 +180,11 @@ In `RenderWorkTests`, drop `.evidence` from every expected dictionary of `aProje
 }
 ```
 
-- [ ] **Step 3: See them fail.** Set `TranscriptGrowthTimingTests.textLimit` to `4.0` and correct its comment. Run `./Scripts/test-swift.sh --filter 'ToolEvidenceTests|TranscriptCorpusTests|DenseTranscriptTests|RenderWorkTests'`. Expected: FAIL to compile, no member `hasDetail`. Add a stand-in `hasDetail(of:)` that applies `shows`' rule to `detail(of:)`, which nothing in `Sources` calls yet, and run again. Expected: `onlyAnOpenedAgentBuildsEvidence` (3, not 0), `theCardsLastCommandReadsNoEvidence` (1) and the two `RenderWorkTests` whose dictionaries changed (3 and 2) FAIL; the tables and `aMessageOfOnlySpaceIsNoAnswer` PASS. Then run `B4APP_TIMING=1 B4APP_TIMING_DIR="$TMPDIR/timing-before" ./Scripts/test-swift.sh --filter 'TranscriptGrowthTimingTests'`. Expected: `textGrows` FAILS at 4 for at least one rule. Keep the JSON for Task 4.
+- [ ] **Step 3: See them fail.** Run `./Scripts/test-swift.sh --filter 'ToolEvidenceTests|TranscriptCorpusTests|DenseTranscriptTests|RenderWorkTests'`. Expected: FAIL to compile, no member `hasDetail`. Add a stand-in `hasDetail(of:)` that applies `shows`' rule to `detail(of:)`, which nothing in `Sources` calls yet, and run again. Expected: `onlyAnOpenedAgentBuildsEvidence` (3, not 0), `theCardsLastCommandReadsNoEvidence` (1) and the two `RenderWorkTests` whose dictionaries changed (3 and 2) FAIL; the tables and `aMessageOfOnlySpaceIsNoAnswer` PASS. Then run `B4APP_TIMING=1 B4APP_TIMING_DIR="$TMPDIR/timing-before" ./Scripts/test-swift.sh --filter 'TranscriptGrowthTimingTests'`. Expected: PASS at the limit of 64, which this step leaves alone. The counts above are what fail first; the ratios are only recorded. Keep the JSON for Task 4.
 - [ ] **Step 4: Implement `hasDetail(of:)` and `output(of:)`.** True when any holds: `cwd` is not a string; `input ?? arguments` is present and not null; `aggregatedOutput ?? output` is present, null included; `exitCode` is a number; `changes` is a non-empty array. Private helpers pick the input and output values for `detail`, `output` and `hasDetail` alike. `detail(of:)` still counts one `evidence`, not two.
 - [ ] **Step 5: Use them.** `stepRow` asks `hasDetail` for an agent, a step and any other row. An opened agent asks `output(of:)`, and `hasDetail` only where it has no children and no output. Delete `shows`. Give `isOwnMessage` the scalar rule, with `import Foundation` at the top of `DenseTranscript.swift`. `WorkCard.doing` does not change.
 - [ ] **Step 6: Run** Step 3's first command with `|StepRowTests|TurnLineTests|WorkCardTests|TranscriptWorkTests` added. Expected: PASS.
-- [ ] **Step 7: Run the growth suite** again, into `timing-after`. Expected: PASS at 4. Less work may bring `shortMs` under 1: raise that rule's `repeats`, not the limit. If a ratio stays at 4 or more, find the text still read and report it.
+- [ ] **Step 7: Run the growth suite** again, into `timing-after`. Expected: PASS at 64, and no text ratio above the one in `timing-before` by more than the spread between two runs of the same tree. Less work may bring `shortMs` under 1: raise that rule's `repeats`, not the limit. If a text ratio rose, find the text still read and report it. Do not lower `textLimit`.
 - [ ] **Step 8: Commit** `perf(transcript): build no evidence text for a closed row`
 
 ### Task 2: One order, and the card's missing command
@@ -387,7 +388,7 @@ In `TranscriptCorpusTests.check(_:)`, for no group open and for every group open
 
 - [ ] **Step 1: Check both platforms.** `./Scripts/test-swift.sh`; `swift build -c release --target WorkspaceUI`; `./Scripts/generate-project.sh`, then `xcodebuild build -project B4App.xcodeproj -scheme B4App-iOS -destination 'generic/platform=iOS Simulator'`. Expected: all pass, with no new warning.
 - [ ] **Step 2: Write the decision.** Take the number with `Scripts/docs-index.sh --next` when the pull request opens; `D-NNN` stands for it until then. It **extends D-393** (the card also leaves out a send that never left once a later turn exists), leaves **D-255 unchanged**, and amends nothing. It says: one `ThreadOrder`; the memo's key and why it retains the array; entries and cards stay uncached until a measurement asks; whether a row opens is `ToolEvidence.hasDetail`; the sidebar's error check builds its own order; a jump to an item nothing draws is `.missing`.
-- [ ] **Step 3: Write the gate record:** commit and Mac, the six growth ratios before and after with `textLimit` at 4, orders for a tool event before (from Task 3, Step 2) and after (1), and what was not checked (Release, a real iPhone). Claim no speed.
+- [ ] **Step 3: Write the gate record:** commit and Mac, the `.evidence` counts before (3 and 1) and after (0), the six growth ratios before and after at the unchanged limit of 64, said to inform and not to gate, orders for a tool event before (from Task 3, Step 2) and after (1), and what was not checked (Release, a real iPhone). Claim no speed.
 - [ ] **Step 4: Update `AGENTS.md`.** In the bullet on the Mac thread's card, after the sentence on `DenseTranscript.entries` and `reveal`: "`ThreadOrder` (`Sources/WorkspaceUI/ThreadOrder.swift`; D-NNN) is the one rule for a thread's order, sub-agent tree and groups, read by both and by `WorkCard`; on the Mac `ThreadDetailView` owns the `ThreadOrderMemo` they share, which goes by the items' storage and never compares them. Whether a step row opens is `ToolEvidence.hasDetail`, which builds no text; `ToolEvidence.detail` is only for a row that is open." Add one fixture-tested row to `docs/milestones.md`.
 - [ ] **Step 5: Run** `Scripts/docs-index.sh --check`, the format lint and `python3 -m unittest discover -s Scripts/tests -p 'test_*.py'`. Expected: PASS.
 - [ ] **Step 6: Commit** `docs: one order for the transcript and the card`, then open the pull request.
