@@ -350,8 +350,7 @@ struct TranscriptView: View {
         if folds.holds {
           Button("Jump to latest") {
             endJump()
-            folds.release()
-            proxy.scrollTo("bottom", anchor: .bottom)
+            returnToEnd(proxy)
           }
           .buttonStyle(.llaSecondary)
           // The pill's fill is close to the page's: a rule keeps its edge visible over the transcript.
@@ -388,8 +387,7 @@ struct TranscriptView: View {
       .onChange(of: sent) { old, new in
         guard new > old else { return }
         endJump()
-        folds.release()
-        proxy.scrollTo("bottom", anchor: .bottom)
+        returnToEnd(proxy)
       }
       // A background task's "Show in Transcript": open what holds its step, draw it, scroll to it.
       .onChange(of: reveal) { _, request in
@@ -459,6 +457,15 @@ struct TranscriptView: View {
   private func show(_ run: String, at place: TranscriptContent.OpenedLine, proxy: ScrollViewProxy) {
     guard place.end > place.room else { return }
     proxy.scrollTo(TranscriptContent.runId(run), anchor: place.height > place.room ? .top : .bottom)
+  }
+
+  /// The reader goes back to the end: the hold is let go at once, and the scroll waits for the next turn of
+  /// the main actor. A release can change which rows are drawn, and a scroll in the same update reads the
+  /// layout from before it and stops short of the new end.
+  private func returnToEnd(_ proxy: ScrollViewProxy) {
+    folds.release()
+    proxy.scrollTo("bottom", anchor: .bottom)
+    Task { @MainActor in proxy.scrollTo("bottom", anchor: .bottom) }
   }
 
   /// Keeps the end in view as the thread grows, unless an opened turn or a reader who scrolled back
