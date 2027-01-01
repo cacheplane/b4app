@@ -1104,6 +1104,29 @@ extension MirrorModelTests {
     await older.model.disconnect()
   }
 
+  /// An item heard after a page was asked for is newer than the page's copy of it, ended or not.
+  @Test func anItemHeardDuringAPageReadStands() async throws {
+    let older = try await loadedOlder()
+    let text = { older.model.detail?.items.last?.payload["text"]?.stringValue }
+    try await dropMac(older)
+    older.presence(online: true)
+    let request = try await older.request()
+    // Awaited, not polled: `historyTask` is not observed, so `waitUntil` would sit out its whole timeout.
+    let page = try #require(older.model.historyTask)
+    older.socket.deliver(try itemEvent(.messageStarted, agent("heard meanwhile")))
+    try await waitUntil("the live item") { older.ids == ["old-5", "old-6", "item-9"] }
+    try older.answer(request.id, items: [Self.old(6), agent("the page's older copy")], next: 6)
+    await page.value
+    await withKnownIssue("A3") { #expect(text() == "heard meanwhile") }
+    // A page asked for after it began is the newer one.
+    try await dropMac(older)
+    older.presence(online: true)
+    let next = try await older.request()
+    try older.answer(next.id, items: [Self.old(6), agent("the whole message")], next: 6)
+    try await waitUntil("the newer copy") { text() == "the whole message" }
+    await older.model.disconnect()
+  }
+
   /// A message that had only begun when the link dropped, and ended meanwhile: the Mac's copy is the whole
   /// one. A completed live item still wins over a page's.
   @Test(arguments: [false, true])
