@@ -1,9 +1,5 @@
 import WorkspaceProtocol
 
-#if DEBUG
-  import Synchronization
-#endif
-
 /// What a thread draws, in order. No SwiftUI: the views only draw it, so the Mac and
 /// the phone read a thread the same way.
 enum DenseTranscript {
@@ -194,19 +190,6 @@ enum DenseTranscript {
     items.filter { $0.type != TaskList.itemType || !($0.payload["steps"]?.arrayValue ?? []).isEmpty }
   }
 
-  #if DEBUG
-    /// Calls of `entries` by thread id, for the test that a streamed token does not run
-    /// the grouping again. Keyed by thread so tests running beside it do not move its count.
-    private static let projectionCalls = Mutex<[String: Int]>([:])
-
-    static func projections(of thread: String) -> Int { projectionCalls.withLock { $0[thread] ?? 0 } }
-
-    private static func countProjection(_ items: [DisplayItem]) {
-      guard let thread = items.first?.threadId else { return }
-      projectionCalls.withLock { $0[thread, default: 0] += 1 }
-    }
-  #endif
-
   /// `open` holds the groups whose lines are open and the ids of the step rows that are open; an agent's
   /// row draws its children only while its id is there, and in the card's form a plan's step its work.
   /// `holds`: an ended turn the card keeps (`CardProblem.heldTurn`). `unfolded`: turns drawn as the card's is,
@@ -215,9 +198,8 @@ enum DenseTranscript {
     items: [DisplayItem], turns: [Turn], open: Set<String>, tasks: [BackgroundTask] = [], form: Form = .line,
     holds: String? = nil, unfolded: Set<String> = []
   ) -> [Entry] {
-    #if DEBUG
-      countProjection(items)
-    #endif
+    let thread = items.first?.threadId
+    RenderWork.note(.projections, in: thread)
     // A send that never reached the runtime stands, with "Not sent.", until a later turn exists; then it
     // is not drawn, so a resend of the restored draft does not show the message twice. Its turn and
     // items stay in the store.
@@ -278,9 +260,11 @@ enum DenseTranscript {
     }
 
     let drawn = Set(groupOrder)
+    var laidOut = groupOrder.count
     // A turn with no items here: a running one (begun on another device, its message not here yet)
     // has its line from the moment it exists; a failed or stopped one, its note.
     for turn in turns where !drawn.contains(turn.id) {
+      laidOut += 1
       if form == .card {
         guard !inCard.contains(turn.id) else { continue }
         result += cardLayout(
@@ -292,6 +276,7 @@ enum DenseTranscript {
       }
       if hasNote(turn) { result.append(.note(turn)) }
     }
+    RenderWork.note(.turnsLaidOut, laidOut, in: thread)
     return result
   }
 

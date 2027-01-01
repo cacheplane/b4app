@@ -168,8 +168,8 @@
         streams.append("Streaming ", to: "n-live")
         ticker.fire()
         for _ in 0..<10 { await pass() }
-        let before = DenseTranscript.projections(of: thread)
-        #expect(before > 0, "the transcript was never drawn")
+        let before = RenderWork.counts(of: thread)
+        #expect(before[.projections, default: 0] > 0, "the transcript was never drawn")
 
         for index in 0..<50 {
           streams.append("word\(index) ", to: "n-live")
@@ -183,7 +183,9 @@
         }
         for _ in 0..<10 { await pass() }
         #expect(streams.stream(for: "n-live")?.shown.hasSuffix("word49 ") == true)
-        #expect(DenseTranscript.projections(of: thread) == before)
+        let after = RenderWork.counts(of: thread)
+        #expect(after[.projections] == before[.projections])
+        #expect(after[.parses] == before[.parses])
       }
     #endif
 

@@ -468,7 +468,7 @@
           folds: TranscriptFolds()),
         size: CGSize(width: 720, height: 400))
       defer { screen.close() }
-      let before = DenseTranscript.projections(of: "clock-th")
+      let before = RenderWork.counts(of: "clock-th")[.projections, default: 0]
       #expect(before > 0)
       // The running line draws its clock: 42 s since the turn began, spoken in words.
       #expect(
@@ -476,7 +476,7 @@
           $0.hasPrefix("Working, 4") && $0.hasSuffix(" seconds")
         })
       try await Task.sleep(for: .seconds(1.3))
-      #expect(DenseTranscript.projections(of: "clock-th") == before)
+      #expect(RenderWork.counts(of: "clock-th")[.projections] == before)
     }
 
     @Test func stackedTheActionWordWraps() {

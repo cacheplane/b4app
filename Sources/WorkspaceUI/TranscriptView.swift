@@ -457,6 +457,7 @@ struct TranscriptContent: View {
       Text("No messages yet. Say something below.").llaMuted()
     }
     let window = window(unfolded)
+    let _ = RenderWork.note(.rowsDrawn, window.entries.count, in: detail.thread.id)
     if window.hidden > 0 {
       Button("Show earlier") { folds.showEarlier(keeping: window.entries.first?.id) }
         .buttonStyle(.llaLink)
