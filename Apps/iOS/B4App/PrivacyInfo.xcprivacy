@@ -6,7 +6,7 @@
      must match before a build with sign-in goes to TestFlight. `UserDefaults` holds
      the app's own small choices on this device (CA92.1); no other required-reason API is used;
      `PrivacyManifestTests` reads the sources and fails until an API used there has its entry
-     here (D-051, D-NNN). -->
+     here (D-051, D-434). -->
 <plist version="1.0">
 <dict>
   <key>NSPrivacyTracking</key>
