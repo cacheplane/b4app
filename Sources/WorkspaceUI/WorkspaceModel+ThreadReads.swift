@@ -2,13 +2,25 @@ import WorkspaceProtocol
 
 /// Reads of a thread that are out. An answer and the live events reach the model by separate tasks, and two
 /// reads can be out at once, so an answer can land after something newer was shown. Each read therefore keeps
-/// what is said of its thread's turns while it is out, and where that is newer than its answer it stands: a
-/// turn that ended does not run again until the next read.
+/// what is said of its thread while it is out, and where that is newer than its answer it stands: a turn that
+/// ended does not run again, and a message that completed does not go, until the next read. A turn says itself
+/// how new it is (`updatedAt`); a message does not, so the answer says where the event stream was when it was
+/// taken (`ThreadRead.Result.sequence`), and what came after that is newer. A snapshot is held to the same.
 extension WorkspaceModel {
   struct ThreadReadOut {
     let threadId: String
     /// The newest word on each turn since the read was asked for, by the turn's id.
     var turns: [String: Turn] = [:]
+    /// The last word on each item since then, by the item's id, and where the event stream was at it.
+    var items: [String: (item: DisplayItem, sequence: Int)] = [:]
+    /// Of the answers of other reads shown since then, the one taken last.
+    var shown: ThreadRead.Result?
+  }
+
+  /// What was said, while a snapshot was out, of a thread that need not be the open one.
+  enum HeardWord {
+    case turn(Turn, threadId: String)
+    case row(ConversationThread)
   }
 
   /// A read of the thread is asked for. `endThreadRead` must follow, whatever becomes of it.
@@ -30,6 +42,19 @@ extension WorkspaceModel {
     }
   }
 
+  /// An event began, changed or completed an item of its thread, which need not be the open one yet.
+  func noteItem(of event: AdapterEvent, at sequence: Int) {
+    switch event.kind {
+    case .messageStarted, .messageCompleted, .toolStarted, .toolCompleted: break
+    default: return
+    }
+    let tickets = threadReadsOut.filter { $0.value.threadId == event.threadId }.keys
+    guard !tickets.isEmpty, let item = try? event.payload["displayItem"]?.decode(DisplayItem.self) else {
+      return
+    }
+    for ticket in tickets { threadReadsOut[ticket]?.items[item.id] = (item, sequence) }
+  }
+
   /// What an event says of a turn, or the turn as the open thread shows it where that is newer: on the phone
   /// the rows come by sync and the events by the relay, so an event can come after the row that overtook it.
   func newest(_ turn: Turn, of threadId: String) -> Turn {
@@ -39,12 +64,27 @@ extension WorkspaceModel {
     return shown
   }
 
-  /// The answer as it is to be shown: its turns, and what its row says of them, with what was said while it
-  /// was out, unless the answer is newer. Called as the answer is shown, with no wait between, since an event
+  /// The answer as it is to be shown: its items and turns, and what its row says of them, with what was said
+  /// while it was out, unless the answer is newer. An answer taken before one that was shown since gives way
+  /// to that one. Called as the answer is shown, with no wait between, since an event
   /// could come in it.
   func upToDate(_ answer: ThreadRead.Result, asked ticket: Int) -> ThreadRead.Result {
+    let out = threadReadsOut[ticket]
     var read = answer
-    for heard in (threadReadsOut[ticket]?.turns ?? [:]).values {
+    if let taken = answer.sequence, let shown = out?.shown, let later = shown.sequence, later > taken {
+      read = shown
+    }
+    if let taken = read.sequence {
+      for heard in (out?.items ?? [:]).values where heard.sequence > taken {
+        if let index = read.items.firstIndex(where: { $0.id == heard.item.id }) {
+          read.items[index] = heard.item
+        } else {
+          read.items.append(heard.item)
+        }
+      }
+      read.items.sort { $0.sequence < $1.sequence }
+    }
+    for heard in (out?.turns ?? [:]).values {
       let index = read.turns.firstIndex { $0.id == heard.id }
       if let index, read.turns[index].updatedAt > heard.updatedAt { continue }
       read.thread.activity?.openWork += heard.openWork - (index.map { read.turns[$0].openWork } ?? 0)
@@ -56,16 +96,86 @@ extension WorkspaceModel {
       }
       // The row's latest turn by the row's own rule (`ThreadActivity`).
       let latest = read.turns.max { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
-      guard latest?.id == heard.id, var activity = read.thread.activity else { continue }
-      activity.latestTurnId = heard.id
-      activity.latestTurnStatus = heard.status
-      activity.latestTurnOutcome = heard.outcome
-      activity.lastActivityAt = max(activity.lastActivityAt, heard.updatedAt)
-      if heard.status == .terminal { activity.planProgress = nil }
-      read.thread.activity = activity
+      if latest?.id == heard.id { read.thread.activity?.follow(latest: heard) }
     }
     endThreadRead(ticket)
     noteTurns(read.turns, of: read.thread.id, answering: ticket)
+    if let taken = read.sequence {
+      for (other, out) in threadReadsOut
+      where out.threadId == read.thread.id && (out.shown?.sequence ?? -1) < taken {
+        threadReadsOut[other]?.shown = read
+      }
+    }
     return read
+  }
+
+  // MARK: - Snapshots
+
+  /// A snapshot is asked for. `endSnapshot` must follow, whatever becomes of it.
+  func beginSnapshot() { snapshotsOut += 1 }
+
+  func endSnapshot() {
+    snapshotsOut -= 1
+    if snapshotsOut == 0 { heardForSnapshots = [] }
+  }
+
+  /// An event said this, or a read taken at `sequence` (one that does not say where it was taken is no word).
+  func note(_ word: HeardWord, at sequence: Int?) {
+    guard snapshotsOut > 0, let sequence else { return }
+    heardForSnapshots.append((word, sequence))
+  }
+
+  /// The snapshot as it is to be shown: its turns and rows with what was said since it was taken. Like the
+  /// reads', called as it is shown.
+  func upToDate(_ answer: EventsSnapshot.Result) -> EventsSnapshot.Result {
+    var snapshot = answer
+    let since = heardForSnapshots.filter { $0.sequence > answer.sequence }
+    for (word, _) in since.sorted(by: { $0.sequence < $1.sequence }) {
+      switch word {
+      case .row(let heard):
+        let index = snapshot.threads.firstIndex { $0.id == heard.id }
+        if heard.userDeletedAt != nil || deletedThreadIds.contains(heard.id) {
+          if let index { snapshot.threads.remove(at: index) }
+        } else if let index {
+          snapshot.threads[index] = heard.filled(from: snapshot.threads[index])
+        } else {
+          snapshot.threads.append(heard)
+        }
+      case .turn(let heard, let threadId):
+        let known = snapshot.activeTurns.first { $0.id == heard.id }
+        // A turn the row does not know as its latest is left to the read that its event asked for.
+        if let index = snapshot.threads.firstIndex(where: { $0.id == threadId }),
+          snapshot.threads[index].activity?.latestTurnId == heard.id
+        {
+          if let known { snapshot.threads[index].activity?.openWork += heard.openWork - known.openWork }
+          snapshot.threads[index].activity?.follow(latest: heard)
+        }
+        snapshot.activeTurns.removeAll { $0.id == heard.id }
+        if heard.status != .terminal { snapshot.activeTurns.append(heard) }
+      }
+    }
+    return snapshot
+  }
+}
+
+extension ConversationThread {
+  /// This row with what an event's payload may lack, from the row known before.
+  func filled(from known: ConversationThread) -> ConversationThread {
+    var row = self
+    row.activity = activity ?? known.activity
+    row.ownerDeviceName = ownerDeviceName ?? known.ownerDeviceName
+    row.ownerDeviceId = ownerDeviceId ?? known.ownerDeviceId
+    return row
+  }
+}
+
+extension ThreadActivity {
+  /// What the row says of its latest turn, by the row's own rule.
+  fileprivate mutating func follow(latest turn: Turn) {
+    latestTurnId = turn.id
+    latestTurnStatus = turn.status
+    latestTurnOutcome = turn.outcome
+    lastActivityAt = max(lastActivityAt, turn.updatedAt)
+    if turn.status == .terminal { planProgress = nil }
   }
 }

@@ -824,13 +824,13 @@ public actor SessionService {
     }
     let connection = try db.connection(id: thread.connectionId)
     if connection?.enabled == false || connection?.isProtocolReadOnly == true {
-      return try readResult(thread)
+      return try await readResult(thread)
     }
     if connection?.kind == .agentProtocol {
       if context.protocolTransport != nil, !params.peek, protocolConversations[Data(thread.id.utf8)] == nil {
         try? await reconcileProtocolConversation(thread)
       }
-      return try readResult(thread)
+      return try await readResult(thread)
     }
     if let reconciling = try db.activeTurn(threadId: thread.id), reconciling.status == .reconciling {
       await reconcile(reconciling, thread: thread)
@@ -840,7 +840,7 @@ public actor SessionService {
     {
       thread = (try? await loadHistory(thread)) ?? thread
     }
-    return try readResult(thread)
+    return try await readResult(thread)
   }
 
   /// A thread's pending requests, oldest first, and with `details` its latest turn, that turn's steps
@@ -872,20 +872,20 @@ public actor SessionService {
     guard let connection = try db.connection(id: thread.connectionId) else {
       throw WorkspaceError(.notFound, "Connection \(thread.connectionId) does not exist.")
     }
-    if !connection.enabled || connection.isProtocolReadOnly { return try readResult(thread) }
+    if !connection.enabled || connection.isProtocolReadOnly { return try await readResult(thread) }
     if connection.kind == .agentProtocol, context.protocolTransport != nil {
       try await reconcileProtocolConversation(thread)
-      return try readResult(try db.thread(id: thread.id) ?? thread)
+      return try await readResult(try db.thread(id: thread.id) ?? thread)
     }
     if Self.identityChanged(thread: thread, connection: connection) {
       thread = await setContinuity(thread, .identityChanged)
-      return try readResult(thread)
+      return try await readResult(thread)
     }
     if let active = try db.activeTurn(threadId: thread.id), active.status != .submitting {
       await reconcile(active, thread: thread)
     }
     thread = try await loadHistory(thread, surfaceRecovery: true)
-    return try readResult(thread)
+    return try await readResult(thread)
   }
 
   /// How long an ended task stays: the task service's retention, so a read lists what a prune keeps.
@@ -893,13 +893,16 @@ public actor SessionService {
     (context.backgroundTasks?.timing ?? BackgroundTaskService.Timing()).retention
   }
 
-  private func readResult(_ thread: ConversationThread) throws -> ThreadRead.Result {
-    ThreadRead.Result(
+  private func readResult(_ thread: ConversationThread) async throws -> ThreadRead.Result {
+    // Before the rows are read, as in `events.snapshot`: a row is written before its event is published.
+    let sequence = await context.eventLog.sequence
+    return ThreadRead.Result(
       thread: try db.thread(id: thread.id) ?? thread, turns: try db.turns(threadId: thread.id),
       items: try db.displayItems(threadId: thread.id),
       requests: try db.pendingRuntimeRequests(threadId: thread.id),
       backgroundTasks: try db.backgroundTasks(
-        threadId: thread.id, endedSince: Timestamp.string(from: Date().addingTimeInterval(-taskRetention))))
+        threadId: thread.id, endedSince: Timestamp.string(from: Date().addingTimeInterval(-taskRetention))),
+      sequence: sequence)
   }
 
   /// A thread created under one native identity never continues under another (spec 5.1).

@@ -1794,6 +1794,28 @@ actor EventCollector {
     #expect(after.activeTurns.isEmpty)
     await h.stop()
   }
+
+  /// A read, and a reconcile's answer, say where the event stream was when they were taken, so a client can
+  /// tell what it heard since from what the answer already holds.
+  @Test func aReadSaysWhereTheEventStreamWas() async throws {
+    let h = try await Harness.start()
+    let thread = try await h.newThread(try await h.addCodex())
+    let turn = try await h.send(thread, "hello")
+    try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == turn.id }
+    for reconciling in [false, true] {
+      let before = try await h.client.request(EventsSnapshot.self, EmptyParams()).sequence
+      let read =
+        reconciling
+        ? try await h.client.request(
+          ThreadReconcile.self, ThreadReconcile.Params(threadId: thread.id),
+          options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30)))
+        : try await h.read(thread)
+      let after = try await h.client.request(EventsSnapshot.self, EmptyParams()).sequence
+      let taken = try #require(read.sequence)
+      #expect(before > 0 && (before...after).contains(taken))
+    }
+    await h.stop()
+  }
 }
 
 @Suite(.serialized) struct ContinuityTests {

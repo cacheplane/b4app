@@ -312,6 +312,27 @@ private final class WriteCounter: Sendable {
     await client.close()
   }
 
+  /// Every way of reading a thread says where the event stream was when it was taken.
+  @Test func readsSayWhereTheEventStreamWas() async throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(try fixtureAsStored())
+    let transport = MirrorTransport(store: store, version: "0.2.0")
+    let client = WorkspaceClient(transport: transport)
+    _ = try await client.ready()
+    let read = ThreadRead.Params(threadId: "thread-1")
+    #expect(try await client.peekThread(id: "thread-1", scope: .init()).sequence == 0)
+
+    transport.publish(
+      try store.apply([change("threads", "thread-1", "update", column: "title", value: "Renamed")]))
+    let now = try await client.request(EventsSnapshot.self, EmptyParams()).sequence
+    #expect(now > 0)
+    #expect(try await client.peekThread(id: "thread-1", scope: .init()).sequence == now)
+    // Before the plain read: a thread already in front is not prepared.
+    #expect(try await transport.prepareThread(id: "thread-1")?.activate(id: "thread-1")?.read.sequence == now)
+    #expect(try await client.request(ThreadRead.self, read).sequence == now)
+    await client.close()
+  }
+
   @Test func publishEmitsThreadConnectionAndItemEventsInSequence() async throws {
     let store = try MirrorStore.inMemory()
     let transport = MirrorTransport(store: store, version: "0.2.0")
@@ -731,7 +752,9 @@ private final class WriteCounter: Sendable {
     #expect(try await RelayHarness.nextFrame(socket) == .unwatch(threadId: "thread-2"))
     #expect(try await RelayHarness.nextFrame(socket) == .watch(threadId: "thread-1"))
     #expect(transport.overlaidThreadIds == ["thread-1"])
-    let live = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+    var live = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+    // The stream can have moved on between the two.
+    live.sequence = ready.read.sequence
     #expect(ready.read == live)
     await client.close()
     await h.relay.stop()

@@ -785,6 +785,9 @@ public final class WorkspaceModel {
   /// The reads of a thread that are out, by the order they were asked for (`WorkspaceModel+ThreadReads.swift`).
   @ObservationIgnored var threadReadsOut: [Int: ThreadReadOut] = [:]
   @ObservationIgnored var threadReadCount = 0
+  /// How many snapshots are out, and what was said meanwhile, for them.
+  @ObservationIgnored var snapshotsOut = 0
+  @ObservationIgnored var heardForSnapshots: [(word: HeardWord, sequence: Int)] = []
   @ObservationIgnored private var deferredDetailRefresh: String?
   private enum RefetchPhase { case reading, changedDuringRead }
   @ObservationIgnored private var refetchPhase: [String: RefetchPhase] = [:]
@@ -1225,7 +1228,9 @@ public final class WorkspaceModel {
     guard let client else { return }
     let generation = accountGeneration
     let heardPresence = presenceEvents
-    let snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
+    beginSnapshot()
+    defer { endSnapshot() }
+    var snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
     guard generation == accountGeneration else { return }
     // A read that fails, or that a set overtook, is left to `refreshViewSettings` below, as before.
     var settingsShown = false
@@ -1238,6 +1243,14 @@ public final class WorkspaceModel {
         settingsShown = true
       }
     }
+    // One taken later was shown while this one was out, and its caller reads the rest.
+    if link == .ready, let shown = snapshotPosition, shown.epoch == snapshot.epoch,
+      shown.sequence > snapshot.sequence
+    {
+      return
+    }
+    snapshotPosition = (snapshot.epoch, snapshot.sequence)
+    snapshot = upToDate(snapshot)
     tabsHaveThreads = true
     let filterBefore = connectionFilter
     connections = snapshot.connections
@@ -1282,7 +1295,6 @@ public final class WorkspaceModel {
     await refreshEnvironments()
     guard generation == accountGeneration else { return }
     await client.resetCursor(epoch: snapshot.epoch, sequence: snapshot.sequence)
-    snapshotPosition = (snapshot.epoch, snapshot.sequence)
     // The snapshot cursor covers missed draft events: the thread in the composer, behind another pane too,
     // and the one being opened are owed a read, under the same guards as for a live update.
     for id in [detail?.thread.id, selectedThreadId].compactMap(\.self) { draftReadsOwed.insert(id) }
@@ -1705,6 +1717,7 @@ public final class WorkspaceModel {
       if let before { readHistoryIfATurnEnded(since: before) }
       if draftReadsOwed.contains(id) { reloadRemoteDraftIfIdle(threadId: id) }
       store(thread)
+      note(.row(thread), at: read.sequence)
       resolvePendingSends(with: read.turns)
       prunePendingSends()
       let active = read.turns.last { $0.status != .terminal }
@@ -2091,9 +2104,7 @@ public final class WorkspaceModel {
     // Archiving or unarchiving moves a thread into or out of a list; it does not arrive.
     var moved = false
     if let index = threads.firstIndex(where: { $0.id == thread.id }) {
-      fresh.activity = fresh.activity ?? threads[index].activity
-      fresh.ownerDeviceName = fresh.ownerDeviceName ?? threads[index].ownerDeviceName
-      fresh.ownerDeviceId = fresh.ownerDeviceId ?? threads[index].ownerDeviceId
+      fresh = fresh.filled(from: threads[index])
       moved = threads[index].archived != fresh.archived
       if threads[index] == fresh {
         if detail?.thread.id == thread.id, detail?.thread != fresh { detail?.thread = fresh }
@@ -2277,6 +2288,7 @@ public final class WorkspaceModel {
     }
     resolvePendingSends(with: read.turns)
     store(thread)
+    note(.row(thread), at: read.sequence)
     if !peek { await markReadIfNeeded(threadId: threadId) }
   }
 
@@ -2639,7 +2651,7 @@ public final class WorkspaceModel {
     }
     for await envelope in events {
       if envelope.epoch == covered.epoch, envelope.sequence <= covered.sequence { continue }
-      apply(envelope.event)
+      apply(envelope.event, at: envelope.sequence)
     }
     desyncTask.cancel()
     // A client replaced by `reconnect()` or `disconnect()` says nothing about the link now.
@@ -2675,12 +2687,15 @@ public final class WorkspaceModel {
     }
   }
 
-  func apply(_ event: AdapterEvent) {
+  /// `sequence` is the event's position; without one it is newer than every answer.
+  func apply(_ event: AdapterEvent, at sequence: Int = .max) {
     if let threadId = event.threadId, deletedThreadIds.contains(threadId) { return }
+    noteItem(of: event, at: sequence)
     switch event.kind {
     case .threadUpdated:
       if let thread = try? event.payload["thread"]?.decode(ConversationThread.self) {
         store(thread)
+        note(.row(thread), at: sequence)
         if detail?.thread.id == thread.id || selectedThreadId == thread.id {
           reloadRemoteDraftIfIdle(threadId: thread.id)
         }
@@ -2730,6 +2745,7 @@ public final class WorkspaceModel {
       if let threadId = event.threadId, let said = try? event.payload["turn"]?.decode(Turn.self) {
         let turn = newest(said, of: threadId)
         noteTurns([turn], of: threadId)
+        note(.turn(turn, threadId: threadId), at: sequence)
         if turn.status != .terminal {
           activeTurns[threadId] = turn
         } else if activeTurns[threadId].map({ $0.id == turn.id }) ?? true {
@@ -2956,6 +2972,7 @@ public final class WorkspaceModel {
     #endif
     stopThreadOpen()
     accountGeneration += 1
+    heardForSnapshots = []
     onboardingBusy = false
     accountSettingsBusy = false
     deleteInFlight = false
