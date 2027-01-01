@@ -1,0 +1,10 @@
+## 2026-12-31 (chat transcript evidence)
+
+- **D-NNN Counts gate, time informs.** CI holds the chat transcript's work by counting it and by how it grows, never by how long it took. The design is `docs/superpowers/specs/2026-12-31-chat-transcript-defects-and-evidence-design.md`. Before this, a model that laid the whole thread out again for every token got past the test meant to catch it: `aTokenDoesNotRerunTheGrouping` hosts a transcript without the model.
+  - **The counters.** `RenderWork` counts projections, turns laid out, cards, payloads read, block bodies, parses, diff splits and rows, by thread id. It is DEBUG only: a Release build counts nothing. The counts only grow and there is no reset, so a test reads before and after, on a thread id no other test uses.
+  - **What gates.** `TranscriptWorkTests` holds one event on a thread on screen to `TranscriptBudget`, at 20 items and at 400: none of the projections, cards and parses for a token, and a first measured number for the others. `TranscriptGrowthTimingTests` runs the projection and the Mac's card at n and at 16n and fails at 64 times or more. It extends the timing process of D-252, by the same measure.
+  - **What informs.** Milliseconds are kept and not judged. CI uploads what its timing process measured as `swift-timing`, kept for 7 days, in a step that cannot fail the job. A hosted Mac's clock depends on what else runs there, so a limit in milliseconds would either fail at random or catch nothing.
+  - **Budgets only go down.** Each is the number first measured, not a target. Whoever improves one lowers it, and nobody raises it to make a test pass.
+  - **What it costs.** `TranscriptWorkTests` adds about 40 s to the ordinary tests, over half of it spent waiting for a drawn thread to come to rest.
+  - **What it does not show.** That the app is fast, or what a Release build or an iPhone does. The text ratios are near 2 already, so that limit would miss a modest regression.
+  - It amends no decision. [First numbers](../verification/2026-12-31-transcript-counts-and-growth.md).
