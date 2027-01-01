@@ -86,6 +86,20 @@ struct ProjectSyncCommandsTests {
     }
   }
 
+  @Test func usageJSONLeavesOutTheLimitsTheAccountDoesNotHave() throws {
+    func keys(_ projects: Int?, _ bytes: Int?) throws -> Set<String> {
+      let output = try Format.jsonOk(
+        ProjectUsageSummary(
+          projectCount: 12, projectLimit: projects, storedBytes: 4096, storageLimitBytes: bytes,
+          queuedJobs: 2, inFlightJobs: 1, cleanupPending: 0))
+      let envelope = try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]
+      return Set(try #require(envelope?["result"] as? [String: Any]).keys)
+    }
+    let figures: Set = ["projectCount", "storedBytes", "queuedJobs", "inFlightJobs", "cleanupPending"]
+    #expect(try keys(nil, nil) == figures)
+    #expect(try keys(32, 8192) == figures.union(["projectLimit", "storageLimitBytes"]))
+  }
+
   @Test func separatesSavedSourceFromPreviewFailures() {
     let result = ProjectSyncCommand.summary(
       .init(

@@ -156,10 +156,12 @@
     /// What the account stores, against each limit it has.
     static func stored(_ usage: ProjectUsageSummary) -> String {
       let count = usage.projectCount.formatted()
-      let projects = usage.projectLimit.map { "\(count) of \($0.formatted())" } ?? count
+      let projects =
+        usage.projectLimit.map { "\(count) of \($0.formatted()) projects" }
+        ?? (usage.projectCount == 1 ? "1 project" : "\(count) projects")
       let used = bytes(usage.storedBytes)
       let storage = usage.storageLimitBytes.map { "\(used) of \(bytes($0))" } ?? used
-      return "\(projects) projects · \(storage) stored"
+      return "\(projects) · \(storage) stored"
     }
 
     private static func bytes(_ value: Int) -> String {
