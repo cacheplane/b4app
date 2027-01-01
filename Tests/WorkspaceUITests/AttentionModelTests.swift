@@ -111,11 +111,12 @@ final class ScriptedTransport: WorkspaceTransport {
     state.withLock { $0.replies[method.rawValue, default: []].append(contentsOf: replies) }
   }
 
-  /// Answers the oldest held request for `method`; false when none is held.
+  /// Answers the oldest (or `newest`) held request for `method`; false when none is held.
   @discardableResult
-  func release(_ method: WorkspaceProtocol.Method, with reply: Reply) -> Bool {
+  func release(_ method: WorkspaceProtocol.Method, with reply: Reply, newest: Bool = false) -> Bool {
     let line: Data? = state.withLock { state in
-      guard let index = state.held.firstIndex(where: { $0.method == method.rawValue }) else { return nil }
+      let held = state.held.indices.filter { state.held[$0].method == method.rawValue }
+      guard let index = newest ? held.last : held.first else { return nil }
       let requestId = state.held.remove(at: index).requestId
       switch reply {
       case .result(let value):
@@ -593,6 +594,136 @@ private struct AttentionDocument: Decodable {
     // The turn's end still ends it.
     transport.emit(try finished(turn("u1", in: "t1", at: 2)))
     try await waitUntil("ended") { !model.streams.isStreaming("i1") }
+  }
+
+  /// t1 open with its turn u1 running, and the next two reads of it held.
+  private func openWithHeldReads(
+    _ transport: ScriptedTransport
+  ) async throws -> (model: WorkspaceModel, running: Turn, ended: Turn, thread: ConversationThread) {
+    let row = thread("t1", readTurnId: "u0", activity: activity(turn: "u1", status: .running, at: 2))
+    let running = turn("u1", in: "t1", status: .running, at: 2)
+    var ended = turn("u1", in: "t1", at: 2)
+    ended.updatedAt = minutes(3)
+    transport.set(threads: [row])
+    transport.setRead(read(row, turns: [turn("u0", in: "t1", at: 1), running]))
+    let model = try await connected(transport)
+    model.refetchDelay = .milliseconds(1)
+    await model.openThread(id: "t1")
+    while let task = model.refetchTasks["t1"] { await task.value }
+    transport.script(.threadRead, [.hold, .hold])
+    return (model, running, ended, row)
+  }
+
+  /// A read asked for while a turn ran (a refresh, or the thread opened again) lands after the turn's end
+  /// was heard. Whether it says the turn runs or does not know it yet, the turn stays ended.
+  @Test(arguments: [true, false], [true, false])
+  func aLateReadDoesNotUndoATurnsEnd(opening: Bool, knowsTheTurn: Bool) async throws {
+    let transport = ScriptedTransport()
+    let (model, running, ended, row) = try await openWithHeldReads(transport)
+    let open = opening ? Task { await model.openThread(id: "t1") } : nil
+    if !opening { model.scheduleRefetch(threadId: "t1") }
+    try await waitUntil("the read is out") { transport.heldCount(.threadRead) == 1 }
+
+    transport.emit(try finished(ended))
+    try await waitUntil("the end is heard") { model.detail?.activeTurn == nil }
+    // The read the end asks for stays out, so only the late one is judged.
+    if opening { try await waitUntil("the next read is out") { transport.heldCount(.threadRead) == 2 } }
+    let u0 = turn("u0", in: "t1", at: 1)
+    let late = read(row, turns: knowsTheTurn ? [u0, running] : [u0])
+    #expect(transport.release(.threadRead, with: .result(try JSONValue(encoding: late))))
+    await open?.value
+    try await waitUntil("the late read is in") {
+      transport.heldCount(.threadRead) == 1 && model.detail?.turns.first?.id == "u0"
+    }
+    #expect(model.detail?.turns == [u0, ended])
+    #expect(model.activeTurns["t1"] == nil)
+    #expect(model.threads.first?.activity?.latestTurnStatus == .terminal)
+    await model.disconnect()
+  }
+
+  /// What a read says of a turn is newer than an event heard while it was out: the read is right.
+  @Test func aReadNewerThanWhatWasHeardWins() async throws {
+    let transport = ScriptedTransport()
+    let (model, running, ended, row) = try await openWithHeldReads(transport)
+    model.scheduleRefetch(threadId: "t1")
+    try await waitUntil("the read is out") { transport.heldCount(.threadRead) == 1 }
+    transport.emit(
+      AdapterEvent(
+        kind: .turnStateChanged, connectionId: "c1", threadId: "t1", turnId: "u1",
+        payload: ["turn": try JSONValue(encoding: running)]))
+    transport.emit(delta("t1"))
+    try await waitUntil("heard") { model.streams.isStreaming("i1") }
+    let newer = read(row, turns: [turn("u0", in: "t1", at: 1), ended])
+    #expect(transport.release(.threadRead, with: .result(try JSONValue(encoding: newer))))
+    try await waitUntil("the read is in") { model.detail?.activeTurn == nil }
+    #expect(model.detail?.turns.last == ended)
+    await model.disconnect()
+  }
+
+  /// The end was never heard: a newer read told it, and the read asked for before that one lands last.
+  @Test func anOlderReadDoesNotUndoWhatANewerOneSaid() async throws {
+    let transport = ScriptedTransport()
+    let (model, running, ended, row) = try await openWithHeldReads(transport)
+    let u0 = turn("u0", in: "t1", at: 1)
+    model.scheduleRefetch(threadId: "t1")
+    try await waitUntil("the first read is out") { transport.heldCount(.threadRead) == 1 }
+    let open = Task { await model.openThread(id: "t1") }
+    try await waitUntil("the second read is out") { transport.heldCount(.threadRead) == 2 }
+    let old = read(row, turns: [u0, running])
+    var done = row
+    done.activity = activity(turn: "u1", status: .terminal, outcome: .completed, at: 3)
+    let new = read(done, turns: [u0, ended])
+    #expect(transport.release(.threadRead, with: .result(try JSONValue(encoding: new)), newest: true))
+    await open.value
+    #expect(model.detail?.turns == [u0, ended])
+    #expect(transport.release(.threadRead, with: .result(try JSONValue(encoding: old))))
+    // `refetchTasks` is not observed: the older read's end is awaited by its task.
+    await model.refetchTasks["t1"]?.value
+    #expect(model.detail?.turns == [u0, ended])
+    #expect(model.activeTurns["t1"] == nil)
+    #expect(model.threads.first?.activity?.latestTurnStatus == .terminal)
+    #expect(model.threadReadsOut.isEmpty)
+    await model.disconnect()
+  }
+
+  /// The other way round: a read says that the turn ended, and the event from while it ran comes after it.
+  @Test func aLateEventDoesNotUndoATurnsEnd() async throws {
+    let transport = ScriptedTransport()
+    let (model, running, ended, row) = try await openWithHeldReads(transport)
+    let turns = [turn("u0", in: "t1", at: 1), ended]
+    let open = Task { await model.openThread(id: "t1") }
+    try await waitUntil("the read is out") { transport.heldCount(.threadRead) == 1 }
+    #expect(
+      transport.release(.threadRead, with: .result(try JSONValue(encoding: read(row, turns: turns)))))
+    await open.value
+    #expect(model.detail?.turns == turns)
+
+    model.apply(
+      AdapterEvent(
+        kind: .turnStateChanged, connectionId: "c1", threadId: "t1", turnId: "u1",
+        payload: ["turn": try JSONValue(encoding: running)]))
+    #expect(model.detail?.turns == turns)
+    #expect(model.activeTurns["t1"] == nil)
+    await model.disconnect()
+  }
+
+  /// What an older read says is nothing to a newer one: a turn the newer one no longer has is gone.
+  @Test func anOlderReadSaysNothingToANewerOne() async throws {
+    let transport = ScriptedTransport()
+    let (model, running, _, row) = try await openWithHeldReads(transport)
+    let u0 = turn("u0", in: "t1", at: 1)
+    model.scheduleRefetch(threadId: "t1")
+    try await waitUntil("the first read is out") { transport.heldCount(.threadRead) == 1 }
+    let open = Task { await model.openThread(id: "t1") }
+    try await waitUntil("the second read is out") { transport.heldCount(.threadRead) == 2 }
+    let old = read(row, turns: [u0, running])
+    #expect(transport.release(.threadRead, with: .result(try JSONValue(encoding: old))))
+    await model.refetchTasks["t1"]?.value
+    let new = read(row, turns: [u0])
+    #expect(transport.release(.threadRead, with: .result(try JSONValue(encoding: new))))
+    await open.value
+    #expect(model.detail?.turns == [u0])
+    await model.disconnect()
   }
 
   @Test(arguments: [true, false])
