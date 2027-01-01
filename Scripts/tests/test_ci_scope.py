@@ -329,7 +329,7 @@ class WorkflowTests(unittest.TestCase):
         tests = package.split("      - &swift-tests\n")[1].split("      - ", 1)[0]
         self.assertIn("B4APP_TIMING_DIR: ${{ runner.temp }}/timing\n", tests)
         upload = package.split("      - &upload-timing\n")[1].split("      - ", 1)[0]
-        self.assertIn("        if: always()\n", upload)
+        self.assertIn("        if: (github.event_name != 'pull_request' || !cancelled())\n", upload)
         self.assertIn("        continue-on-error: true\n", upload)
         self.assertIn("uses: actions/upload-artifact@", upload)
         self.assertIn("name: swift-timing\n", upload)
