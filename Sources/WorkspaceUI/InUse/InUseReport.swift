@@ -100,8 +100,7 @@ nonisolated struct InUseReport: Codable, Equatable, Sendable {
   /// How often a rule of order was broken. Each counter keeps the meaning written here through any
   /// change to the code that counts it; a change of meaning raises `currentSchema`.
   nonisolated struct Faults: Codable, Equatable, Sendable {
-    /// One per hole in the events: the first gap at a cursor position, not every event refused
-    /// after it.
+    /// Holes in the event sequence, each counted once: the cursor moves on past it.
     var gaps = 0
     /// The events those holes missed: per hole, the event's sequence minus the cursor's, minus 1.
     var eventsMissed = 0

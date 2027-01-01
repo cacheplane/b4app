@@ -110,6 +110,64 @@ enum BackgroundTaskFixture {
     await model.disconnect()
   }
 
+  @Test func aStepThatCannotBeShownIsSaidForTheNewestRequestOnly() async throws {
+    let task = BackgroundTaskFixture.task("a", displayItemId: "i1")
+    let (model, _) = try await open(tasks: [task])
+    var heard: [String] = []
+    model.announce = { heard.append($0) }
+    model.revealInTranscript(task)
+    let old = try #require(model.transcriptReveal)
+    model.revealInTranscript(task)
+    let new = try #require(model.transcriptReveal)
+    model.revealed(old, .missing)
+    for outcome in [RevealOutcome.shown, .inCard, .superseded] { model.revealed(new, outcome) }
+    #expect(heard.isEmpty)
+    model.revealed(new, .missing)
+    model.revealed(new, .notDrawn)
+    #expect(heard == Array(repeating: "That step is not in the transcript.", count: 2))
+    await model.disconnect()
+  }
+
+  /// A transcript is given a request until one has answered it, whatever the answer.
+  @Test(arguments: [RevealOutcome.shown, .inCard, .missing, .notDrawn, .superseded])
+  func anAnsweredRequestIsGivenToNoTranscript(_ outcome: RevealOutcome) async throws {
+    let task = BackgroundTaskFixture.task("a", displayItemId: "i1")
+    let (model, _) = try await open(tasks: [task])
+    model.announce = { _ in }
+    #expect(model.unansweredReveal == nil)
+    model.revealInTranscript(task)
+    let first = try #require(model.unansweredReveal)
+    model.revealed(first, outcome)
+    #expect(model.unansweredReveal == nil)
+    // The serial counts on, and an older answer does not stand for a newer request.
+    model.revealInTranscript(task)
+    let second = try #require(model.unansweredReveal)
+    model.revealInTranscript(task)
+    let third = try #require(model.unansweredReveal)
+    #expect([first, second, third].map(\.serial) == [1, 2, 3])
+    model.revealed(second, .superseded)
+    #expect(model.unansweredReveal == third)
+    // Nor does one that comes late open a newer one again.
+    model.revealed(third, outcome)
+    model.revealed(second, .superseded)
+    #expect(model.unansweredReveal == nil && model.transcriptReveal == third)
+    await model.disconnect()
+  }
+
+  /// The iPhone's pager cannot be hosted here, so the sources say what each transcript is given.
+  @Test func everyTranscriptIsGivenOnlyAnUnansweredRequest() throws {
+    let code = try SourceScan.code(in: "Sources/WorkspaceUI")
+    func files(giving request: String) throws -> Set<String> {
+      let given = "\\breveal:.*\\b\(request)\\b"
+      return Set(try code.filter { try !SourceScan.matches(of: given, in: $0.value).isEmpty }.keys)
+    }
+    #expect(
+      try files(giving: "unansweredReveal") == [
+        "Sources/WorkspaceUI/ThreadsView.swift", "Sources/WorkspaceUI/Tabs/ThreadPager.swift",
+      ])
+    #expect(try files(giving: "transcriptReveal").isEmpty)
+  }
+
   @Test func aTaskWithoutAStepRevealsNothing() async throws {
     let task = BackgroundTaskFixture.task("a")
     let (model, _) = try await open(tasks: [task])

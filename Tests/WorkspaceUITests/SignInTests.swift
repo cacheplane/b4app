@@ -350,6 +350,28 @@ extension Array where Element == ScreenElement {
     #expect(model.composerText.isEmpty)
   }
 
+  @Test func signingOutDuringAHeldRepairLeavesNoThreads() async throws {
+    let transport = ScriptedTransport()
+    let old = thread("t1", environment: "p1")
+    transport.set(threads: [old])
+    let model = try await connected(signedIn, transport: transport)
+    transport.script(.eventsSnapshot, [.hold])
+    transport.lose()
+    transport.emit(try .threadUpdated(old))
+    try await waitUntil("the repair asks") { transport.heldCount(.eventsSnapshot) == 1 }
+    transport.emit(try .accountChanged(signedOut))
+    #expect(
+      transport.release(
+        .eventsSnapshot,
+        with: .result(
+          try JSONValue(
+            encoding: EventsSnapshot.Result(
+              epoch: "scripted-epoch", sequence: 2, connections: [], threads: [old])))))
+    try await waitUntil("sign-in") { model.rootScreen == .signIn }
+    #expect(model.threads.isEmpty)
+    #expect(transport.calls(.eventsSnapshot).count == 2)
+  }
+
   @Test func signingOutForgetsFiltersSendsAndTimers() async throws {
     let transport = ScriptedTransport()
     let model = try await withOpenThread(transport)

@@ -6,7 +6,7 @@ import WorkspaceProtocol
 @testable import WorkspaceUI
 
 /// Hands out one transport per connect, in order; a `nil` entry fails that connect.
-nonisolated private final class TransportQueue: @unchecked Sendable {
+nonisolated final class TransportQueue: @unchecked Sendable {
   private let lock = NSLock()
   private var queue: [ScriptedTransport?]
   private(set) var connects = 0

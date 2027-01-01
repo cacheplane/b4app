@@ -6,4 +6,4 @@
   - **Checks in progress** start afresh with each snapshot, as before, and then follow the events after it.
   - **One thread's exit is left out.** When a thread's `claude` process exits, its event says "ready" and an unknown sign-in, though the coordinator leaves the connection as it was. The snapshot's word stands there.
   - **Not covered**, and older than this change. That exit event still changes the connection's sign-in state as it is heard, until the next event or snapshot. A check that fails by an error announces the status from before it began. On the phone, a row whose environment alone changed loses to a late snapshot, since its stamp did not move. The servers' list (`server.list`) is read after the snapshot and has no such rule. All were found by reading the code.
-  - This amends D-439's "Not covered".
+  - This amends D-439's "Not covered". It also ends what D-441 left: a snapshot asked for outside its repair no longer puts back an old connection status. The two rules meet at the snapshot's sequence: an event up to it changes no connection (D-441), and one after it stands.

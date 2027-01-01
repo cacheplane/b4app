@@ -14,6 +14,20 @@ public nonisolated struct TranscriptReveal: Equatable, Sendable {
   public var serial: Int
 }
 
+/// What became of a `TranscriptReveal`. Each request a transcript takes has one.
+nonisolated enum RevealOutcome: Equatable, Sendable {
+  /// The row was drawn and the scroll to it was asked for. SwiftUI does not say whether a scroll arrived.
+  case shown
+  /// The Mac's card holds the step, and shows it there.
+  case inCard
+  /// The thread as read has no such item.
+  case missing
+  /// The item has no row, or its row was not drawn in the time a jump waits.
+  case notDrawn
+  /// The reader went elsewhere first: a newer request, "Jump to latest", a send, another thread or another tab.
+  case superseded
+}
+
 /// How the open thread's task rows are kept: by event on the Mac, by the read on the phone.
 enum BackgroundTaskMerge {
   /// `incoming` folded into `current`, sorted by `(startedAt, id)`. A terminal row never reopens, and an
@@ -137,6 +151,23 @@ extension WorkspaceModel {
     guard let itemId = task.displayItemId, detail?.thread.id == task.threadId else { return }
     transcriptReveal = TranscriptReveal(
       threadId: task.threadId, itemId: itemId, serial: (transcriptReveal?.serial ?? 0) + 1)
+  }
+
+  /// The ask no transcript has answered yet: what a transcript is given. The iPhone's pager drops a page and
+  /// makes it again, and the new one does not know what the last one took.
+  var unansweredReveal: TranscriptReveal? {
+    transcriptReveal.flatMap { $0.serial > answeredReveal ? $0 : nil }
+  }
+
+  /// The transcript says what became of a request, which is then answered. Only the newest one's is heard, and
+  /// one that came to nothing is spoken; nothing on screen changes.
+  func revealed(_ request: TranscriptReveal, _ outcome: RevealOutcome) {
+    answeredReveal = max(answeredReveal, request.serial)
+    guard request.serial == transcriptReveal?.serial else { return }
+    switch outcome {
+    case .missing, .notDrawn: announce("That step is not in the transcript.")
+    case .shown, .inCard, .superseded: break
+    }
   }
 }
 

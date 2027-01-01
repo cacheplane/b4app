@@ -374,7 +374,7 @@ public actor HubSync {
       await startLink()
       fetchDisplayNameIfMissing()
     }
-    let events = await eventLog.subscribe()
+    let events = await eventLog.subscribe().events
     guard started, !closed else { return }
     if api != nil { nudge() }
     nudgeTask = Task { [weak self] in
@@ -550,11 +550,25 @@ public actor HubSync {
       lastError =
         "Waiting since \(since) for Keychain access to the hub token; answer the Keychain prompt on this Mac."
     }
+    let relay = await self.link?.status()
     return HubStatus.Result(
       joined: true, url: link.url, deviceId: link.deviceId, deviceName: link.deviceName,
       orgSlug: link.orgSlug, username: link.username, displayName: displayName, unsyncedChanges: unsynced,
-      lastPushAt: link.lastPushAt, lastError: lastError, link: await self.link?.status(),
-      keepAwakeHeld: keepAwake.isHeld)
+      lastPushAt: link.lastPushAt, lastError: lastError, link: relay,
+      keepAwakeHeld: keepAwake.isHeld,
+      refusal: Self.refusal(lastError: link.lastError, relay: relay, pushesHeld: pushesHeld))
+  }
+
+  /// What the hub is refusing this account, from what the last push or pull recorded. A suspension is
+  /// over once the relay link is up again, which the hub allows only for an account in good standing;
+  /// the recorded error can outlive it by a pull's backoff.
+  static func refusal(lastError: String?, relay: HubLinkStatus?, pushesHeld: Bool) -> HubRefusal? {
+    if relay?.state != .connected, let lastError,
+      lastError.contains(" \(HubError.accountSuspended): ")
+    {
+      return .accountSuspended
+    }
+    return pushesHeld ? .storageCeiling : nil
   }
 
   // MARK: - Pairing and settings

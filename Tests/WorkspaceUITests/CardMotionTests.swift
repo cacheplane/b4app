@@ -499,6 +499,43 @@
       await model.disconnect()
     }
 
+    /// In a thread longer than a page, too, the ended turn folds once the reader is back at the end, and its reply
+    /// stands over the field.
+    @Test func aLongThreadsTurnFoldsWithTheReaderAtTheEnd() async throws {
+      let names = (1...80).map { "o\($0)" }
+      let older = names.flatMap {
+        [F.user("u-\($0)", turn: $0), F.says("r-\($0)", turn: $0, "Older \($0).")]
+      }
+      let turns = names.map { F.ended(.completed, $0) } + [F.ended(.completed, "t0")]
+      let transport = ScriptedTransport()
+      let model = try await model(turns + [F.turn()], older + Self.long + F.working, transport: transport)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("card-doing") && screen.has("show-earlier") }
+      try await Task.sleep(for: .milliseconds(300))
+      goBack(screen, by: 160)
+      try await screen.until("the way back") { screen.has("jump-to-latest") }
+      let turn = F.ended()
+      try now(
+        model, transport, .turnFinished, ["turn": try JSONValue(encoding: turn)], turns + [turn],
+        older + Self.done)
+      try await screen.until("no card") { !screen.has("turn-card") }
+      #expect(!screen.has("turn-line"))
+      for _ in 0..<20 where !screen.has("turn-line") || screen.has("jump-to-latest") {
+        goBack(screen, by: 40)
+        try await Task.sleep(for: .milliseconds(200))
+        screen.window.host.layoutSubtreeIfNeeded()
+        goToEnd(screen)
+        try await Task.sleep(for: .milliseconds(200))
+        screen.window.host.layoutSubtreeIfNeeded()
+      }
+      try await screen.until("its line") { screen.has("turn-line") && !screen.has("jump-to-latest") }
+      let field = try #require(frame(screen, "composer"))
+      let reply = try #require(text(screen, "All done"))
+      #expect(reply.minY >= 0 && reply.maxY <= field.minY, "\(reply) \(field)")
+      await model.disconnect()
+    }
+
     /// Nor when the next turn takes the card: what the last one said stays until they return, or ask to see a step.
     @Test func aReaderElsewhereKeepsATurnWhenTheNextBegins() async throws {
       let transport = ScriptedTransport()

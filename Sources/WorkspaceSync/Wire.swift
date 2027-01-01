@@ -652,6 +652,8 @@ public struct HubError: Error, Sendable, Equatable, CustomStringConvertible {
   public static let unknownCredential = "unknown_credential"
   /// The code of a push refused (403) because the account is at its storage ceiling.
   public static let storageCeiling = "storage_ceiling"
+  /// The code of any request refused (403) because an operator suspended the account.
+  public static let accountSuspended = "account_suspended"
 
   public init(
     kind: String, code: String, message: String, status: Int, retryAfterMs: Int? = nil, reason: String? = nil,

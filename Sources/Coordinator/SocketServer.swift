@@ -149,13 +149,15 @@ public final class SocketServer: Sendable {
   ) async {
     do {
       try await channel.executeThenClose { inbound, outbound in
+        // Before the hello, whose sequence it gives: what is published while the hello is written
+        // waits in the stream.
+        let subscription = await eventLog.subscribe()
         let hello = HelloEnvelope(
-          epoch: eventLog.epoch, sequence: await eventLog.sequence,
+          epoch: eventLog.epoch, sequence: subscription.sequence,
           coordinator: CoordinatorIdentity(
             version: CoordinatorVersion.current, pid: ProcessInfo.processInfo.processIdentifier),
           guardedSessionImportVersion: 1, sessionPreviewVersion: 1)
         try await outbound.write(ByteBuffer(bytes: try NDJSON.encodeLine(hello)))
-        let events = await eventLog.subscribe()
         try await withThrowingTaskGroup(of: Void.self) { group in
           defer { group.cancelAll() }
           group.addTask {
@@ -164,7 +166,7 @@ public final class SocketServer: Sendable {
             try await channel.channel.closeFuture.getAbandoningOnCancel()
           }
           group.addTask {
-            for await envelope in events {
+            for await envelope in subscription.events {
               try await outbound.write(ByteBuffer(bytes: try NDJSON.encodeLine(envelope)))
             }
           }

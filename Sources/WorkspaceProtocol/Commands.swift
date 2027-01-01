@@ -1007,8 +1007,9 @@ public enum WorkspaceStopLocalWork: WorkspaceCommand {
   public static let method = Method.workspaceStopLocalWork
 }
 
-/// Spec 10.3 wake and reconnect: ask every runtime about every unresolved turn and re-check
-/// offline connections. Never re-sends; what stays unknown stays visibly unknown.
+/// Spec 10.3, after a wake: ask every runtime about every unresolved turn, and re-check the connections
+/// that are offline or need a sign-in. Never re-sends; what stays unknown stays visibly unknown. A
+/// viewer that missed events does not send this: it takes a fresh `events.snapshot`.
 public enum WorkspaceReconcile: WorkspaceCommand {
   public struct Params: Codable, Sendable, Equatable {
     public var reason: String?
@@ -1143,13 +1144,17 @@ public enum HubStatus: WorkspaceCommand {
     /// was left open there." after a log-out the hub never heard (sign-in plan, Task 10). It stays until
     /// `account.dismissNotice`; reading the status never clears it.
     public var notice: String?
+    /// A `HubRefusal`'s raw value while the hub is turning this account away; absent otherwise and from
+    /// an older coordinator. A string, so a value this build does not know reads as no refusal.
+    public var refusal: String?
     public init(
       joined: Bool, url: String? = nil, deviceId: String? = nil, deviceName: String? = nil,
       orgSlug: String? = nil, username: String? = nil, displayName: String? = nil, unsyncedChanges: Int,
       lastPushAt: String? = nil, lastError: String? = nil, link: HubLinkStatus? = nil,
-      keepAwakeHeld: Bool? = nil, notice: String? = nil
+      keepAwakeHeld: Bool? = nil, notice: String? = nil, refusal: HubRefusal? = nil
     ) {
       self.notice = notice
+      self.refusal = refusal?.rawValue
       self.joined = joined
       self.url = url
       self.deviceId = deviceId
@@ -1165,6 +1170,15 @@ public enum HubStatus: WorkspaceCommand {
     }
   }
   public static let method = Method.hubStatus
+}
+
+/// Why the hub is turning this account away, for the window to say in words. The Mac keeps working and
+/// keeps what it has not sent.
+public enum HubRefusal: String, Codable, Sendable, Equatable {
+  /// Pushes are refused because the account is at its storage ceiling.
+  case storageCeiling
+  /// An operator suspended the account: the link, pushes and pulls are all refused.
+  case accountSuspended
 }
 
 /// Where this Mac's relay link to the hub is (M8c). `since` is when it entered `state` (`Timestamp`

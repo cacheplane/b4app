@@ -17,3 +17,7 @@ A snapshot that lands late no longer puts back a connection's old status, name o
 
 - Neither app was used by hand, and the fault was never seen in use.
 - The iPhone layout tests were not run locally.
+
+### After D-441 landed
+
+Main's event gaps and repairs (D-441) rewrote the same snapshot code. Merged into it, 799 tests in 58 suites passed, its `EventGapTests` among them. `aConnectionHeardDuringTheRepairStands` no longer shows that the repair holds its events, since a snapshot now keeps them by itself; it stays as a guard.

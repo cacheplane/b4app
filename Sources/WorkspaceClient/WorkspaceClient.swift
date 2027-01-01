@@ -8,8 +8,7 @@ public enum DesyncReason: Sendable, Equatable {
 
 /// How often a client's event stream broke its order.
 public struct ClientFaults: Sendable, Equatable {
-  /// Holes in the event sequence: the first gap at each cursor position. The events refused after it
-  /// while the cursor stays there belong to the same hole.
+  /// Holes in the event sequence, each counted once: the cursor moves on past it.
   public var gaps: Int
   /// The events those holes skipped: the event's sequence minus the cursor's, minus 1.
   public var eventsMissed: Int
@@ -188,7 +187,8 @@ public actor WorkspaceClient {
     throw response.error ?? WorkspaceError(.internalError, "Coordinator returned an error without details.")
   }
 
-  /// Ordered events after the cursor. Duplicates are dropped; gaps and epoch changes go to `desync()`.
+  /// Ordered events after the cursor. Duplicates are dropped. A gap is signalled on `desync()` and the
+  /// event that revealed it is delivered, so the events go on. Events of another epoch are only signalled.
   public func events() -> AsyncStream<EventEnvelope> {
     let id = UUID()
     return AsyncStream { continuation in
@@ -197,10 +197,11 @@ public actor WorkspaceClient {
     }
   }
 
-  /// Fired when the stream position can no longer be trusted; fetch `events.snapshot` and reset the cursor.
+  /// Fired when events were missed; fetch a fresh `events.snapshot`. After a gap the cursor has already
+  /// moved on; after an epoch change the caller resets it. Signals nobody has taken become one, the newest.
   public func desync() -> AsyncStream<DesyncReason> {
     let id = UUID()
-    return AsyncStream { continuation in
+    return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
       desyncContinuations[id] = continuation
       continuation.onTermination = { _ in Task { await self.removeDesyncContinuation(id) } }
     }
@@ -258,6 +259,9 @@ public actor WorkspaceClient {
       case .gap:
         countGap(before: event.sequence)
         for continuation in desyncContinuations.values { continuation.yield(.gap) }
+        // Go on from this event, or every later one would be a gap too.
+        cursor.reset(epoch: event.epoch, sequence: event.sequence)
+        for continuation in eventContinuations.values { continuation.yield(event) }
       case .epochChanged:
         countEpochChange()
         for continuation in desyncContinuations.values { continuation.yield(.epochChanged) }

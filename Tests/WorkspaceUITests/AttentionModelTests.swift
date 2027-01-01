@@ -153,7 +153,6 @@ final class ScriptedTransport: WorkspaceTransport {
 
   /// Raises the sequence and sends nothing: the next event leaves a gap of `count`.
   func lose(_ count: Int = 1) { state.withLock { $0.sequence += count } }
-  var sequence: Int { state.withLock { $0.sequence } }
 
   /// Every command's method, in the order received.
   func methods() -> [String] { state.withLock { $0.calls.map(\.method) } }
@@ -2627,7 +2626,7 @@ private struct AttentionDocument: Decodable {
       payload: ["turn": try JSONValue(encoding: turn(id, in: threadId, status: .running))])
   }
 
-  /// Connected, and past the point where `observe` has asked for desync signals.
+  /// Connected, with `observe` applying events: it has applied one.
   private func observing(_ transport: ScriptedTransport) async throws -> WorkspaceModel {
     transport.set(threads: [thread("t1"), thread("t2")])
     let model = try await connected(transport)
@@ -2650,7 +2649,8 @@ private struct AttentionDocument: Decodable {
     await model.disconnect()
   }
 
-  /// `observe` asks for signals only after the first snapshot, so today nobody hears this one.
+  /// A gap while the first snapshot is out. The name is from when nobody listened that early: it is now
+  /// heard and repaired, and still counted once.
   @Test func aGapNobodyHeardIsStillCounted() async throws {
     let transport = ScriptedTransport()
     transport.script(.eventsSnapshot, [.hold])

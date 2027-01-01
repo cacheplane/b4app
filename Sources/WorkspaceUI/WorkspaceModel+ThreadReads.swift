@@ -123,6 +123,16 @@ extension WorkspaceModel {
     if snapshotsOut == 0 { heardForSnapshots = [] }
   }
 
+  /// Whether the shown snapshot already counts this event, so that its lists (the rows, the connections with
+  /// their checks, the running turns) are at least as new as what the event says of them. Such an event can
+  /// come after the snapshot: a repair held it, or the answer overtook it. It must not write over them, since
+  /// the newer event that put them right may have been lost. Never on the phone, whose snapshot lists no
+  /// running turn and holds nothing of what the relay brought.
+  func isInSnapshot(_ envelope: EventEnvelope) -> Bool {
+    guard !relaysThroughHub, let shown = snapshotPosition, shown.epoch == envelope.epoch else { return false }
+    return envelope.sequence <= shown.sequence
+  }
+
   /// An event said this, or a read taken at `sequence` (one that does not say where it was taken
   /// is no word).
   func note(_ word: HeardWord, at sequence: Int?) {

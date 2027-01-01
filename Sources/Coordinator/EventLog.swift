@@ -3,6 +3,14 @@ import Synchronization
 import WorkspaceProtocol
 import WorkspaceStorage
 
+/// A viewer's place in the event stream: where it stood, and everything published after that.
+public struct EventSubscription: Sendable {
+  /// The last event published before `events` began.
+  public let sequence: Int
+  /// Begins at `sequence + 1`.
+  public let events: AsyncStream<EventEnvelope>
+}
+
 /// In-memory event stream with a new epoch per coordinator start and a bounded replay buffer.
 public actor EventLog {
   public let epoch: String
@@ -44,12 +52,15 @@ public actor EventLog {
     }
   }
 
-  public func subscribe() -> AsyncStream<EventEnvelope> {
+  /// The sequence and the stream are read in one actor turn, so no event falls between them. This
+  /// must never suspend.
+  public func subscribe() -> EventSubscription {
     let id = UUID()
-    return AsyncStream { continuation in
+    let events = AsyncStream<EventEnvelope> { continuation in
       subscribers[id] = continuation
       continuation.onTermination = { _ in Task { await self.unsubscribe(id) } }
     }
+    return EventSubscription(sequence: sequence, events: events)
   }
 
   private func unsubscribe(_ id: UUID) { subscribers[id] = nil }
