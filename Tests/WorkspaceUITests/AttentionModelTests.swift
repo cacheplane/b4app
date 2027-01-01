@@ -2113,4 +2113,122 @@ private struct AttentionDocument: Decodable {
     #expect(model.inUse.faults.snapshots == 3 && model.inUse.faults.snapshotsOvertaken == 1)
     await model.disconnect()
   }
+
+  private func item(
+    _ kind: EventKind, _ id: String, in threadId: String, unfinished: Bool? = nil
+  ) throws -> AdapterEvent {
+    let row = DisplayItem(
+      id: id, threadId: threadId, nativeItemId: "n-\(id)", role: .assistant, type: "agentMessage",
+      payload: ["text": "x"], sequence: 1, provenance: .live)
+    var payload: [String: JSONValue] = ["displayItem": try JSONValue(encoding: row)]
+    if let unfinished { payload["unfinished"] = .bool(unfinished) }
+    return AdapterEvent(
+      kind: kind, connectionId: "c1", threadId: threadId, nativeIds: ["itemId": "n-\(id)"],
+      payload: .object(payload))
+  }
+
+  @Test(arguments: ["loadDetail", "reconcileThread", "refetch"])
+  func aReadAnItemOvertookIsCounted(path: String) async throws {
+    let transport = ScriptedTransport()
+    let model = try await observing(transport)
+    transport.setRead(read(thread("t1")))
+    await model.openThread(id: "t1")
+    try #require(model.detail?.thread.id == "t1")
+    #expect(model.inUse.faults.reads == 1 && model.inUse.faults.readsOvertaken == 0)
+
+    let method: WorkspaceProtocol.Method = path == "reconcileThread" ? .threadReconcile : .threadRead
+    transport.script(method, [.hold])
+    var reading: Task<Void, Never>?
+    switch path {
+    case "loadDetail": reading = Task { await model.openThread(id: "t1") }
+    case "reconcileThread": reading = Task { await model.reconcileThread(id: "t1") }
+    default:
+      model.refetchDelay = .zero
+      model.scheduleRefetch(threadId: "t1")
+      reading = model.refetchTasks["t1"]
+    }
+    try await waitUntil("the read is out") { transport.heldCount(method) == 1 }
+    model.refetchDelay = .seconds(3600)
+    transport.emit(try item(.toolCompleted, "i1", in: "t1"))
+    try await waitUntil("the item") { model.detail?.items.map(\.id) == ["i1"] }
+    transport.release(method, with: .result(try JSONValue(encoding: read(thread("t1")))))
+    try #require(reading != nil)
+    await reading?.value
+    // Not judged by the rows: today the read removes the item, and A3 keeps it.
+    #expect(model.inUse.faults.reads == 2 && model.inUse.faults.readsOvertaken == 1)
+    await model.disconnect()
+  }
+
+  /// There is no `detail` yet, so the item is counted before `applyToDetail` gives it up.
+  @Test func aFirstOpenAnItemOvertookIsCounted() async throws {
+    let transport = ScriptedTransport()
+    let model = try await observing(transport)
+    transport.script(.threadRead, [.hold])
+    let opening = Task { await model.openThread(id: "t1") }
+    try await waitUntil("the read is out") { transport.heldCount(.threadRead) == 1 }
+    transport.emit(try item(.toolCompleted, "i1", in: "t1"))
+    transport.emit(try turnEvent("u9", in: "t2"))
+    try await waitUntil("both were applied") { model.activeTurns["t2"]?.id == "u9" }
+    transport.release(.threadRead, with: .result(try JSONValue(encoding: read(thread("t1")))))
+    await opening.value
+    #expect(model.inUse.faults.reads == 1 && model.inUse.faults.readsOvertaken == 1)
+    await model.disconnect()
+  }
+
+  /// Text, and another thread's rows, do not make a read stale.
+  @Test func aDeltaOrAnotherThreadsRowOvertakesNoRead() async throws {
+    let transport = ScriptedTransport()
+    let model = try await observing(transport)
+    transport.script(.threadRead, [.hold])
+    let opening = Task { await model.openThread(id: "t1") }
+    try await waitUntil("the read is out") { transport.heldCount(.threadRead) == 1 }
+    transport.emit(delta("t1"))
+    transport.emit(try turnEvent("u9", in: "t2"))
+    try await waitUntil("both were applied") { model.activeTurns["t2"]?.id == "u9" }
+    transport.release(.threadRead, with: .result(try JSONValue(encoding: read(thread("t1")))))
+    await opening.value
+    #expect(model.inUse.faults.reads == 1 && model.inUse.faults.readsOvertaken == 0)
+    await model.disconnect()
+  }
+
+  @Test func cutTextTurnsAndBurstsAreCounted() async throws {
+    let transport = ScriptedTransport()
+    transport.set(threads: [thread("t1")])
+    transport.setRead(read(thread("t1"), turns: [turn("u1", in: "t1", status: .running)]))
+    let ticker = ManualTicker()
+    let model = WorkspaceModel(
+      transportProvider: { transport }, streams: MessageStreamStore(pacing: .paced, makeTicker: { ticker }))
+    model.refetchDelay = .seconds(3600)
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: "t1")
+    model.apply(try item(.messageCompleted, "i1", in: "t1", unfinished: true))
+    model.apply(try item(.messageCompleted, "i1", in: "t1"))
+    #expect(model.inUse.faults.liveTextCut == 1)
+    model.apply(delta("t1"))
+    model.apply(try finished(turn("u1", in: "t1")))
+    #expect(model.inUse.faults.turns == 1)
+    #expect(model.inUse.faults.endBursts == .init(count: 1, sum: 1, largest: 1))
+    await model.disconnect()
+  }
+
+  @Test func recordingSendsNothing() async throws {
+    func methods(recording: Bool) async throws -> [String] {
+      let transport = ScriptedTransport()
+      let model = try await observing(transport)
+      model.inUse.isOn = recording
+      transport.setRead(read(thread("t1")))
+      await model.openThread(id: "t1")
+      transport.emit(try turnEvent("u1", in: "t1"))
+      transport.emit(delta("t1"))
+      transport.emit(try item(.messageCompleted, "i1", in: "t1"))
+      transport.emit(try finished(turn("u1", in: "t1")))
+      try await waitUntil("read") { transport.recorded(.threadMarkRead).count == 1 }
+      model.inUse.flush()
+      #expect(model.inUse.faults.turns == (recording ? 1 : 0))
+      await model.disconnect()
+      return transport.methods().sorted()
+    }
+    #expect(try await methods(recording: true) == methods(recording: false))
+  }
 }

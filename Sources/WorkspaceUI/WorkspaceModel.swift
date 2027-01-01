@@ -813,6 +813,7 @@ public final class WorkspaceModel {
     self.preferences = preferences
     inUse = InUseRecorder(preferences: preferences)
     self.streams = streams
+    streams.onEndBurst = { [inUse] in inUse.endBurst(characters: $0) }
   }
 
   /// Unarchived threads under the connection filter: approve, reply, failed, finished, working, and
@@ -1646,6 +1647,7 @@ public final class WorkspaceModel {
     let requestRevision = requestTargetRevisions[id, default: 0]
     let markerAtStart = actionThread(id: id)?.readTurnId
     do {
+      let mark = inUse.readAsked(threadId: id)
       let ready = prepared?.activate(id: id)
       let read: ThreadRead.Result
       if let ready {
@@ -1702,6 +1704,8 @@ public final class WorkspaceModel {
       // to it, and only a completion or the turn's end ends it, as without the reload.
       keepStreams(from: detail, to: next)
       let before = detail?.thread.id == id ? detail?.turns : nil
+      // After the last `await`, so what arrived while the draft was read counts too.
+      inUse.readLanded(mark)
       detail = next
       followHistory(read.history, retrying: true)
       if let before { readHistoryIfATurnEnded(since: before) }
@@ -1798,6 +1802,7 @@ public final class WorkspaceModel {
     let generation = accountGeneration
     requestTargetRevisions[id, default: 0] += 1
     let requestRevision = requestTargetRevisions[id, default: 0]
+    let mark = inUse.readAsked(threadId: id)
     let read: ThreadRead.Result? = await perform {
       try await $0.request(
         ThreadReconcile.self, ThreadReconcile.Params(threadId: id),
@@ -1816,6 +1821,7 @@ public final class WorkspaceModel {
         thread: read.thread, turns: read.turns, items: transcriptItems(of: read), requests: requests,
         backgroundTasks: readBackgroundTasks(read.backgroundTasks, threadId: id), history: read.history)
       keepStreams(from: detail, to: next)
+      inUse.readLanded(mark)
       detail = next
     }
     activeTurns[id] = read.turns.last { $0.status != .terminal }
@@ -2222,6 +2228,8 @@ public final class WorkspaceModel {
     let peek = threadId != selectedThreadId || (tabsEnabled && !isDetailColumnShown)
     if peek && threadId == selectedThreadId { deferredDetailRefresh = threadId }
     let preview = peek && tabs.onScreen && isDetailColumnShown && neighbourIds.contains(threadId)
+    // A peek never lands in the open thread, so it is not counted.
+    let mark = inUse.readAsked(threadId: threadId)
     let read: ThreadRead.Result
     do {
       if peek {
@@ -2264,6 +2272,7 @@ public final class WorkspaceModel {
       if current.activeTurn == nil, !predatesRunningTurn(threadId, turns: read.turns) {
         streams.turnFinished()
       }
+      inUse.readLanded(mark)
       detail = current
       followHistory(read.history, retrying: false)
       readHistoryIfATurnEnded(since: before)
@@ -2860,11 +2869,15 @@ public final class WorkspaceModel {
       if let item = try? event.payload["displayItem"]?.decode(DisplayItem.self) {
         current.upsert(item)
         noteUnfinished(item, event)
+        if event.kind == .messageCompleted, event.payload["unfinished"]?.boolValue == true {
+          inUse.liveTextCut()
+        }
         if event.kind == .messageCompleted, let nativeId = item.nativeItemId {
           streams.complete(nativeId, finalText: item.payload["text"]?.stringValue ?? "")
         }
       }
     case .turnAcknowledged, .turnStateChanged, .turnFinished:
+      if event.kind == .turnFinished { inUse.turnEnded() }
       if let turn = try? event.payload["turn"]?.decode(Turn.self) { current.upsert(turn) }
       // The turn's end, or a turn event that leaves no turn running (its `turn.finished` was lost).
       if (event.kind == .turnFinished && current.activeTurn == nil)
