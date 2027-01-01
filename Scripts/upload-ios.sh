@@ -18,8 +18,13 @@
 # never prints it. The team id comes from B4APP_TEAM_ID or the Developer ID identity in the login
 # keychain. The build number is B4APP_BUILD_NUMBER or the UTC time as yymmddHHMM, so each upload is
 # newer than the last; the marketing version comes from Sources/Coordinator/Version.swift.
+#
+# An upload first keeps the symbols (dSYMs) of the app and the widget in
+# ~/.b4app/symbols/<flavour>-ios-<UTC time>/, or under B4APP_SYMBOLS_DIR: about 80 MB a build, the
+# newest five of each flavour, counted apart from the Mac's. B4APP_UPLOAD=0 keeps none.
 set -eu
 cd "$(dirname "$0")/.."
+. ./Scripts/package-dist.sh
 
 FLAVOR="${B4APP_FLAVOR:-prod}"
 case "$FLAVOR" in
@@ -148,6 +153,12 @@ if [ "${B4APP_UPLOAD:-1}" = 0 ]; then
   echo "B4APP_UPLOAD=0: validated $IPA ($VERSION, $BUILD), not uploaded."
   exit 0
 fi
+# After the dry run's exit: a build nobody gets must not push a shipped one's symbols out. The
+# binaries are the exported ones, which testers get.
+echo "==> Keeping the symbols"
+keep_symbols "$FLAVOR-ios" \
+  "$OUT/ipa/Payload/Agent Workspace.app/Agent Workspace" "$ARCHIVE/dSYMs/Agent Workspace.app.dSYM" \
+  "$OUT/ipa/Payload/Agent Workspace.app/PlugIns/B4App-iOSWidget.appex/B4App-iOSWidget" "$ARCHIVE/dSYMs/B4App-iOSWidget.appex.dSYM"
 echo "==> Uploading"
 # shellcheck disable=SC2086
 xcrun altool --upload-app -f "$IPA" -t ios $ALTOOL_AUTH

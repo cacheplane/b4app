@@ -1,8 +1,9 @@
 # shellcheck shell=sh
-# Sourced by Scripts/package.sh (POSIX sh). The three flavours' apps sit side by side in dist/, so
-# packaging one replaces only that flavour's outputs: emptying dist/ took the other flavours' apps,
-# and with them the bundles their running coordinators and LaunchAgents pointed at. A packaged build's
-# symbols are kept outside dist/ and .build/, which the next build replaces.
+# Sourced by Scripts/package.sh and Scripts/upload-ios.sh (POSIX sh). The three flavours' apps sit
+# side by side in dist/, so packaging one replaces only that flavour's outputs: emptying dist/ took the
+# other flavours' apps, and with them the bundles their running coordinators and LaunchAgents pointed
+# at. The symbols of a packaged Mac build or an uploaded iPhone build are kept outside dist/ and
+# .build/, which the next build replaces.
 
 # clear_flavour_outputs <dist> <name suffix> <zip suffix>: remove the flavour's app
 # ("Agent Workspace<name suffix>.app"), its zips of any version ("Agent-Workspace<zip suffix>-<version>.zip"),

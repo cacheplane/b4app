@@ -153,3 +153,13 @@ app/Contents/Helpers/agent-workspace
 bin/agent-workspace.dSYM" ]
   [ "$(line package.sh 'keep_symbols "$FLAVOR"')" -lt "$(line package.sh 'echo "==> Zipping"')" ]
 }
+
+@test "upload-ios.sh keeps the app's and the widget's symbols before it uploads" {
+  [ "$(call upload-ios.sh)" = "beta-ios
+out/ipa/Payload/Agent Workspace.app/Agent Workspace
+archive/dSYMs/Agent Workspace.app.dSYM
+out/ipa/Payload/Agent Workspace.app/PlugIns/B4App-iOSWidget.appex/B4App-iOSWidget
+archive/dSYMs/B4App-iOSWidget.appex.dSYM" ]
+  [ "$(line upload-ios.sh 'keep_symbols "$FLAVOR-ios"')" -lt "$(line upload-ios.sh 'altool --upload-app')" ]
+  grep -qFx '. ./Scripts/package-dist.sh' "$BATS_TEST_DIRNAME/../upload-ios.sh"
+}
