@@ -887,8 +887,9 @@
       try await rest(view)
       #expect(asked == 0 && view.atEnd, "opening at the end asked for \(asked)")
 
-      try await view.scroll(to: 0)
+      // Scrolling waits for layout. The older page can arrive before scroll returns.
       let height = view.documentHeight
+      try await view.scroll(to: 0)
       try await view.until("the older page") { asked == 1 && view.documentHeight > height + 100 }
       try await rest(view)
       #expect(asked == 1, "asked for \(asked)")
