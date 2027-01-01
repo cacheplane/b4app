@@ -1,6 +1,6 @@
 ## 2027-01-01: Event gaps and their repairs, not built or run locally
 
-Live events go on after a gap in the event stream, and one gap costs one repair. Decision: [D-NNN](../decisions/D-NNN-event-gaps-and-repairs.md).
+Live events go on after a gap in the event stream, and one gap costs one repair. Decision: [D-441](../decisions/D-441-event-gaps-and-repairs.md).
 
 **Nothing was built or run locally.** Other work held the Mac, so no Swift was compiled, no test was run and neither app was built there. The faults were traced in the code and not reproduced. **No test was seen to fail before its fix.** Which tests fail on the old code is known by reading only, and is listed below.
 
