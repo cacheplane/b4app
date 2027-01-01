@@ -108,7 +108,7 @@ import WorkspaceProtocol
 
   @Test func revealOpensTheLineThatHoldsTheStep() throws {
     let (items, turns) = revealThread()
-    let reveal = try #require(DenseTranscript.reveal(itemId: "c2", items: items, turns: turns))
+    let reveal = try #require(DenseTranscript.reveal(itemId: "c2", items: items, turns: turns).row)
     #expect(reveal.groups == ["t1"])
     #expect(reveal.rowId == "c2")
     let entries = DenseTranscript.entries(items: items, turns: turns, open: reveal.groups)
@@ -119,14 +119,14 @@ import WorkspaceProtocol
 
   @Test func revealOfADrawnAnswerOpensNothing() throws {
     let (items, turns) = revealThread()
-    let reveal = try #require(DenseTranscript.reveal(itemId: "answer", items: items, turns: turns))
+    let reveal = try #require(DenseTranscript.reveal(itemId: "answer", items: items, turns: turns).row)
     #expect(reveal.groups.isEmpty)
     #expect(reveal.rowId == "answer")
   }
 
-  @Test func revealOfAnUnknownItemIsNil() {
+  @Test func revealOfAnUnknownItemIsMissing() {
     let (items, turns) = revealThread()
-    #expect(DenseTranscript.reveal(itemId: "nope", items: items, turns: turns) == nil)
+    #expect(DenseTranscript.reveal(itemId: "nope", items: items, turns: turns) == .missing)
   }
 
   @Test func revealOpensTheAgentsAboveAChildStep() throws {
@@ -136,7 +136,7 @@ import WorkspaceProtocol
       "ch", role: .tool, type: "commandExecution", status: "completed",
       payload: ["command": "ls", "parentNativeItemId": "native-ag"])
     let items = numbered([user("u"), agent, child, message("answer", text: "Done.")])
-    let reveal = try #require(DenseTranscript.reveal(itemId: "ch", items: items, turns: [turn()]))
+    let reveal = try #require(DenseTranscript.reveal(itemId: "ch", items: items, turns: [turn()]).row)
     #expect(reveal.groups == ["t1", "ag"])
     let entries = DenseTranscript.entries(items: items, turns: [turn()], open: reveal.groups)
     #expect(ids(entries).contains("ch"))
@@ -151,7 +151,7 @@ import WorkspaceProtocol
       turns.append(turn(id))
     }
     items = numbered(items)
-    let reveal = try #require(DenseTranscript.reveal(itemId: "c0", items: items, turns: turns))
+    let reveal = try #require(DenseTranscript.reveal(itemId: "c0", items: items, turns: turns).row)
     let folds = TranscriptFolds()
     let entries = DenseTranscript.entries(
       items: items, turns: turns, open: folds.open.union(reveal.groups))
@@ -995,6 +995,14 @@ import WorkspaceProtocol
     #expect(folds.shown == 12)
     #expect(!folds.holds)
     #expect(folds.open.isEmpty)
+  }
+
+  @Test func aRevealOfARowThatIsNotDrawnLeavesTheWindowAlone() {
+    let folds = TranscriptFolds(initialRows: DenseTranscript.tabPage)
+    _ = folds.draw(rows(400))
+    folds.reveal(.init(groups: ["t1"], rowId: "gone"), in: rows(400))
+    #expect(folds.shown == 12 && folds.open.isEmpty && !folds.holds)
+    #expect(!folds.draws("gone"))
   }
 
   @Test func aThreadWithinAPageIsDrawnWhole() {

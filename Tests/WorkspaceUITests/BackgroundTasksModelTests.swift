@@ -110,6 +110,24 @@ enum BackgroundTaskFixture {
     await model.disconnect()
   }
 
+  @Test func aStepThatCannotBeShownIsSaidForTheNewestRequestOnly() async throws {
+    let task = BackgroundTaskFixture.task("a", displayItemId: "i1")
+    let (model, _) = try await open(tasks: [task])
+    var heard: [String] = []
+    model.announce = { heard.append($0) }
+    model.revealInTranscript(task)
+    let old = try #require(model.transcriptReveal)
+    model.revealInTranscript(task)
+    let new = try #require(model.transcriptReveal)
+    model.revealed(old, .missing)
+    for outcome in [RevealOutcome.shown, .inCard, .superseded] { model.revealed(new, outcome) }
+    #expect(heard.isEmpty)
+    model.revealed(new, .missing)
+    model.revealed(new, .notDrawn)
+    #expect(heard == Array(repeating: "That step is not in the transcript.", count: 2))
+    await model.disconnect()
+  }
+
   @Test func aTaskWithoutAStepRevealsNothing() async throws {
     let task = BackgroundTaskFixture.task("a")
     let (model, _) = try await open(tasks: [task])

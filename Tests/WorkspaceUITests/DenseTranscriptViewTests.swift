@@ -665,6 +665,9 @@
       var dock: CGFloat = 0
       /// The pages of history still on the Mac.
       var older: OlderHistory?
+      /// A "Show in Transcript", and what became of each one.
+      var reveal: TranscriptReveal?
+      var outcomes: [RevealOutcome] = []
       /// Immediate reveal unless a ticker is given: then the reveal is paced and the test fires it.
       init(_ detail: ThreadDetail, ticker: ManualTicker? = nil) {
         self.detail = detail
@@ -687,7 +690,8 @@
       var body: some View {
         VStack(spacing: 0) {
           TranscriptView(
-            detail: host.detail, streams: host.streams, sent: host.sent, older: host.older, folds: folds)
+            detail: host.detail, streams: host.streams, sent: host.sent, reveal: host.reveal,
+            revealed: { _, outcome in host.outcomes.append(outcome) }, older: host.older, folds: folds)
           Color.clear.frame(height: host.dock)
         }
       }
@@ -740,6 +744,9 @@
       var atEnd: Bool { below >= -0.5 && below <= LLA.Metrics.margin + 1.5 }
       /// Nothing at all below the viewport.
       var atDocumentEnd: Bool { abs(below) <= 0.5 }
+
+      /// One layout pass alone: the view sees a change, and no waiting task gets its turn.
+      func layout() { root.layoutSubtreeIfNeeded() }
 
       /// One layout pass and one turn of the main run loop.
       private func pass() async {
@@ -1522,6 +1529,75 @@
       try await view.until("the answer is drawn") { view.documentHeight > height + 1 }
       try await view.settle()
       #expect(abs(view.origin - origin) <= 0.5, "the turn's end moved the reader by \(view.origin - origin)")
+    }
+
+    // MARK: Show in Transcript
+
+    private func asks(_ item: String, _ serial: Int) -> TranscriptReveal {
+      TranscriptReveal(threadId: Self.thread, itemId: item, serial: serial)
+    }
+
+    @Test func theNewestOfTwoRevealsWins() async throws {
+      let view = try Hosted(twelveTurns())
+      defer { view.close() }
+      try await view.settle()
+      view.host.reveal = asks("s1-1", 1)
+      view.layout()
+      view.host.reveal = asks("s2-1", 2)
+      view.layout()
+      try await view.until("both outcomes") { view.host.outcomes.count == 2 }
+      try await view.settle()
+      #expect(view.host.outcomes == [.superseded, .shown])
+      let window = try #require(view.scroll.window)
+      let viewport = window.convertToScreen(view.scroll.convert(view.scroll.bounds, to: nil))
+      let row = try #require(
+        view.frames { $0.identifier == "step-row" && ($0.label ?? "").hasSuffix("--filter s2-1") }.first)
+      #expect(viewport.contains(row), "\(row) is not in \(viewport)")
+    }
+
+    @Test func aRequestIsAnsweredOnce() async throws {
+      let view = try Hosted(twelveTurns())
+      defer { view.close() }
+      let request = asks("s1-1", 1)
+      view.host.reveal = request
+      try await view.until("the outcome") { view.host.outcomes == [.shown] }
+      // An iPhone tab that is left and shown again has its request taken away and given back.
+      view.host.reveal = nil
+      try await view.settle()
+      view.host.reveal = request
+      try await view.settle()
+      #expect(view.host.outcomes == [.shown])
+      // The jump is over: a send has none to end.
+      view.host.sent += 1
+      try await view.until("the hold is released") { !view.folds.holds }
+      try await view.settle()
+      #expect(view.host.outcomes == [.shown])
+    }
+
+    @Test func aJumpToAnUnknownStepSaysSoAndMovesNothing() async throws {
+      let view = try Hosted(twelveTurns())
+      defer { view.close() }
+      try await view.settle()
+      let origin = view.origin
+      view.host.reveal = asks("nope", 1)
+      try await view.until("the outcome") { !view.host.outcomes.isEmpty }
+      try await view.settle()
+      #expect(view.host.outcomes == [.missing] && !view.folds.holds)
+      #expect(abs(view.origin - origin) <= 0.5)
+    }
+
+    /// A send, or another thread, ends a jump that has not come to its row.
+    @Test(arguments: [true, false]) func aJumpEndsWhenTheReaderGoesElsewhere(bySending: Bool) async throws {
+      let view = try Hosted(twelveTurns())
+      defer { view.close() }
+      try await view.settle()
+      view.host.reveal = asks("s1-1", 1)
+      view.layout()
+      if bySending { view.host.sent += 1 } else { view.host.detail.thread.id = "other" }
+      view.layout()
+      try await view.until("the outcome") { !view.host.outcomes.isEmpty }
+      try await view.settle()
+      #expect(view.host.outcomes == [.superseded] && !view.folds.holds)
     }
 
     // MARK: a paced reveal

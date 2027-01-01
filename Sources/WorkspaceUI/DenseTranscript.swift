@@ -887,6 +887,9 @@ extension DenseTranscript {
     var rowId: String
   }
 
+  /// Where "Show in Transcript" finds an item: a row of the transcript, the Mac's card, or nowhere.
+  enum Destination: Equatable, Sendable { case row(Reveal), card, missing }
+
   /// The agents an item stands under, nearest first. `ordered`: the thread's items in sequence order.
   static func ancestors(of itemId: String, in ordered: [DisplayItem], tree: Tree) -> [DisplayItem] {
     var byNative: [String: DisplayItem] = [:]
@@ -905,12 +908,12 @@ extension DenseTranscript {
     return ancestors
   }
 
-  /// What to open to draw the item `itemId`: its turn's line and the agents it stands under. Nothing
-  /// when it is drawn already (an answer, a message of a running turn). Nil when no item has that id.
+  /// Where the item `itemId` is, and what to open to draw its row: its turn's line and the agents it stands
+  /// under, or nothing when it is drawn already (an answer, a message of a running turn).
   static func reveal(
     itemId: String, items: [DisplayItem], turns: [Turn], form: Form = .line, holds: String? = nil
-  ) -> Reveal? {
-    guard items.contains(where: { $0.id == itemId }) else { return nil }
+  ) -> Destination {
+    guard items.contains(where: { $0.id == itemId }) else { return .missing }
     let ordered = drawn(items).enumerated().sorted {
       ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset)
     }.map(\.element)
@@ -924,20 +927,19 @@ extension DenseTranscript {
       groups.insert(key)
       if form == .card, let start = keys.firstIndex(of: key) {
         // The card has its own way to show what its turn did.
-        if WorkCard.turn(in: turns, holding: holds)?.id == key { return nil }
+        if WorkCard.turn(in: turns, holding: holds)?.id == key { return .card }
         groups.formUnion(
           holders(
             of: root, key: key, items: zip(topLevel, keys).filter { $0.1 == key }.map(\.0),
             turn: turns.first { $0.id == key }, earlier: plan(of: Array(topLevel[..<start]))))
       }
     }
-    let reveal = Reveal(groups: groups, rowId: itemId)
     // Drawn with nothing open: nothing to open.
     if entries(items: items, turns: turns, open: [], form: form, holds: holds).contains(where: {
       $0.id == itemId
     }) {
-      return Reveal(groups: [], rowId: itemId)
+      return .row(Reveal(groups: [], rowId: itemId))
     }
-    return reveal
+    return .row(Reveal(groups: groups, rowId: itemId))
   }
 }

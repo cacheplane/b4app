@@ -85,8 +85,9 @@ import WorkspaceProtocol
 
   /// Opens what `reveal` names and grows `shown` by whole pages until its row is inside the window, then
   /// holds the view so the stream does not take it away. `entries` are the thread's entries drawn with
-  /// `reveal.groups` open.
+  /// `reveal.groups` open. Nothing when its row is not one of them.
   func reveal(_ reveal: DenseTranscript.Reveal, in entries: [DenseTranscript.Entry]) {
+    guard entries.contains(where: { $0.id == reveal.rowId }) else { return }
     if !reveal.groups.isSubset(of: open) { open.formUnion(reveal.groups) }
     // Here, so the change is not taken for a fold as the rows are drawn and is not animated: the row to go to has
     // to be where it stays.
@@ -230,6 +231,8 @@ struct TranscriptView: View {
   var sent = 0
   /// A background task's "Show in Transcript": the step to scroll to, once, per `serial`.
   var reveal: TranscriptReveal? = nil
+  /// What became of a `reveal` this view took: told once for each.
+  let revealed: (TranscriptReveal, RevealOutcome) -> Void
   /// The pages of history still on the Mac, read as the reader reaches the top.
   var older: OlderHistory? = nil
   /// The Mac was asked for the history, and there is none (`WorkspaceModel.historyIsEmpty`).
@@ -243,11 +246,16 @@ struct TranscriptView: View {
   @State private var folds: TranscriptFolds
   /// The viewport just got shorter under a reader at the end, and the view is on its way back there.
   @State private var repinning = false
+  /// The jump that has not come to its row yet.
+  @State private var jump: (request: TranscriptReveal, task: Task<Void, Never>)?
+  /// The last request taken. An iPhone tab shown again is given the same one again.
+  @State private var taken: TranscriptReveal?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   init(
     detail: ThreadDetail, streams: MessageStreamStore, pending: PendingSend? = nil,
-    pendingStatus: String? = nil, sent: Int = 0, reveal: TranscriptReveal? = nil, older: OlderHistory? = nil,
+    pendingStatus: String? = nil, sent: Int = 0, reveal: TranscriptReveal? = nil,
+    revealed: @escaping (TranscriptReveal, RevealOutcome) -> Void = { _, _ in }, older: OlderHistory? = nil,
     historyIsEmpty: Bool = false, folds: TranscriptFolds = TranscriptFolds(), previewLimit: Int? = nil,
     settledStreams: MessageStreamStore? = nil, card: CardTranscript? = nil
   ) {
@@ -255,6 +263,7 @@ struct TranscriptView: View {
     self.settledStreams = settledStreams
     self.previewLimit = previewLimit
     self.reveal = reveal
+    self.revealed = revealed
     self.older = older
     self.historyIsEmpty = historyIsEmpty
     self.detail = detail
@@ -339,6 +348,7 @@ struct TranscriptView: View {
       .overlay(alignment: .bottom) {
         if folds.holds {
           Button("Jump to latest") {
+            endJump()
             folds.release()
             proxy.scrollTo("bottom", anchor: .bottom)
           }
@@ -374,17 +384,19 @@ struct TranscriptView: View {
       // with "Jump to latest" to go to it (D-254).
       .onChange(of: sent) { old, new in
         guard new > old else { return }
+        endJump()
         folds.release()
         proxy.scrollTo("bottom", anchor: .bottom)
       }
       // A background task's "Show in Transcript": open what holds its step, draw it, scroll to it.
       .onChange(of: reveal) { _, request in
-        guard let request, request.threadId == detail.thread.id else { return }
+        guard let request, request != taken, request.threadId == detail.thread.id else { return }
         reveal(request, proxy: proxy)
       }
       // The same view shows the next thread. If a turn held this one, a `follow` that ran first in this
       // update saw the hold and did nothing, so the next thread is taken to its end here.
       .onChange(of: detail.thread.id) { _, _ in
+        endJump()
         let held = folds.holds
         folds.reset()
         if held { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -392,20 +404,51 @@ struct TranscriptView: View {
     }
   }
 
+  /// How many times a jump waits for its row to be drawn, 16 ms each. Ten is a choice, not a measurement.
+  private static let jumpTurns = 10
+
   private func reveal(_ request: TranscriptReveal, proxy: ScrollViewProxy) {
-    guard
-      let target = DenseTranscript.reveal(
-        itemId: request.itemId, items: detail.items, turns: detail.turns, form: card.form, holds: card?.holds)
-    else { return }
+    endJump()
+    taken = request
+    let target: DenseTranscript.Reveal
+    switch DenseTranscript.reveal(
+      itemId: request.itemId, items: detail.items, turns: detail.turns, form: card.form, holds: card?.holds)
+    {
+    case .row(let reveal): target = reveal
+    case .card: return revealed(request, .inCard)
+    case .missing: return revealed(request, .missing)
+    }
     let entries = DenseTranscript.entries(
       items: detail.items, turns: detail.turns, open: folds.open.union(target.groups), form: card.form,
       holds: card?.holds)
     folds.reveal(target, in: entries)
-    // The row exists once the opened rows have been laid out.
-    Task { @MainActor in
+    // The row exists once the opened rows have been laid out. It waits by sleeping: a row of yields can come
+    // round again before the run loop lays anything out.
+    let task = Task { @MainActor in
       await Task.yield()
+      var turns = 0
+      while !Task.isCancelled, !folds.draws(target.rowId), turns < Self.jumpTurns {
+        try? await Task.sleep(for: .milliseconds(16))
+        turns += 1
+      }
+      // `endJump` has said what became of it.
+      guard !Task.isCancelled else { return }
+      // Over before it is told, so a send after this has no jump to end.
+      jump = nil
+      guard folds.draws(target.rowId) else { return revealed(request, .notDrawn) }
       proxy.scrollTo(target.rowId, anchor: .center)
+      revealed(request, .shown)
     }
+    jump = (request, task)
+  }
+
+  /// The reader goes elsewhere: a jump still on its way ends here, and is told at once, so outcomes keep the
+  /// order of their requests.
+  private func endJump() {
+    guard let (request, task) = jump else { return }
+    task.cancel()
+    jump = nil
+    revealed(request, .superseded)
   }
 
   /// A line was opened, and stands at `place` with what it shows: the view moves just enough to show that,
