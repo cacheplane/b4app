@@ -499,7 +499,8 @@
       await model.disconnect()
     }
 
-    /// In a thread longer than a page the ended turn folds as the reader returns, and earlier rows come in above.
+    /// In a thread longer than a page, too, the ended turn folds once the reader is back at the end, and its reply
+    /// stands over the field.
     @Test func aLongThreadsTurnFoldsWithTheReaderAtTheEnd() async throws {
       let names = (1...80).map { "o\($0)" }
       let older = names.flatMap {

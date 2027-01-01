@@ -248,7 +248,8 @@ struct TranscriptView: View {
   @State private var repinning = false
   /// The jump that has not come to its row yet.
   @State private var jump: (request: TranscriptReveal, task: Task<Void, Never>)?
-  /// The last request taken. An iPhone tab shown again is given the same one again.
+  /// The last request taken, which this view does not take again. A view made again has none: there the model
+  /// gives no request that was answered (`WorkspaceModel.unansweredReveal`).
   @State private var taken: TranscriptReveal?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -299,7 +300,7 @@ struct TranscriptView: View {
           detail: detail, streams: rowStreams, pending: pending, pendingStatus: pendingStatus,
           folds: folds, previewLimit: previewLimit, older: older, historyIsEmpty: historyIsEmpty,
           card: card,
-          lineOpened: { group, place in show(group, at: place, proxy: proxy) }
+          lineOpened: { run, place in show(run, at: place, proxy: proxy) }
         )
         .background {
           // A mounted page can trade its preview store for the live one.
@@ -372,6 +373,8 @@ struct TranscriptView: View {
       // rows. A matching tail is already pinned by the size-change anchor.
       .onChange(of: progress) { old, new in
         if old.store != new.store {
+          // An iPhone tab that is left keeps its thread and trades its streams: a jump still waiting there ends.
+          endJump()
           let held = folds.holds
           folds.reset()
           if held || old.lastItem != new.lastItem { follow(proxy) }
@@ -451,11 +454,11 @@ struct TranscriptView: View {
     revealed(request, .superseded)
   }
 
-  /// A line was opened, and stands at `place` with what it shows: the view moves just enough to show that,
-  /// and no further than the line at its top.
-  private func show(_ group: String, at place: TranscriptContent.OpenedLine, proxy: ScrollViewProxy) {
+  /// A line was opened, and its run stands at `place` with what it shows: the view moves just enough to show
+  /// that, and no further than the line at its top.
+  private func show(_ run: String, at place: TranscriptContent.OpenedLine, proxy: ScrollViewProxy) {
     guard place.end > place.room else { return }
-    proxy.scrollTo(TranscriptContent.runId(group), anchor: place.height > place.room ? .top : .bottom)
+    proxy.scrollTo(TranscriptContent.runId(run), anchor: place.height > place.room ? .top : .bottom)
   }
 
   /// Keeps the end in view as the thread grows, unless an opened turn or a reader who scrolled back
@@ -500,7 +503,7 @@ struct TranscriptContent: View {
   var older: OlderHistory? = nil
   var historyIsEmpty = false
   var card: CardTranscript? = nil
-  /// A line in the card's form was opened: its group, and where it is in the view with what it shows.
+  /// A line in the card's form was opened: its run's id, and where it is in the view with what it shows.
   var lineOpened: (String, OpenedLine) -> Void = { _, _ in }
   /// The line pressed open, until its rows have been laid out.
   @State private var opening: String?
@@ -515,7 +518,8 @@ struct TranscriptContent: View {
     var room: CGFloat
   }
 
-  static func runId(_ group: String) -> String { "run-\(group)" }
+  /// What a scroll to a run in the card's form goes to.
+  static func runId(_ run: String) -> String { "run-\(run)" }
 
   var body: some View {
     // Not a lazy stack. A lazy stack sizes rows it has not laid out by estimate, and with the bottom
@@ -573,10 +577,10 @@ struct TranscriptContent: View {
     }
     let runs = Self.runs(of: window)
     if card == nil {
-      ForEach(runs) { run in self.run(run.entries) }
+      ForEach(runs) { run in self.run(run) }
     } else {
       ForEach(closing.kept(runs, of: detail.thread.id, animates: folds.isFolding && !reduceMotion)) { kept in
-        run(kept.row.entries).padding(.bottom, under)
+        run(kept.row).padding(.bottom, under)
           .closes(kept.closes, to: .top, reduceMotion: reduceMotion)
           .transition(CardMotion.opening(from: .top, reduceMotion: reduceMotion))
       }
@@ -603,39 +607,49 @@ struct TranscriptContent: View {
   struct Run: Identifiable {
     var id: String
     var entries: [DenseTranscript.Entry]
+
+    /// The group of the ended turn's line that begins it; nil once the cut has passed the line.
+    var line: String? {
+      if case .turnLine(let line)? = entries.first { return line.group }
+      return nil
+    }
   }
 
   /// The runs a window draws, each named by its first entry. A run the cut falls inside keeps the name it has
-  /// uncut: as the cut moves through it, it is the same view, and its rows keep their state.
+  /// uncut: as the cut moves through it, it is the same view, and its rows keep their state (`run(_:)` draws it
+  /// one way, with its line and without).
   static func runs(of window: DenseTranscript.Window) -> [Run] {
     DenseTranscript.runs(window.entries).enumerated().map { index, entries in
       Run(id: index == 0 ? window.firstRun ?? entries[0].id : entries[0].id, entries: entries)
     }
   }
 
-  @ViewBuilder private func run(_ run: [DenseTranscript.Entry]) -> some View {
+  @ViewBuilder private func run(_ run: Run) -> some View {
     let rows = VStack(alignment: .leading, spacing: 0) {
-      ForEach(run) { entry in self.entry(entry) }
+      ForEach(run.entries) { entry in self.entry(entry) }
     }
-    if case .turnLine(let line)? = run.first {
+    if card == nil {
+      rows
+    } else {
+      // By the form and not by the run: one whose line has gone above the cut drawn in another branch would be
+      // another view, and its rows would begin again.
+      let line = run.line
       rows
         .onGeometryChange(
           for: OpenedLine?.self,
           of: { [opening] geometry in
-            guard opening == line.group, let room = geometry.bounds(of: .scrollView)?.height else {
+            guard let line, opening == line, let room = geometry.bounds(of: .scrollView)?.height else {
               return nil
             }
             return OpenedLine(
               height: geometry.size.height, end: geometry.frame(in: .scrollView).maxY, room: room)
           }
         ) { place in
-          guard let place, opening == line.group else { return }
+          guard let place, let line, opening == line else { return }
           opening = nil
-          lineOpened(line.group, place)
+          lineOpened(run.id, place)
         }
-        .id(Self.runId(line.group))
-    } else {
-      rows
+        .id(Self.runId(run.id))
     }
   }
 

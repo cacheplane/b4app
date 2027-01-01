@@ -42,10 +42,12 @@ import WorkspaceProtocol
     }
   }
 
-  private func turn(_ status: TurnStatus = .terminal, _ outcome: TurnOutcome? = .completed) -> Turn {
+  private func turn(
+    _ status: TurnStatus = .terminal, _ outcome: TurnOutcome? = .completed, id: String = "t1"
+  ) -> Turn {
     Turn(
-      id: "t1", threadId: "th", operationId: "op-t1", status: status, outcome: outcome, createdAt: Self.began,
-      updatedAt: Self.began)
+      id: id, threadId: "th", operationId: "op-\(id)", status: status, outcome: outcome,
+      createdAt: Self.began, updatedAt: Self.began)
   }
 
   private func rows(_ entries: [DenseTranscript.Entry]) -> [DenseTranscript.StepRow] {
@@ -282,21 +284,37 @@ import WorkspaceProtocol
       ])
   }
 
-  /// The cut moves through an opened turn as rows arrive: its run is one run all the while.
-  @Test func theFirstRunKeepsItsIdAsTheCutMovesThroughIt() {
-    let firsts = [400, 401, 420].map { count in
-      let items = numbered(
-        [item("u1", role: .user, type: "userMessage")]
-          + (1...count).map {
-            item(
-              "c\($0)", role: .tool, type: "commandExecution", status: "completed", payload: ["command": "ls"]
-            )
-          } + [item("a1", role: .assistant, type: "agentMessage", payload: ["text": "Done."])])
-      let all = DenseTranscript.entries(items: items, turns: [turn()], open: ["t1"])
-      let window = DenseTranscript.window(all, shown: DenseTranscript.page)
-      return TranscriptContent.runs(of: window).first?.id
+  /// The cut moves through an opened turn as rows arrive: its run is one run all the while, the one it is uncut,
+  /// and the runs after it have their own first rows' names.
+  @Test(arguments: [DenseTranscript.Form.line, .card])
+  func theFirstRunKeepsItsIdAsTheCutMovesThroughIt(_ form: DenseTranscript.Form) {
+    func command(_ id: String, turn: String) -> DisplayItem {
+      item(
+        id, turn: turn, role: .tool, type: "commandExecution", status: "completed",
+        payload: ["command": "ls"])
     }
-    #expect(firsts == ["steps-t1", "steps-t1", "steps-t1"])
+    func message(_ id: String, turn: String) -> DisplayItem {
+      item(id, turn: turn, role: .assistant, type: "agentMessage", payload: ["text": "Done."])
+    }
+    /// An opened turn of `count` commands, and a closed one after it.
+    func runs(_ count: Int) -> [String] {
+      var items: [DisplayItem] = [item("u1", role: .user, type: "userMessage")]
+      items += (1...count).map { command("c\($0)", turn: "t1") }
+      items.append(message("a1", turn: "t1"))
+      items.append(item("u2", turn: "t2", role: .user, type: "userMessage"))
+      items += [command("d1", turn: "t2"), message("a2", turn: "t2")]
+      let all = DenseTranscript.entries(
+        items: numbered(items), turns: [turn(), turn(id: "t2")],
+        open: ["t1", DenseTranscript.earlierId("t1")], form: form)
+      return TranscriptContent.runs(of: DenseTranscript.window(all, shown: DenseTranscript.page)).map(\.id)
+    }
+    // An ended turn's line is over its reply in one form and under it in the other.
+    let whole =
+      form == .line
+      ? ["u1", "steps-t1", "a1", "u2", "steps-t2", "a2"] : ["u1", "a1", "steps-t1", "u2", "a2", "steps-t2"]
+    #expect(runs(20) == whole)
+    let cut = Array(whole.drop { $0 != "steps-t1" })
+    for count in [400, 401, 420] { #expect(runs(count) == cut, "\(count) commands") }
   }
 }
 

@@ -527,6 +527,23 @@
       #expect(try answerId(turn()) == "a1")
     }
 
+    /// A preview has no reader: what it draws is not noted, so nothing can hold it.
+    @Test func aPreviewNotesNothing() {
+      let folds = TranscriptFolds()
+      func lay(limit: Int?) -> CGFloat {
+        height(
+          TranscriptContent(
+            detail: detail(fiveItems()), streams: streams, folds: folds, previewLimit: limit))
+      }
+      #expect(lay(limit: 2) > 0)
+      folds.hold()
+      #expect(!folds.holds && !folds.draws("a1"))
+      // The same rows drawn for a reader.
+      #expect(lay(limit: nil) > 0)
+      folds.hold()
+      #expect(folds.holds && folds.draws("a1"))
+    }
+
     // MARK: forgetting
 
     @Observable @MainActor final class Host {
@@ -658,7 +675,10 @@
 
     @Observable @MainActor final class Host {
       var detail: ThreadDetail
-      let streams: MessageStreamStore
+      /// An iPhone page trades them as its tab is left and shown.
+      var streams: MessageStreamStore
+      /// The Mac's form; nil draws the iPhone's.
+      var card: CardTranscript?
       /// The reader's own sends in this thread (`WorkspaceModel.ownSends`).
       var sent = 0
       /// The height of what is docked under the transcript (a request card, an error, the composer).
@@ -668,6 +688,8 @@
       /// A "Show in Transcript", and what became of each one.
       var reveal: TranscriptReveal?
       var outcomes: [RevealOutcome] = []
+      /// Who else is told, as the model is in the app.
+      @ObservationIgnored var answer: (TranscriptReveal, RevealOutcome) -> Void = { _, _ in }
       /// Immediate reveal unless a ticker is given: then the reveal is paced and the test fires it.
       init(_ detail: ThreadDetail, ticker: ManualTicker? = nil) {
         self.detail = detail
@@ -691,7 +713,10 @@
         VStack(spacing: 0) {
           TranscriptView(
             detail: host.detail, streams: host.streams, sent: host.sent, reveal: host.reveal,
-            revealed: { _, outcome in host.outcomes.append(outcome) }, older: host.older, folds: folds)
+            revealed: { request, outcome in
+              host.outcomes.append(outcome)
+              host.answer(request, outcome)
+            }, older: host.older, folds: folds, card: host.card)
           Color.clear.frame(height: host.dock)
         }
       }
@@ -708,9 +733,10 @@
 
       init(
         _ detail: ThreadDetail, live: [String: String] = [:], ticker: ManualTicker? = nil,
-        initialRows: Int = DenseTranscript.page
+        initialRows: Int = DenseTranscript.page, card: CardTranscript? = nil
       ) throws {
         host = Host(detail, ticker: ticker)
+        host.card = card
         for (native, text) in live { host.streams.append(text, to: native) }
         folds = TranscriptFolds(initialRows: initialRows)
         let snapshot = SnapshotWindow(
@@ -1370,7 +1396,7 @@
       #expect(abs(moved) <= LLA.Metrics.row + LLA.Space.l + LLA.Metrics.margin + 44, "it moved by \(moved)")
       #expect(view.origin > 1_000, "the view is at \(view.origin), not among the earlier rows' end")
 
-      // Back to the end: the count grew with the hold, and the row kept at the top is let go of.
+      // Back to the end: the count stays as "Show earlier" left it, and the row kept at the top is let go of.
       try await view.scrollToEnd()
       try await view.until("the hold is released") { !view.folds.holds }
       try await view.settle()
@@ -1453,15 +1479,21 @@
         thread: conversation(), turns: (1...5).map { turn($0) } + [turn(6, .running)],
         items: (1...5).flatMap(tallTurn) + [user("u6", turn: "t6", sequence: 600)], requests: [])
       let view = try Hosted(detail, initialRows: DenseTranscript.tabPage)
-      try await view.scrollToEnd()
-      try await view.scroll(to: view.origin - 300)
-      #expect(view.folds.holds)
-      let height = view.documentHeight
-      view.host.detail.items += (1...count).map {
-        message("m\($0)", turn: "t6", sequence: 600 + $0, text: "Message number \($0).")
+      do {
+        try await view.scrollToEnd()
+        try await view.scroll(to: view.origin - 300)
+        #expect(view.folds.holds)
+        let height = view.documentHeight
+        view.host.detail.items += (1...count).map {
+          message("m\($0)", turn: "t6", sequence: 600 + $0, text: "Message number \($0).")
+        }
+        try await view.until("the messages are drawn") { view.documentHeight > height + 1 }
+        try await view.settle()
+      } catch {
+        // The caller closes only what it was given.
+        view.close()
+        throw error
       }
-      try await view.until("the messages are drawn") { view.documentHeight > height + 1 }
-      try await view.settle()
       #expect(view.folds.holds && !view.folds.draws("m\(count)"), "the last one waits below")
       return view
     }
@@ -1469,6 +1501,7 @@
     private func isAtTheLast(_ view: Hosted, _ count: Int) async throws {
       try await view.until("the hold is released") { !view.folds.holds }
       try await view.settle()
+      #expect(!view.folds.holds, "the release's own layout was taken for the reader going back")
       #expect(view.atEnd || view.atDocumentEnd, "below the viewport: \(view.below)")
       #expect(view.folds.draws("m\(count)") && view.folds.shown == DenseTranscript.heldLimit)
     }
@@ -1531,6 +1564,49 @@
       #expect(abs(view.origin - origin) <= 0.5, "the turn's end moved the reader by \(view.origin - origin)")
     }
 
+    // MARK: the cut, in the card's form
+
+    /// The cut passes an opened turn's line while its steps are still drawn: they are the same rows, and one whose
+    /// output was shown whole stays so.
+    @Test func aStepKeepsItsStateAsItsLineGoesAboveTheCut() async throws {
+      var items = endedTurn(1, from: 10)
+      items[4] = item(
+        "s1-4", turn: "t1", role: .tool, type: "commandExecution", sequence: 14,
+        payload: [
+          "command": "swift test --filter s1-4", "status": "completed",
+          "aggregatedOutput": .string((1...25).map { "line \($0)" }.joined(separator: "\n")),
+        ])
+      // The opened turn's seven rows: the message, the reply, the line and four steps.
+      let view = try Hosted(
+        ThreadDetail(thread: conversation(), turns: [turn(1)], items: items, requests: []), initialRows: 7,
+        card: CardTranscript(agent: "Codex"))
+      defer { view.close() }
+      func shows(_ control: String) -> Bool {
+        !view.frames { $0.role == .button && $0.label == control }.isEmpty
+      }
+      try await view.settle()
+      view.folds.toggle("t1")
+      view.folds.toggle("s1-4")
+      try await view.until("the step is open") { view.folds.draws("s1-4") }
+      try await view.scrollToEnd()
+      let cut = view.documentHeight
+      #expect(view.press { $0.role == .button && $0.label == "Show all 25 lines" })
+      try await view.until("all the lines are drawn") { view.documentHeight > cut + 1 }
+      try await view.scrollToEnd()
+      view.folds.release()
+      try await view.settle()
+      #expect(shows("Show fewer lines"))
+      #expect(!view.folds.holds && view.folds.shown == 7 && view.folds.draws("steps-t1"))
+
+      // Three rows more, and the first three are left out.
+      view.host.detail.turns.append(turn(2))
+      view.host.detail.items += endedTurn(2, from: 20)
+      try await view.until("the next turn is drawn") { view.folds.draws("a2") }
+      try await view.settle()
+      #expect(!view.folds.draws("steps-t1") && view.folds.draws("s1-1") && view.folds.draws("s1-4"))
+      #expect(shows("Show fewer lines") && !shows("Show all 25 lines"))
+    }
+
     // MARK: Show in Transcript
 
     private func asks(_ item: String, _ serial: Int) -> TranscriptReveal {
@@ -1574,6 +1650,41 @@
       #expect(view.host.outcomes == [.shown])
     }
 
+    /// The iPhone's pager drops a page that is no longer a neighbour and makes it again: the new view has taken
+    /// nothing, and the model gives it no request that was answered.
+    @Test(arguments: ["s1-1", "nope"])
+    func aPageMadeAgainDoesNotAnswerAnOldRequest(_ step: String) async throws {
+      let outcome: RevealOutcome = step == "nope" ? .missing : .shown
+      let model = WorkspaceModel(transportProvider: { throw CancellationError() })
+      var heard: [String] = []
+      model.announce = { heard.append($0) }
+      model.transcriptReveal = asks(step, 1)
+      let first = try Hosted(twelveTurns())
+      defer { first.close() }
+      first.host.answer = { model.revealed($0, $1) }
+      first.host.reveal = model.unansweredReveal
+      try await first.until("the outcome") { !first.host.outcomes.isEmpty }
+      #expect(first.host.outcomes == [outcome])
+      let said = heard.count
+      #expect(said == (outcome == .missing ? 1 : 0))
+
+      let again = try Hosted(twelveTurns())
+      defer { again.close() }
+      again.host.answer = { model.revealed($0, $1) }
+      try await again.settle()
+      let origin = again.origin
+      again.host.reveal = model.unansweredReveal
+      try await again.settle()
+      #expect(again.host.outcomes.isEmpty && !again.folds.holds && heard.count == said)
+      #expect(abs(again.origin - origin) <= 0.5, "the old request moved it by \(again.origin - origin)")
+
+      // A new request is taken there.
+      model.transcriptReveal = asks("s2-1", 2)
+      again.host.reveal = model.unansweredReveal
+      try await again.until("the new outcome") { !again.host.outcomes.isEmpty }
+      #expect(again.host.outcomes == [.shown])
+    }
+
     @Test func aJumpToAnUnknownStepSaysSoAndMovesNothing() async throws {
       let view = try Hosted(twelveTurns())
       defer { view.close() }
@@ -1586,14 +1697,23 @@
       #expect(abs(view.origin - origin) <= 0.5)
     }
 
-    /// A send, or another thread, ends a jump that has not come to its row.
-    @Test(arguments: [true, false]) func aJumpEndsWhenTheReaderGoesElsewhere(bySending: Bool) async throws {
+    /// `streams`: an iPhone tab that is left keeps its thread and trades its streams.
+    enum Elsewhere: CaseIterable { case send, thread, streams }
+
+    /// A send, another thread or another tab ends a jump that has not come to its row.
+    @Test(arguments: Elsewhere.allCases)
+    func aJumpEndsWhenTheReaderGoesElsewhere(_ elsewhere: Elsewhere) async throws {
       let view = try Hosted(twelveTurns())
       defer { view.close() }
       try await view.settle()
       view.host.reveal = asks("s1-1", 1)
       view.layout()
-      if bySending { view.host.sent += 1 } else { view.host.detail.thread.id = "other" }
+      switch elsewhere {
+      case .send: view.host.sent += 1
+      case .thread: view.host.detail.thread.id = "other"
+      case .streams:
+        view.host.streams = MessageStreamStore(pacing: .immediate, makeTicker: { ManualTicker() })
+      }
       view.layout()
       try await view.until("the outcome") { !view.host.outcomes.isEmpty }
       try await view.settle()

@@ -153,9 +153,16 @@ extension WorkspaceModel {
       threadId: task.threadId, itemId: itemId, serial: (transcriptReveal?.serial ?? 0) + 1)
   }
 
-  /// The transcript says what became of a request. Only the newest one's is heard, and one that came to
-  /// nothing is spoken; nothing on screen changes.
+  /// The ask no transcript has answered yet: what a transcript is given. The iPhone's pager drops a page and
+  /// makes it again, and the new one does not know what the last one took.
+  var unansweredReveal: TranscriptReveal? {
+    transcriptReveal.flatMap { $0.serial > answeredReveal ? $0 : nil }
+  }
+
+  /// The transcript says what became of a request, which is then answered. Only the newest one's is heard, and
+  /// one that came to nothing is spoken; nothing on screen changes.
   func revealed(_ request: TranscriptReveal, _ outcome: RevealOutcome) {
+    answeredReveal = max(answeredReveal, request.serial)
     guard request.serial == transcriptReveal?.serial else { return }
     switch outcome {
     case .missing, .notDrawn: announce("That step is not in the transcript.")

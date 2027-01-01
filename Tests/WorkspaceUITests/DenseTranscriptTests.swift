@@ -1079,6 +1079,17 @@ extension DenseTranscript.Destination {
     #expect(DenseTranscript.window(rows(400, usersAt: [387]), .held(place(388..<400))).hidden == 388)
   }
 
+  /// The reader's first row is a step of an opened turn: the run it stands in has the name it has uncut.
+  @Test func aHeldWindowThatBeginsInsideARunNamesIt() {
+    let items = [user("u")] + (1...12).map { command("c\($0)") } + [message("answer", text: "Done.")]
+    let all = entries(items, turns: [turn()], open: ["t1"])
+    #expect(ids(all).prefix(3) == ["u", "steps-t1", "c1"])
+    let rows = Set((5...12).map { "c\($0)" } + ["answer"])
+    let window = DenseTranscript.window(all, .held(.init(first: "c5", rows: rows)))
+    #expect(window.entries.first?.id == "c5" && window.firstRun == "steps-t1")
+    #expect(TranscriptContent.runs(of: window).map(\.id) == ["steps-t1", "answer"])
+  }
+
   @Test func aPlaceWithNoRowLeftIsTheLatestPage() {
     let gone = DenseTranscript.Place(first: "z", rows: ["z"])
     let all = rows(400)
@@ -1153,6 +1164,19 @@ extension DenseTranscript.Destination {
     let next = folds.draw(rows(1_040))
     #expect(next.later == 400)
     #expect(next.entries.first?.id == "e28" && next.entries.last?.id == "e639")
+  }
+
+  /// A scroll is reported after a release and before the rows are drawn again: what was drawn last still says that
+  /// rows wait below, and the view stays let go of.
+  @Test func reachingTheEndOnceReleasedHoldsNothing() {
+    let folds = tab()
+    _ = folds.draw(rows(40))
+    folds.hold()
+    #expect(folds.draw(rows(1_040)).later == 700)
+    folds.release()
+    atEnd(folds)
+    #expect(!folds.holds)
+    #expect(folds.draw(rows(1_040)).later == 0)
   }
 
   @Test func reachingTheEndAfterShowEarlierDoesNotMoveTheTop() {
