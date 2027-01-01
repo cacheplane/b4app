@@ -95,6 +95,14 @@ B4APP_SIGN_IDENTITY="Developer ID Application: <name> (<team-id>)" ./Scripts/pac
 
 It signs every PostgreSQL binary and library, the CLI, the coordinator bundle, and the app with the hardened runtime and a secure timestamp, verifies, submits the zip to the notary service and waits, staples the ticket to the app, re-zips the stapled app, and fails unless `spctl -a -vv` reports `source=Notarized Developer ID`. A rejected submission prints notarytool's log. `B4APP_NOTARY_PROFILE` names another profile; `B4APP_SKIP_NOTARIZE=1` signs without submitting. The team id comes from the certificate, so the repository stores none (`Config/Signing.xcconfig` includes a gitignored `Config/Signing.local.xcconfig` for Xcode).
 
+Every packaged build, signed or ad hoc, also keeps the symbols (dSYMs) of the app, the coordinator, and the CLI in `~/.b4app/symbols/<flavour>-<UTC time>/`, or under the folder `B4APP_SYMBOLS_DIR` names: about 280 MB a build, the newest five of each flavour. Packaging stops if a dSYM is missing or belongs to another build. To read an address from a crash report or a sample, with the load address it gives for that binary:
+
+```bash
+atos -o "$HOME/.b4app/symbols/<flavour>-<UTC time>/Agent Workspace.app.dSYM/Contents/Resources/DWARF/Agent Workspace" -arch arm64 -l <load address> <address>
+```
+
+The coordinator's file is `b4app-coordinator.dSYM/Contents/Resources/DWARF/b4app-coordinator`, and the CLI's `agent-workspace.dSYM/Contents/Resources/DWARF/agent-workspace`.
+
 A Developer ID build also keeps secrets in the data-protection keychain, shared by the app and the coordinator (D-051). That needs two provisioning profiles, made once at developer.apple.com:
 
 1. Identifiers: register the macOS App IDs `com.cacheplane.b4app` and `com.cacheplane.b4app.coordinator`, each with **Keychain Sharing**.
