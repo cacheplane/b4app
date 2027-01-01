@@ -313,7 +313,7 @@ private struct JoinedHarness {
     let h = try await LinkHarness.start()
     defer { Task { await h.close() } }
     let thread = try await h.newThread(try await h.addCodex())
-    let finished = await h.coordinator.eventLog.subscribe()
+    let finished = await h.coordinator.eventLog.subscribe().events
     let socket = try await h.connect()
     let id = UUID().uuidString.lowercased()
     socket.deliver(
@@ -375,7 +375,7 @@ private struct JoinedHarness {
     let eventLog = h.coordinator.eventLog
 
     // Interrupt: a turn that keeps running stops, and the reply carries it.
-    let hangingEnded = await eventLog.subscribe()
+    let hangingEnded = await eventLog.subscribe().events
     let hanging = try await send("hang around")
     let (stopResult, stopError) = try await command(.turnInterrupt, TurnInterrupt.Params(threadId: thread.id))
     #expect(stopError == nil)
@@ -384,9 +384,9 @@ private struct JoinedHarness {
     #expect(try h.coordinator.database.turn(id: hanging.id)?.outcome == .cancelled)
 
     // Answer: an approval is resolved, and the same answer again is stale.
-    let opened = await eventLog.subscribe()
+    let opened = await eventLog.subscribe().events
     let approving = try await send("please approve this")
-    let approvingEnded = await eventLog.subscribe()
+    let approvingEnded = await eventLog.subscribe().events
     var opening: RuntimeRequest?
     for await envelope in opened where envelope.event.kind == .runtimeRequestOpened {
       opening = try envelope.event.payload["runtimeRequest"]?.decode(RuntimeRequest.self)

@@ -134,7 +134,7 @@ private actor EventRecorder {
 
   init(_ log: EventLog, signal: SyncSignal? = nil) async {
     self.signal = signal
-    let stream = await log.subscribe()
+    let stream = await log.subscribe().events
     task = Task { [weak self] in
       for await event in stream { await self?.add(event) }
     }

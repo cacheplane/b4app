@@ -187,7 +187,7 @@ public actor HubLink {
         await self.send(frame, via: relay)
       }
     }
-    let events = await eventLog.subscribe()
+    let events = await eventLog.subscribe().events
     // A stop while subscribing has torn down what was set up above; dropping `events` unsubscribes.
     guard epoch == started else { return }
     eventTask = Task { [weak self] in

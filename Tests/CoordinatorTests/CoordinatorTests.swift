@@ -357,6 +357,24 @@ private func connect(_ coordinator: RunningCoordinator) async throws -> Workspac
     #expect(await log.replay(epoch: "e", afterSequence: 9) == nil)
     #expect(await log.replay(epoch: "other", afterSequence: 2) == nil)
   }
+
+  /// The sequence and the stream are one moment: nothing published between them can be missed.
+  @Test func aSubscriptionBeginsRightAfterItsSequence() async {
+    let log = EventLog(epoch: "e")
+    let event = AdapterEvent(kind: .sessionCreated, connectionId: "c", payload: ["nativeSessionId": "s"])
+    let publishing = Task {
+      while !Task.isCancelled {
+        await log.publish(event)
+        await Task.yield()
+      }
+    }
+    defer { publishing.cancel() }
+    for _ in 0..<200 {
+      let subscription = await log.subscribe()
+      var events = subscription.events.makeAsyncIterator()
+      #expect(await events.next()?.sequence == subscription.sequence + 1)
+    }
+  }
 }
 
 private final class AdoptionProbe: @unchecked Sendable {
