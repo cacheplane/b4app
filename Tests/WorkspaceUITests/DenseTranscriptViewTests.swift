@@ -1362,6 +1362,13 @@
       let moved = (view.documentHeight - view.origin) - fromEnd
       #expect(abs(moved) <= LLA.Metrics.row + LLA.Space.l + LLA.Metrics.margin + 44, "it moved by \(moved)")
       #expect(view.origin > 1_000, "the view is at \(view.origin), not among the earlier rows' end")
+
+      // Back to the end: the count grew with the hold, and the row kept at the top is let go of.
+      try await view.scrollToEnd()
+      try await view.until("the hold is released") { !view.folds.holds }
+      try await view.settle()
+      #expect(view.folds.kept == nil && view.folds.shown == 2 * DenseTranscript.page)
+      #expect(view.atDocumentEnd, "below the viewport: \(view.below)")
     }
 
     // MARK: reading back (F14)
@@ -1432,6 +1439,69 @@
       let after = try #require(read(), "the row being read is gone")
       #expect(abs(after.maxY - before.maxY) <= 0.5, "the end moved it by \(after.maxY - before.maxY)")
     }
+
+    /// A tab held while `count` messages arrive in the running turn, more than the hold draws.
+    private func heldPast(_ count: Int) async throws -> Hosted {
+      let detail = ThreadDetail(
+        thread: conversation(), turns: (1...5).map { turn($0) } + [turn(6, .running)],
+        items: (1...5).flatMap(tallTurn) + [user("u6", turn: "t6", sequence: 600)], requests: [])
+      let view = try Hosted(detail, initialRows: DenseTranscript.tabPage)
+      try await view.scrollToEnd()
+      try await view.scroll(to: view.origin - 300)
+      #expect(view.folds.holds)
+      let height = view.documentHeight
+      view.host.detail.items += (1...count).map {
+        message("m\($0)", turn: "t6", sequence: 600 + $0, text: "Message number \($0).")
+      }
+      try await view.until("the messages are drawn") { view.documentHeight > height + 1 }
+      try await view.settle()
+      #expect(view.folds.holds && !view.folds.draws("m\(count)"), "the last one waits below")
+      return view
+    }
+
+    private func isAtTheLast(_ view: Hosted, _ count: Int) async throws {
+      try await view.until("the hold is released") { !view.folds.holds }
+      try await view.settle()
+      #expect(view.atEnd || view.atDocumentEnd, "below the viewport: \(view.below)")
+      #expect(view.folds.draws("m\(count)") && view.folds.shown == DenseTranscript.heldLimit)
+    }
+
+    @Test func jumpToLatestAfterMoreThanTheLimitArrivedEndsAtTheEnd() async throws {
+      let view = try await heldPast(400)
+      defer { view.close() }
+      #expect(view.press { $0.identifier == "jump-to-latest" })
+      try await isAtTheLast(view, 400)
+    }
+
+    @Test func aSendAfterMoreThanTheLimitArrivedEndsAtTheEnd() async throws {
+      let view = try await heldPast(400)
+      defer { view.close() }
+      view.host.sent += 1
+      try await isAtTheLast(view, 400)
+    }
+
+    #if DEBUG
+      /// A hold by itself draws no more rows.
+      @Test func theRowsATabDrawsAreCounted() async throws {
+        // The suite's thread id is shared, and the counts are by thread.
+        var detail = twelveTurns()
+        let id = UUID().uuidString
+        detail.thread.id = id
+        for index in detail.turns.indices { detail.turns[index].threadId = id }
+        for index in detail.items.indices { detail.items[index].threadId = id }
+        let view = try Hosted(detail, initialRows: DenseTranscript.tabPage)
+        defer { view.close() }
+        try await view.settle()
+        let before = RenderWork.counts(of: id)
+        view.folds.hold()
+        try await view.settle()
+        let after = RenderWork.counts(of: id)
+        // SwiftUI may draw more than once: each time it is the twelve rows.
+        let times = after[.projections, default: 0] - before[.projections, default: 0]
+        #expect(times >= 1)
+        #expect(after[.rowsDrawn, default: 0] - before[.rowsDrawn, default: 0] == 12 * times)
+      }
+    #endif
 
     /// The turn the reader was not following ends: the view stays where they are reading.
     @Test func readingBackIsNotPulledToTheEndWhenTheTurnEnds() async throws {
