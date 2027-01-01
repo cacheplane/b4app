@@ -840,6 +840,26 @@ private struct HubHarness {
     return (db, fake, hub)
   }
 
+  /// The window says why the hub is turning the account away from this, not from the error's words. A
+  /// suspension is read from the recorded error and ends when the relay link is up again, which can be
+  /// before the next pull clears the error.
+  @Test func theRefusalNamesASuspensionUntilTheLinkIsBackAndAHeldPush() {
+    let suspended =
+      "Pull: "
+      + HubError(
+        kind: "request_error", code: "account_suspended", message: "this account is suspended", status: 403
+      ).description
+    let refused = HubLinkStatus(state: .connecting, lastError: "refused (403)")
+    let connected = HubLinkStatus(state: .connected)
+    #expect(HubSync.refusal(lastError: suspended, relay: refused, pushesHeld: false) == .accountSuspended)
+    #expect(HubSync.refusal(lastError: suspended, relay: nil, pushesHeld: true) == .accountSuspended)
+    #expect(HubSync.refusal(lastError: suspended, relay: connected, pushesHeld: false) == nil)
+    #expect(HubSync.refusal(lastError: suspended, relay: connected, pushesHeld: true) == .storageCeiling)
+    #expect(HubSync.refusal(lastError: ceilingNotice, relay: connected, pushesHeld: true) == .storageCeiling)
+    #expect(HubSync.refusal(lastError: "Pull: no route", relay: refused, pushesHeld: false) == nil)
+    #expect(HubSync.refusal(lastError: nil, relay: connected, pushesHeld: false) == nil)
+  }
+
   /// With and without the hub's hint: without one the hold is an hour.
   @Test(arguments: [3_600_000, nil] as [Int?])
   func storageCeilingKeepsTheQueueAndHoldsBackgroundPushes(retryAfterMs: Int?) async throws {
@@ -854,6 +874,7 @@ private struct HubHarness {
     #expect(await fake.pushCalls == before + 1)
     #expect(try db.unsyncedChanges(limit: 10) == queued)
     #expect(try await hub.status().lastError == ceilingNotice)
+    #expect(try await hub.status().refusal == HubRefusal.storageCeiling.rawValue)
 
     await hub.backgroundPush(reason: "timer")
     await hub.backgroundPush(reason: "write")

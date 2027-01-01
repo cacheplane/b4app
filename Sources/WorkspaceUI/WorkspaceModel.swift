@@ -536,6 +536,10 @@ public final class WorkspaceModel {
   /// The "Remote access" page reads them; the phone has no such status.
   public private(set) var hubJoined = false
   public private(set) var hubLink: HubLinkStatus?
+  /// How often the Mac's window asks the coordinator for its hub status while it is open.
+  static let hubStatusInterval: Duration = .seconds(30)
+  /// Why the hub is turning this account away, as the coordinator last reported it (`hub.status`).
+  public private(set) var hubRefusal: HubRefusal?
   /// The Mac's "Keep the Mac awake" preference (on until set off), from `settings.read`.
   public private(set) var keepAwake = true
   /// `.host` when the app around the model owns the account (the phone); `refreshAccount()` then
@@ -1148,6 +1152,7 @@ public final class WorkspaceModel {
     account = WorkspaceAccount(status: status, profile: accountStatus?.account)
     hubJoined = status.joined
     hubLink = status.link
+    hubRefusal = status.refusal.flatMap(HubRefusal.init(rawValue:))
     // A status read never clears the notice: only `account.dismissNotice` does.
     if status.notice != nil { accountNotice = SignInCopy.sessionLeftOpen }
   }
@@ -3064,6 +3069,7 @@ public final class WorkspaceModel {
     account = nil
     hubJoined = false
     hubLink = nil
+    hubRefusal = nil
     diagnosticsRequest += 1
     diagnosticsLoading = false
     diagnosticsError = nil
