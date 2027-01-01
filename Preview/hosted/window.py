@@ -92,7 +92,11 @@ def project_policy(path):
         require(
             re.fullmatch("[a-f0-9]{64}", policy[name]) and policy[name] == report[field]
         )
-    paths = policy["editable"]
+    validate_editable(policy["editable"])
+    return policy
+
+
+def validate_editable(paths):
     require(
         isinstance(paths, list)
         and 1 <= len(paths) <= 1000
@@ -105,7 +109,6 @@ def project_policy(path):
             for path in paths
         )
     )
-    return policy
 
 
 def starter_policy():
@@ -124,62 +127,12 @@ def starter_policy():
     return dict(offer=TERMS, tree=tree, baseline=baseline, editable=[EDIT])
 
 
-def render(
-    inventory,
-    org,
-    owner,
-    workspace,
-    builder,
-    now,
-    *,
-    project=None,
-    report=None,
-    max_submissions=None,
-):
+def guards(inventory, org, owner):
     validate_inventory(inventory)
-    for value in (org, owner, workspace):
+    for value in (org, owner):
         require(
             isinstance(value, str) and str(UUID(value)) == value and UUID(value).int
         )
-    require(re.fullmatch(r"sha256:[0-9a-f]{64}", builder))
-    require(now.tzinfo is not None)
-    if project is None:
-        require(report is None and max_submissions is None)
-        policy = starter_policy()
-        max_submissions = 2
-    else:
-        require(
-            isinstance(project, str)
-            and str(UUID(project)) == project
-            and UUID(project).int
-        )
-        require(type(max_submissions) is int and max_submissions in (1, 2))
-        policy = project_policy(report)
-    tree = policy["tree"]
-    terms = policy["offer"]
-    window = str(uuid4())
-    deadline = now.astimezone(timezone.utc) + timedelta(minutes=45)
-    expires = deadline.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    grant = dict(
-        id=window,
-        project=project or window,
-        org=org,
-        owner=owner,
-        workspace=workspace,
-        image=builder,
-        **policy,
-        expiresAt=expires,
-        paused=False,
-        maxSubmissions=max_submissions,
-        maxActiveServers=2,
-        spend=dict(
-            maxCents=15 * max_submissions,
-            submissionCents=5,
-            hourlyCents=10,
-            maxMinutes=30,
-        ),
-    )
-
     # psql expands its own connection variables, quoted as literals, outside
     # the dollar-quoted blocks. Checking only the database name cannot tell
     # the two Hub environments apart. Use a direct verify-full connection.
@@ -226,7 +179,13 @@ BEGIN
 END;
 $policy$;
 """
-    installation = (
+    return target, owner_check, offer_check
+
+
+def install_sql(inventory, org, owner):
+    """Prepare the empty project schema independently of any future window."""
+    target, owner_check, offer_check = guards(inventory, org, owner)
+    return (
         target
         + owner_check
         + """
@@ -242,6 +201,111 @@ $fresh$;
         + offer_check
         + "COMMIT;\n"
     )
+
+
+WORKER_CHECK = """
+    IF EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = 'b4preview_worker'
+        AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication
+             OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid)
+             OR has_table_privilege(r.oid, 'b4beta.offer', 'DELETE,TRUNCATE')
+             OR has_any_column_privilege(r.oid, 'b4beta.offer', 'SELECT,INSERT,UPDATE')
+             OR has_any_column_privilege(r.oid, 'public.users', 'SELECT,INSERT,UPDATE')
+             OR has_any_column_privilege(r.oid, 'public.device_tokens', 'SELECT')
+             OR has_column_privilege(r.oid, 'b4projects.projects', 'preview', 'UPDATE')
+             OR has_column_privilege(r.oid, 'b4projects.projects', 'writer_token', 'SELECT')))
+    THEN RAISE EXCEPTION 'Unsafe beta worker role'; END IF;
+"""
+
+
+# The operator rechecks this exact set between opening and enabling a login.
+# Only the binding view has a whole-relation grant.
+WORKER_GRANTS = (
+    ("b4beta.binding", "SELECT", ""),
+    ("b4projects.authorized_jobs", "SELECT", "org_id,owner_id,project_id,generation"),
+    (
+        "b4projects.revisions",
+        "SELECT",
+        "org_id,owner_id,project_id,generation,tree_sha256,files",
+    ),
+    (
+        "b4projects.jobs",
+        "SELECT",
+        "org_id,owner_id,project_id,generation,state,receipt",
+    ),
+    ("b4projects.jobs", "UPDATE", "state,receipt,updated_at"),
+    (
+        "b4projects.projects",
+        "SELECT",
+        "org_id,owner_id,project_id,generation,preview,preview_state",
+    ),
+    ("b4projects.projects", "UPDATE", "preview_state"),
+)
+
+
+def worker_grants():
+    return "\n".join(
+        f"GRANT {action}{' (' + columns + ')' if columns else ''} ON {table} TO b4preview_worker;"
+        for table, action, columns in WORKER_GRANTS
+    )
+
+
+def render(
+    inventory,
+    org,
+    owner,
+    workspace,
+    builder,
+    now,
+    *,
+    project=None,
+    report=None,
+    max_submissions=None,
+):
+    target, owner_check, offer_check = guards(inventory, org, owner)
+    require(
+        isinstance(workspace, str)
+        and str(UUID(workspace)) == workspace
+        and UUID(workspace).int
+    )
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}", builder))
+    require(now.tzinfo is not None)
+    if project is None:
+        require(report is None and max_submissions is None)
+        policy = starter_policy()
+        max_submissions = 2
+    else:
+        require(
+            isinstance(project, str)
+            and str(UUID(project)) == project
+            and UUID(project).int
+        )
+        require(type(max_submissions) is int and max_submissions in (1, 2))
+        policy = project_policy(report)
+    tree = policy["tree"]
+    terms = policy["offer"]
+    window = str(uuid4())
+    deadline = now.astimezone(timezone.utc) + timedelta(minutes=45)
+    expires = deadline.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    grant = dict(
+        id=window,
+        project=project or window,
+        org=org,
+        owner=owner,
+        workspace=workspace,
+        image=builder,
+        **policy,
+        expiresAt=expires,
+        paused=False,
+        maxSubmissions=max_submissions,
+        maxActiveServers=2,
+        spend=dict(
+            maxCents=15 * max_submissions,
+            submissionCents=5,
+            hourlyCents=10,
+            maxMinutes=30,
+        ),
+    )
+
     # A second project may use only the original worker role for the
     # same owner and workspace, pinned by role OID. An unknown role,
     # including one recreated under the same name, fails CREATE ROLE.
@@ -254,7 +318,10 @@ $fresh$;
           AND o.org_id='{org}' AND o.owner_id='{owner}' AND o.workspace='{workspace}'
     ) THEN
         CREATE ROLE b4preview_worker NOLOGIN;
-    END IF;"""
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'b4projects.jobs'::regclass
+               AND polname = 'single_trial')
+    THEN RAISE EXCEPTION 'A single trial worker cannot be shared'; END IF;"""
         paths = ",".join("'" + path + "'" for path in policy["editable"])
         columns = ",approved_project_id,workspace,stage_sha256,recipe_sha256,image,editable,max_submissions,worker_oid"
         values = f""",'{project}','{workspace}','{policy["baseline"]}','{policy["recipe"]}',
@@ -267,32 +334,16 @@ $fresh$;
         + offer_check
         + owner_check
         + f"""
+LOCK TABLE b4beta.offer IN SHARE ROW EXCLUSIVE MODE;
 DO $open$
 BEGIN
     {role}
-    IF EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = 'b4preview_worker'
-        AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication
-             OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid)
-             OR has_table_privilege(r.oid, 'b4beta.offer', 'DELETE,TRUNCATE')
-             OR has_any_column_privilege(r.oid, 'b4beta.offer', 'SELECT,INSERT,UPDATE')
-             OR has_any_column_privilege(r.oid, 'public.users', 'SELECT,INSERT,UPDATE')
-             OR has_any_column_privilege(r.oid, 'public.device_tokens', 'SELECT')
-             OR has_column_privilege(r.oid, 'b4projects.projects', 'preview', 'UPDATE')
-             OR has_column_privilege(r.oid, 'b4projects.projects', 'writer_token', 'SELECT')))
-    THEN RAISE EXCEPTION 'Unsafe beta worker role'; END IF;
+{WORKER_CHECK}
 END;
 $open$;
 
 GRANT USAGE ON SCHEMA b4projects, b4beta TO b4preview_worker;
-GRANT SELECT ON b4beta.binding TO b4preview_worker;
-GRANT SELECT (org_id,owner_id,project_id,generation)
-    ON b4projects.authorized_jobs TO b4preview_worker;
-GRANT SELECT (org_id,owner_id,project_id,generation,tree_sha256,files)
-    ON b4projects.revisions TO b4preview_worker;
-GRANT SELECT (org_id,owner_id,project_id,generation,state,receipt), UPDATE (state,receipt,updated_at)
-    ON b4projects.jobs TO b4preview_worker;
-GRANT SELECT (org_id,owner_id,project_id,generation,preview,preview_state), UPDATE (preview_state)
-    ON b4projects.projects TO b4preview_worker;
+{worker_grants()}
 
 DO $offer$
 DECLARE deadline CONSTANT timestamptz := '{expires}';
@@ -327,7 +378,7 @@ COMMIT;
     require(len(private_grant.encode()) <= 65536)
     return {
         "grant.json": private_grant,
-        "install.sql": installation,
+        "install.sql": install_sql(inventory, org, owner),
         "open.sql": opening,
         "close.sql": closing,
     }

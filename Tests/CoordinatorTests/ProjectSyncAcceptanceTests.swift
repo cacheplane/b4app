@@ -11,7 +11,7 @@ import WorkspaceSync
 /// coordinator watcher captures an edited copy for an existing fixture project.
 /// No production account, registered Mac session, grant or runtime key is used here.
 struct ProjectSyncAcceptanceTests {
-  private struct Fixture: Decodable {
+  struct Fixture: Decodable {
     let owner: UUID
     let device: UUID
     let token: String
@@ -20,7 +20,7 @@ struct ProjectSyncAcceptanceTests {
     let hubUrl: String
   }
   private enum Failure: Error { case invalidInput, transfer, timeout }
-  private static let env = ProcessInfo.processInfo.environment
+  static let env = ProcessInfo.processInfo.environment
   private static let enabled =
     (env["B4_PROJECT_TEST_MODE"] == "local-only" || env["B4_PROJECT_TEST_MODE"] == "isolated-ssm")
     && env["CI"] == nil && env["GITHUB_ACTIONS"] == nil
@@ -33,7 +33,7 @@ struct ProjectSyncAcceptanceTests {
       && ["building", "submitting", "unconfirmed", "ready"].contains(state)
   }
 
-  private func localFixture(_ path: String) throws -> Fixture {
+  func localFixture(_ path: String) throws -> Fixture {
     let fd = open(DeploymentPack.localPath(path), O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
     guard fd >= 0 else { throw Failure.invalidInput }
     let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
