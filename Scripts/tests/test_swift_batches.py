@@ -79,6 +79,9 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
             self.assertEqual(batches('WorkspaceUITests.PhoneListViewsTests/aCoveredListDoesNotFollowTheSelection(_:)'), [4])
             self.assertEqual(batches('WorkspaceUITests.PhoneListViewsTests/aCoveredListsTimesWaitForItsReturn(_:)'), [4])
             self.assertEqual(batches('WorkspaceUITests.TranscriptScrollTests/openingAStepLeavesItsRowWhereItWas()'), [4])
+            self.assertEqual(
+                batches('WorkspaceUITests.TranscriptScrollTests/reachingTheTopAsksForOneOlderPageAndKeepsTheReadersPlace()'),
+                [4])
             self.assertEqual(batches('WorkspaceSyncTests.PhonePreviewStatusTests/revokedGrantClearsCodeAndSummary(_:)'), [4])
             for adapter in ('Claude', 'Codex'):
                 suite = f'{adapter}AdapterTests.{adapter}InspectorTests'
