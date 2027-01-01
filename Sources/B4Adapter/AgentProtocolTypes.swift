@@ -221,21 +221,27 @@ public enum AgentProtocol {
       case text(String)
       case blocks([Object])
 
-      /// Preserve the original wire blocks privately. Only an entirely textual message
-      /// can be shown as a complete plain reply. Never stringify a tool or reasoning block.
+      /// Keep the wire blocks private. A provider can prefix its answer with an empty
+      /// signed thinking block. Only text contributes to the displayed reply.
       package var publicText: String? {
         switch self {
         case .text(let value): return value
         case .blocks(let blocks):
-          guard !blocks.isEmpty else { return nil }
           var result = ""
+          var hasText = false
           for block in blocks {
+            if block["type"] == .string("thinking"), block["thinking"] == .string(""),
+              case .string(let signature) = block["signature"], !signature.isEmpty
+            {
+              continue
+            }
             guard block["type"] == .string("text"), case .string(let text) = block["text"] else {
               return nil
             }
             result += text
+            hasText = true
           }
-          return result
+          return hasText ? result : nil
         }
       }
 
