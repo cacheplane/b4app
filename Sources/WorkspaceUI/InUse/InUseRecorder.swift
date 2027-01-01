@@ -14,6 +14,9 @@ import WorkspaceProtocol
   /// Whose build the counts belong to; `.unknown` until the app sets it. It is read only when the
   /// counts are read or written, so the app may set it after `init`.
   public var flavor: FlavorTag = .unknown
+  /// Which build a flavour's counts belong to. Every build a test makes is this one binary, and a Debug
+  /// one, of which a report keeps one only, so a test of two builds gives its own.
+  var identity: (FlavorTag) -> BuildIdentity = { BuildIdentity.current(flavor: $0) }
   var preferences: any LocalPreferences
   /// False records nothing.
   var isOn = true
@@ -148,14 +151,14 @@ import WorkspaceProtocol
     collect()
     var report = InUseReport.load(from: preferences.data(forKey: InUseReport.key))
     if unsaved != InUseReport.Faults() {
-      report.add(unsaved, to: .current(flavor: flavor), day: BuildIdentity.day(Date()))
+      report.add(unsaved, to: identity(flavor), day: BuildIdentity.day(Date()))
     }
     return report
   }
 
   /// This build's counts, stored and not yet.
   var faults: InUseReport.Faults {
-    report().build(.current(flavor: flavor))?.faults ?? InUseReport.Faults()
+    report().build(identity(flavor))?.faults ?? InUseReport.Faults()
   }
 
   /// Exactly what is stored, after a `flush`; nil when nothing is.

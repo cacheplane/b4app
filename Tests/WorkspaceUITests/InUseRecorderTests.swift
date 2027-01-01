@@ -42,7 +42,8 @@ nonisolated final class CountingPreferences: LocalPreferences {
     for _ in 0..<holes {
       transport.lose()
       transport.emit(PhoneFixture.link(.connected))
-      try #require(await desync.next() == .gap)
+      let reason = await desync.next()
+      try #require(reason == .gap)
       await client.resetCursor(epoch: "scripted-epoch", sequence: transport.sequence)
     }
   }
@@ -102,13 +103,21 @@ nonisolated final class CountingPreferences: LocalPreferences {
   }
 
   @Test func twoFlavoursAreKeptApart() {
+    // Released builds: a report keeps one Debug build only, and the tests run in one.
+    let released: (FlavorTag) -> BuildIdentity = { flavor in
+      var build = BuildIdentity.current(flavor: flavor)
+      build.debug = false
+      return build
+    }
     let preferences = InMemoryPreferences()
     let beta = InUseRecorder(preferences: preferences, clock: TestClock())
     beta.flavor = .beta
+    beta.identity = released
     beta.turnEnded()
     beta.flush()
     let prod = InUseRecorder(preferences: preferences, clock: TestClock())
     prod.flavor = .prod
+    prod.identity = released
     #expect(prod.faults.turns == 0)
     prod.turnEnded()
     prod.flush()
