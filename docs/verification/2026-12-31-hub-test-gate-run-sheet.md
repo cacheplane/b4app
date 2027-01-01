@@ -15,7 +15,7 @@ The steps for the recent window and the operator commands already exist in their
 
 ### Blockers found while writing this
 
-1. **The test hub cannot take a new image.** The hub image run for `ea64f132` (2027-01-01 02:07 UTC) failed its `Image contract` job, so its deploy to test was skipped. That commit added `Hub/LICENSE` to the image and a `copyright` check to `Hub/scripts/check-image.sh`. Which of the script's checks failed is not known: the script prints nothing, and the image was not inspected. Until it passes, no later hub change deploys to test, project limits included.
+1. **The test hub could not take a new image; fixed.** The hub image run for `ea64f132` (2027-01-01 02:07 UTC) failed its `Image contract` job, so its deploy to test was skipped. The licence file's directory had been created with mode `0444`, which the hub's user could not enter. `80fb94b1` creates the directory first and makes `Hub/scripts/check-image.sh` name the assertion that fails. Confirm in part 0.1 that the deploys for `80fb94b1` and `92e32243` reached the test hub.
 2. **The recount must skip organisations recounted recently** before a default is set or accounts grow ([runbook 14](../../Infra/README.md#14-entitlements-usage-the-storage-ceiling-and-the-recent-window)). It is not built. It does not block this run, which sets no default.
 
 ### What the test hub runs now
@@ -23,14 +23,14 @@ The steps for the recent window and the operator commands already exist in their
 Read on 2026-12-31 from GitHub and from `GET /readyz`, not from AWS:
 
 - The last successful deploy to test was the hub image run for `3dd6359d`, which holds migrations 0027, 0028 and 0029. `/readyz` answered `migrations: current`, protocol floor 2.
-- The project keys (`projects.count`, `projects.retainedBytes`) are not deployed there.
+- The project keys (`projects.count`, `projects.retainedBytes`) were not deployed there at that time. They merged as `92e32243` afterwards.
 - No project server ran in either hub account on 2026-12-30 ([inventory](2026-12-30-hosted-hub-inventory.md)). That was not checked again.
 
 ### Part 0: before anything else
 
 | # | Do | Expect | Result |
 | --- | --- | --- | --- |
-| 0.1 | Read the running image ([runbook 5](../../Infra/README.md#5-deploy-a-given-digest-or-roll-back)) and note its digest | Every serving task runs one digest, built from `3dd6359d` or later | Not run |
+| 0.1 | Read the running image ([runbook 5](../../Infra/README.md#5-deploy-a-given-digest-or-roll-back)) and note its digest | Every serving task runs one digest, built from `92e32243` or later | Not run |
 | 0.2 | In psql: `SELECT version, execution_time / 1e9 FROM _sqlx_migrations WHERE version IN (27, 28, 29);` | Three rows. Note the seconds for each: this is how long each migration held its locks at most | Not run |
 | 0.3 | `b4hub window recompute` | Exits 0 with no `failed` line. Note how long it took | Not run |
 | 0.4 | `b4hub usage top`, then `b4hub entitlements defaults show` | Usage is listed. Every key's source is `fallback` | Not run |
@@ -64,7 +64,7 @@ Run the seven steps in [the operator commands' record](2026-12-31-hub-operator-c
 
 ### Part 4: project limits
 
-This part needs the hub image with the project keys, so it waits for blocker 1.
+This part needs the hub image with the project keys, built from `92e32243` or later.
 
 | # | Do | Expect | Result |
 | --- | --- | --- | --- |
