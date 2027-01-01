@@ -1,6 +1,6 @@
 ## 2027-01-01: The transcript's window under a reader, not built or run locally
 
-A reader who scrolled back keeps the rows they had, a line they opened stays, and "Show in Transcript" reports what became of it. Decision: [D-NNN](../decisions/D-NNN-the-transcripts-window-under-a-reader.md).
+A reader who scrolled back keeps the rows they had, a line they opened stays, and "Show in Transcript" reports what became of it. Decision: [D-438](../decisions/D-438-the-transcripts-window-under-a-reader.md).
 
 **Nothing was built or run locally.** Other work held the Mac, so no Swift was compiled, no test was run, and the iPhone app was not built. CI's runs on the pull request are the first. `swift format lint --strict`, `Scripts/docs-index.sh --check`, `Scripts/ci_scope.py` and the tests of `Scripts/test-swift.sh`'s batches were run. Neither script needs a change for the new file to be built and its tests to run: `Sources/WorkspaceUI/TranscriptWindow.swift` already selects the package tests, the app builds and the iOS layout tests, and no suite was added.
 
