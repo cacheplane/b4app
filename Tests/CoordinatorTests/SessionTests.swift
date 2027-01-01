@@ -406,6 +406,8 @@ actor EventCollector {
 
   /// The contract for tools, whose rows are written twice: a read holds at least everything that events up to
   /// its position said. `aReadHoldsWhatTheEventsUpToItsPositionSaid` has it for messages.
+  /// Not known: whether this notices the order in which the position and the rows are taken (no run moved
+  /// the line).
   @Test func aReadHoldsWhatItsPositionCovers() async throws {
     let (injected, deliver) = AsyncStream<AdapterEvent>.makeStream()
     let h = try await Harness.start(adapterFactory: { connection, environment, version, secrets in
@@ -458,6 +460,12 @@ actor EventCollector {
         }
       }
     }
+    // The last two were read after every end, so their positions reach all of them: one stuck at 0 covers
+    // nothing, and would pass all the above.
+    let lastTool = try #require(events.filter { $0.event.kind == .toolCompleted }.map(\.sequence).max())
+    let turnEnd = try #require(
+      events.first { $0.event.kind == .turnFinished && $0.event.turnId == turn.id }?.sequence)
+    #expect(reads.suffix(2).allSatisfy { ($0.position?.sequence ?? 0) >= max(lastTool, turnEnd) })
     await h.stop()
   }
 
