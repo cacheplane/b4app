@@ -1,0 +1,7 @@
+## 2026-12-31: Pending approvals and Stop after a Run settles
+
+- Base `ea64f132`. This follows [D-430](../decisions/D-430-observe-conversation-runs.md). A deliberate refresh and the first Run observation could compete for the same receipt. A settled observation also fetched the full Thread again, leaving Stop unresolved when the next read failed.
+- Before the fix the published runtime loopback failed at the permission step. The coordinator fixture left the outcome empty after the first settled Thread read succeeded and the next read failed.
+- The focused Swift run passed 18 tests in four suites. The Stop case withholds the lifecycle event and allows one final Thread snapshot. The coordinator verifies the corresponding Run, retains the completed reply and sends exactly one cancellation. The suite also exercises the case where completion wins before Stop, stale account checks and retries after transport outages.
+- `node Tests/B4Runtime/check-coordinator.mjs` passed against 0.15.19 with a scripted provider and deprecated Thread operations blocked. Explicit reconciliation retained the same pending request and waiting turn before both approval and denial. The proxy dropped one accepted answer and interrupted the first stream. Six Run submissions, six provider calls, one held tool and one approved guarded call matched the ledger. An earlier run failed at the held-tool Stop stage during heavy local load.
+- Signed remote qualification is separate. Locked-screen withdrawal and second-Mac checks remain deferred.

@@ -36,7 +36,7 @@ extension SessionService {
   /// can move the cursor, expose a prompt or select a continuation to follow.
   func observeRuns(
     _ owner: ProtocolConversation, runs: any ProtocolRunTransport,
-    initial: RecoveryResult, observer: UUID, reconnects: inout Int
+    initial: RecoveryResult, observer: UUID, reconnects: inout Int, reconcileInitial: Bool
   ) async throws {
     let state = initial.thread.projection.precondition
     let key = Data(state.owner.threadId.utf8)
@@ -51,6 +51,7 @@ extension SessionService {
     }
     defer { clock.cancel() }
     var image = initial
+    var checkReceipts = reconcileInitial
     var reader: RunReader?
     var changes = owner.runChanges.stream.makeAsyncIterator()
     while !Task.isCancelled {
@@ -66,9 +67,10 @@ extension SessionService {
         throw AgentProtocolTransportError.unavailable(code: nil)
       }
       owner.update(image)
-      if recovery.run?.phase == .settled {
+      if checkReceipts && recovery.run?.phase == .settled {
         try? await reconcileProtocolReceipts(image, via: owner)
       }
+      checkReceipts = true
       repeat {
         guard await changes.next() != nil else { return }
         // The answering path refreshes the complete pause and wakes us on exit.
