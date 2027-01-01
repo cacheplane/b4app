@@ -66,6 +66,17 @@ Facts about the hub and the apps that bound any wider cloud offering, each read 
 - **Plaintext at the hub.** Transcripts, drafts and titles are stored and relayed unencrypted beyond TLS and RDS encryption at rest.
 - **Scale limits.** A 10-connection pool per task, one advisory lock serialising each organisation's pushes, unpaginated snapshots, per-process rate limits, and best-effort push delivery with no durable outbox.
 
+### Merged since the inspection
+
+The sections above are as inspected on 2026-12-30. These reached `main` on 2026-12-31 and change the code-derived facts; none has been exercised on a hosted hub, and the infrastructure was not inspected again:
+
+- **Entitlements and metering** ([D-424](decisions/D-424-hub-entitlements-and-metering.md), migration 0027). The hub now meters stored bytes per user and resolves assigned allowances; "no quota, usage metering" above no longer holds. There is still no plan or billing.
+- **Recent window** ([D-426](decisions/D-426-hub-recent-window.md), migration 0028). The hub serves recent threads and the phone loads older ones from the Mac through the relay.
+- **Operator commands** ([D-429](decisions/D-429-hub-operator-cli.md), migration 0029). `accounts`, `devices`, `entitlements`, `window` and `report` joined the CLI: find, suspend, sign out and delete accounts. They still run through the admin task; there is still no admin API.
+- **Project library** (`Preview/hub`, [D-427](decisions/D-427-project-library.md)). The project server gained per-owner quotas and a usage endpoint. It remains outside `Infra/`.
+
+The operator's steps are runbooks 14 and 15 in `Infra/README.md`. The "Stale text elsewhere" list below was not rechecked against these merges.
+
 ### Stale text elsewhere
 
 Found while reconciling, and not changed here:
