@@ -23,6 +23,12 @@ an older recording fixture that referenced the previous thread initializer.
 Specifying local history on the three recording reads rebuilt that fixture.
 The focused follow-up passed 56 tests across five suites.
 
+Two merge groups timed out waiting for an older transcript page. The
+fixture now measures the original height before the scroll can load a
+page. The height, request count, reading position and deadline checks
+are unchanged. All 64 checks in the combined five-suite run passed.
+The individual pagination case passed four further runs.
+
 ### Disposable services
 
 - The ordinary Node 24.20 preview suite passed 108 checks with five opt-in
