@@ -33,7 +33,9 @@ private func fixtureAsStored(file: StaticString = #filePath) throws -> [StoredCh
         hubURL: "https://hub.example.com", deviceId: "phone-1", deviceName: "Test Phone",
         tokenRef: "secret:fixture", orgSlug: "test", username: "test"))
     let transport = MirrorTransport(store: store, version: "0.2.0")
-    let model = WorkspaceModel(transportProvider: { transport })
+    let preferences = CountingPreferences()
+    let model = WorkspaceModel(transportProvider: { transport }, preferences: preferences)
+    model.inUse.isOn = false  // so that no timed write reads the numbers too
     model.connect()
     let link = await model.settledLink()
     try #require(link == .ready)
@@ -44,6 +46,10 @@ private func fixtureAsStored(file: StaticString = #filePath) throws -> [StoredCh
     let window = SnapshotWindow(rootView: DiagnosticsView(model: model), untitled: true)
     defer { window.close() }
     try await waitUntil("fresh mirror diagnostics") { model.diagnostics?.sync?.cursor == 42 }
+    // The numbers from use are read as the page opens, and not again for a new report.
+    window.host.layoutSubtreeIfNeeded()
+    await Task.yield()
+    #expect(preferences.reads(of: "inUse") == 1)
     await model.disconnect()
   }
 
