@@ -4,6 +4,13 @@ import WorkspaceProtocol
 
 @testable import WorkspaceUI
 
+extension DenseTranscript.Destination {
+  /// What to open for a row of the transcript, or nil when the item is not in one.
+  var row: DenseTranscript.Reveal? {
+    if case .row(let reveal) = self { reveal } else { nil }
+  }
+}
+
 /// What a thread draws, decided without SwiftUI.
 @Suite struct DenseTranscriptTests {
   @Test func cachedUnsupportedToolHasAReadableTitle() {
@@ -108,7 +115,7 @@ import WorkspaceProtocol
 
   @Test func revealOpensTheLineThatHoldsTheStep() throws {
     let (items, turns) = revealThread()
-    let reveal = try #require(DenseTranscript.reveal(itemId: "c2", items: items, turns: turns))
+    let reveal = try #require(DenseTranscript.reveal(itemId: "c2", items: items, turns: turns).row)
     #expect(reveal.groups == ["t1"])
     #expect(reveal.rowId == "c2")
     let entries = DenseTranscript.entries(items: items, turns: turns, open: reveal.groups)
@@ -119,14 +126,14 @@ import WorkspaceProtocol
 
   @Test func revealOfADrawnAnswerOpensNothing() throws {
     let (items, turns) = revealThread()
-    let reveal = try #require(DenseTranscript.reveal(itemId: "answer", items: items, turns: turns))
+    let reveal = try #require(DenseTranscript.reveal(itemId: "answer", items: items, turns: turns).row)
     #expect(reveal.groups.isEmpty)
     #expect(reveal.rowId == "answer")
   }
 
-  @Test func revealOfAnUnknownItemIsNil() {
+  @Test func revealOfAnUnknownItemIsMissing() {
     let (items, turns) = revealThread()
-    #expect(DenseTranscript.reveal(itemId: "nope", items: items, turns: turns) == nil)
+    #expect(DenseTranscript.reveal(itemId: "nope", items: items, turns: turns) == .missing)
   }
 
   @Test func revealOpensTheAgentsAboveAChildStep() throws {
@@ -136,7 +143,7 @@ import WorkspaceProtocol
       "ch", role: .tool, type: "commandExecution", status: "completed",
       payload: ["command": "ls", "parentNativeItemId": "native-ag"])
     let items = numbered([user("u"), agent, child, message("answer", text: "Done.")])
-    let reveal = try #require(DenseTranscript.reveal(itemId: "ch", items: items, turns: [turn()]))
+    let reveal = try #require(DenseTranscript.reveal(itemId: "ch", items: items, turns: [turn()]).row)
     #expect(reveal.groups == ["t1", "ag"])
     let entries = DenseTranscript.entries(items: items, turns: [turn()], open: reveal.groups)
     #expect(ids(entries).contains("ch"))
@@ -151,7 +158,7 @@ import WorkspaceProtocol
       turns.append(turn(id))
     }
     items = numbered(items)
-    let reveal = try #require(DenseTranscript.reveal(itemId: "c0", items: items, turns: turns))
+    let reveal = try #require(DenseTranscript.reveal(itemId: "c0", items: items, turns: turns).row)
     let folds = TranscriptFolds()
     let entries = DenseTranscript.entries(
       items: items, turns: turns, open: folds.open.union(reveal.groups))
@@ -997,6 +1004,14 @@ import WorkspaceProtocol
     #expect(folds.open.isEmpty)
   }
 
+  @Test func aRevealOfARowThatIsNotDrawnLeavesTheWindowAlone() {
+    let folds = TranscriptFolds(initialRows: DenseTranscript.tabPage)
+    _ = folds.draw(rows(400))
+    folds.reveal(.init(groups: ["t1"], rowId: "gone"), in: rows(400))
+    #expect(folds.shown == 12 && folds.open.isEmpty && !folds.holds)
+    #expect(!folds.draws("gone"))
+  }
+
   @Test func aThreadWithinAPageIsDrawnWhole() {
     let all = rows(DenseTranscript.page)
     #expect(DenseTranscript.window(all, shown: DenseTranscript.page) == .init(hidden: 0, entries: all))
@@ -1024,6 +1039,11 @@ import WorkspaceProtocol
     #expect(far.hidden == 250)
   }
 
+  @Test func aWindowThatBeginsARunNamesNone() {
+    #expect(DenseTranscript.window(rows(400, usersAt: [240]), shown: DenseTranscript.page).firstRun == nil)
+    #expect(DenseTranscript.window(rows(20), shown: DenseTranscript.page).firstRun == nil)
+  }
+
   /// Nothing is dropped or drawn twice: what is hidden and what is drawn make the thread.
   @Test func hiddenAndDrawnMakeTheWholeThread() {
     let all = rows(1_000, usersAt: Set(stride(from: 0, to: 1_000, by: 7)))
@@ -1031,6 +1051,203 @@ import WorkspaceProtocol
       let window = DenseTranscript.window(all, shown: pages * DenseTranscript.page)
       #expect(all.prefix(window.hidden).map(\.id) + window.entries.map(\.id) == all.map(\.id))
     }
+  }
+
+  private func place(_ range: Range<Int>, earlier: Int = 0) -> DenseTranscript.Place {
+    .init(first: "e\(range.lowerBound)", rows: Set(range.map { "e\($0)" }), earlier: earlier)
+  }
+
+  @Test func aHeldPlaceDrawsItsRowsAndAtMostTheLimitBelow() {
+    let window = DenseTranscript.window(rows(1_040), .held(place(28..<40)))
+    #expect(window.hidden == 28)
+    #expect(window.entries.first?.id == "e28" && window.entries.last?.id == "e339")
+    #expect(window.later == 700)
+    #expect(window.hidden + window.entries.count + window.later == 1_040)
+  }
+
+  @Test func earlierRowsAreCountedFromTheFirstAndLookBackToAUsersMessage() {
+    let plain = DenseTranscript.window(rows(400), .held(place(388..<400, earlier: 150)))
+    #expect(plain.hidden == 238)
+    // Twelve rows give a reach of two.
+    let near = DenseTranscript.window(rows(400, usersAt: [236]), .held(place(388..<400, earlier: 150)))
+    #expect(near.hidden == 236)
+    let far = DenseTranscript.window(rows(400, usersAt: [235]), .held(place(388..<400, earlier: 150)))
+    #expect(far.hidden == 238)
+  }
+
+  @Test func aPlaceWithItsFirstRowDoesNotLookBack() {
+    #expect(DenseTranscript.window(rows(400, usersAt: [387]), .held(place(388..<400))).hidden == 388)
+  }
+
+  /// The reader's first row is a step of an opened turn: the run it stands in has the name it has uncut.
+  @Test func aHeldWindowThatBeginsInsideARunNamesIt() {
+    let items = [user("u")] + (1...12).map { command("c\($0)") } + [message("answer", text: "Done.")]
+    let all = entries(items, turns: [turn()], open: ["t1"])
+    #expect(ids(all).prefix(3) == ["u", "steps-t1", "c1"])
+    let rows = Set((5...12).map { "c\($0)" } + ["answer"])
+    let window = DenseTranscript.window(all, .held(.init(first: "c5", rows: rows)))
+    #expect(window.entries.first?.id == "c5" && window.firstRun == "steps-t1")
+    #expect(TranscriptContent.runs(of: window).map(\.id) == ["steps-t1", "answer"])
+  }
+
+  @Test func aPlaceWithNoRowLeftIsTheLatestPage() {
+    let gone = DenseTranscript.Place(first: "z", rows: ["z"])
+    let all = rows(400)
+    let latest = DenseTranscript.window(all, .latest(DenseTranscript.page))
+    #expect(DenseTranscript.window(all, .held(gone)) == latest)
+  }
+
+  // MARK: a reader's hold
+
+  @Test func anOpenedTurnKeepsItsLineOnATab() {
+    let items = [user("u")] + (1...12).map { command("c\($0)") } + [message("answer", text: "Done.")]
+    let folds = TranscriptFolds(initialRows: DenseTranscript.tabPage)
+    func drawn() -> [String] {
+      ids(folds.draw(entries(items, turns: [turn()], open: folds.open)).entries)
+    }
+    #expect(drawn() == ["u", "steps-t1", "answer"])
+    folds.toggle("t1")
+    #expect(drawn().contains("steps-t1"))
+    folds.release()
+    #expect(drawn().contains("steps-t1"))
+  }
+
+  @Test func rowsArrivingBelowAReaderRemoveNone() {
+    let folds = TranscriptFolds(initialRows: DenseTranscript.tabPage)
+    func draw(_ count: Int) -> DenseTranscript.Window {
+      folds.draw(rows(count))
+    }
+    #expect(draw(40).entries.first?.id == "e28")
+    folds.hold()
+    let after = draw(60)
+    #expect(after.entries.first?.id == "e28")
+    #expect(after.later == 0)
+  }
+
+  private func tab() -> TranscriptFolds { TranscriptFolds(initialRows: DenseTranscript.tabPage) }
+  private func atEnd(_ folds: TranscriptFolds) {
+    let end = TranscriptEnd(height: 1_000, top: 520, reached: true, away: false)
+    folds.reachedEnd(from: end, to: end)
+  }
+
+  /// The turn a reader is in the middle of ends, and its messages fold.
+  private func aFoldUnderAReader() -> (folds: TranscriptFolds, items: [DisplayItem]) {
+    let items = [user("u")] + (1...16).map { message("m\($0)") }
+    let folds = tab()
+    let running = folds.draw(entries(items, turns: [turn("t1", .running, nil)]))
+    #expect(running.entries.first?.id == "m5")
+    folds.hold()
+    return (folds, items)
+  }
+
+  @Test func aHeldWindowWhoseFirstRowFoldedBeginsAtTheNextThatIsLeft() {
+    let (folds, items) = aFoldUnderAReader()
+    #expect(ids(folds.draw(entries(items, turns: [turn()])).entries) == ["u", "steps-t1", "m16"])
+  }
+
+  @Test func openingALineTheLookBackBroughtInKeepsIt() {
+    let (folds, items) = aFoldUnderAReader()
+    _ = folds.draw(entries(items, turns: [turn()]))
+    folds.toggle("t1")
+    let opened = ids(folds.draw(entries(items, turns: [turn()], open: folds.open)).entries)
+    #expect(opened.prefix(2) == ["u", "steps-t1"])
+    #expect(opened.last == "m16")
+  }
+
+  @Test func aHeldWindowStopsAtItsLimitAndGoesOnFromThere() {
+    let folds = tab()
+    _ = folds.draw(rows(40))
+    folds.hold()
+    #expect(folds.draw(rows(1_040)).later == 700)
+    atEnd(folds)
+    #expect(folds.holds)
+    let next = folds.draw(rows(1_040))
+    #expect(next.later == 400)
+    #expect(next.entries.first?.id == "e28" && next.entries.last?.id == "e639")
+  }
+
+  /// A scroll is reported after a release and before the rows are drawn again: what was drawn last still says that
+  /// rows wait below, and the view stays let go of.
+  @Test func reachingTheEndOnceReleasedHoldsNothing() {
+    let folds = tab()
+    _ = folds.draw(rows(40))
+    folds.hold()
+    #expect(folds.draw(rows(1_040)).later == 700)
+    folds.release()
+    atEnd(folds)
+    #expect(!folds.holds)
+    #expect(folds.draw(rows(1_040)).later == 0)
+  }
+
+  @Test func reachingTheEndAfterShowEarlierDoesNotMoveTheTop() {
+    let folds = tab()
+    _ = folds.draw(rows(400))
+    folds.showEarlier(keeping: "e388")
+    #expect(folds.draw(rows(1_400)).hidden == 238)
+    atEnd(folds)
+    let next = folds.draw(rows(1_400))
+    #expect(folds.holds && next.hidden == 238 && next.later == 400)
+  }
+
+  @Test func earlierRowsAndAnOlderPageMoveAHeldWindowAlike() {
+    let all = rows(400)
+    let (pressed, read) = (tab(), tab())
+    _ = pressed.draw(all)
+    pressed.showEarlier(keeping: "e388")
+    // The other's page comes from the Mac, above the rows it had.
+    _ = read.draw(Array(all.suffix(100)))
+    read.hold()
+    #expect(read.draw(all).hidden == 388)
+    read.showOlderPage(keeping: "e388")
+    for folds in [pressed, read] {
+      #expect(folds.draw(all).hidden == 238)
+      #expect(folds.shown == 162 && folds.kept == "e388" && folds.holds)
+    }
+    // A turn among the earlier rows opens: the first row stays.
+    let steps = (0..<12).map { DenseTranscript.Entry.item(command("s\($0)")) }
+    pressed.toggle("t")
+    #expect(pressed.draw(Array(all.prefix(301)) + steps + Array(all.suffix(99))).entries.first?.id == "e238")
+  }
+
+  @Test func anOlderPageUnderAFollowerHoldsNothing() {
+    let folds = tab()
+    _ = folds.draw(rows(5))
+    folds.showOlderPage(keeping: "e0")
+    #expect(!folds.holds && folds.kept == nil && folds.shown == 162)
+  }
+
+  @Test func aReleaseKeepsWhatIsDrawnUpToTheLimit() {
+    let folds = tab()
+    _ = folds.draw(rows(40))
+    folds.release()
+    #expect(folds.shown == 12)
+    folds.hold()
+    _ = folds.draw(rows(90))
+    folds.release()
+    #expect(!folds.holds && folds.kept == nil && folds.shown == 62)
+    #expect(folds.draw(rows(90)).entries.first?.id == "e28")
+    folds.hold()
+    _ = folds.draw(rows(1_000))
+    folds.release()
+    #expect(folds.shown == DenseTranscript.heldLimit)
+    let latest = folds.draw(rows(1_000))
+    #expect(latest.later == 0 && latest.entries.count == 300)
+    folds.hold()
+    folds.reset()
+    #expect(folds.shown == 12 && !folds.holds)
+    // The rows drawn last are still known, so the next scroll back holds.
+    folds.hold()
+    #expect(folds.holds)
+  }
+
+  @Test func aHoldWhoseRowsAreAllGoneTakesTheOnesDrawn() {
+    func others(_ count: Int) -> [DenseTranscript.Entry] { (0..<count).map { .item(message("z\($0)")) } }
+    let folds = tab()
+    _ = folds.draw(rows(40))
+    folds.hold()
+    #expect(folds.draw(others(40)).entries.first?.id == "z28")
+    folds.hold()
+    #expect(folds.draw(others(50)).entries.first?.id == "z28")
   }
 
   // MARK: a step's end time
