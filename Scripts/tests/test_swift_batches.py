@@ -85,6 +85,7 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
                 self.assertEqual(batches(f'{suite}/aVersionThatDoesNotAnswerIsNotIncompatible()'), [4])
                 self.assertEqual(batches(f'{suite}/other()'), [5])
             self.assertEqual(batches('WorkspaceUITests.MarkdownViewTests/aTokenDoesNotRerunTheGrouping()'), [5])
+            self.assertEqual(batches('WorkspaceUITests.TranscriptWorkTests/aTokenReachesOneBlock(_:)'), [5])
             self.assertEqual(batches('WorkspaceUITests.SignInTests/logOutNeverWaitsLongForTheSideConnection()'), [5])
             self.assertEqual(batches('WorkspaceUITests.WorkspaceModelTests/other()'), [5])
             self.assertEqual(batches('WorkspaceMirrorTests.StoreTests/other()'), [5])

@@ -1,0 +1,268 @@
+#if os(macOS) && DEBUG
+  import AppKit
+  import SwiftUI
+  import Testing
+  import WorkspaceProtocol
+
+  @testable import WorkspaceUI
+
+  /// The most work one event may make of a thread on screen. First measured 2026-12-31 at 20 and 400 items.
+  /// Whoever improves a number lowers it.
+  enum TranscriptBudget {
+    static let toolProjections = 1
+    static let toolCards = 1
+    static let flushProjections = 1
+    static let flushCards = 1
+    static let keyPressDiffSplits = 3
+  }
+
+  /// How much of a hosted thread one event draws again: by count, never by the clock. Each workload is a
+  /// thread of its own, so nothing else drawn in the process moves its counts.
+  @Suite(.serialized) @MainActor struct TranscriptWorkTests {
+    typealias Counts = [RenderWork.Kind: Int]
+    /// 20 items and 400.
+    nonisolated static let sizes = [4, 80]
+
+    private func made(_ mix: TranscriptWorkload.Mix = .tools, turns: Int = 4) -> TranscriptWorkload {
+      TranscriptWorkload(seed: 5, turns: turns, toolsPerTurn: 3, textLength: 200, mix: mix)
+    }
+
+    /// Runs `body` on the workload's thread, drawn and at rest. The quiet is longer than a card's first hold
+    /// (1.35 s), whose end draws the card once more.
+    private func hosted(
+      _ workload: TranscriptWorkload, _ body: @MainActor (HostedScreen, WorkloadModel) async throws -> Void
+    ) async throws {
+      let live = try await WorkloadModel(workload)
+      let screen = HostedScreen(
+        ThreadCardViewTests.Live(model: live.model), size: CGSize(width: 720, height: 700))
+      defer { screen.close() }
+      try await settled(screen, live, quiet: .seconds(2))
+      try await body(screen, live)
+      // An error on screen can build a second card.
+      #expect(live.model.lastError == nil)
+      await live.model.disconnect()
+    }
+
+    private func counts(_ live: WorkloadModel) -> Counts {
+      RenderWork.counts(of: live.workload.detail.thread.id)
+    }
+
+    /// Returns once the thread is drawn, no read is out, and ten layout passes in a row, over at least
+    /// `quiet`, have left the counts as they were.
+    private func settled(
+      _ screen: HostedScreen, _ live: WorkloadModel, quiet: Duration = .zero
+    ) async throws {
+      try await screen.until("the thread") {
+        screen.has("composer") && screen.has("transcript") && live.isAtRest
+      }
+      var last = counts(live)
+      var since = ContinuousClock.now
+      var passes = 0
+      try await screen.until("the counts to rest") {
+        let now = counts(live)
+        if now != last || !live.isAtRest {
+          (last, since, passes) = (now, .now, 0)
+          return false
+        }
+        passes += 1
+        return passes >= 10 && ContinuousClock.now - since >= quiet
+      }
+    }
+
+    /// What `change` and all that follows from it add to the counts.
+    private func spent(
+      _ screen: HostedScreen, _ live: WorkloadModel, _ change: @MainActor () async throws -> Void
+    ) async throws -> Counts {
+      let before = counts(live)
+      try await change()
+      try await settled(screen, live)
+      return counts(live).merging(before) { $0 - $1 }
+    }
+
+    private func pass(_ screen: HostedScreen) async {
+      screen.window.host.layoutSubtreeIfNeeded()
+      await screen.passHalfAFrame()
+      screen.window.host.layoutSubtreeIfNeeded()
+    }
+
+    private func editor(in view: NSView) -> ComposerNSTextView? {
+      (view as? ComposerNSTextView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
+    }
+
+    // MARK: a token
+
+    /// The reply's first two deltas, which put the stream in place of the row's stored text, and the rest.
+    private struct Reply {
+      let native: String
+      let opening: [AdapterEvent]
+      let rest: [AdapterEvent]
+
+      init(_ workload: TranscriptWorkload) throws {
+        let deltas = workload.events.filter { $0.kind == .messageDelta }
+        try #require(deltas.count == 24)
+        native = try #require(deltas[0].nativeIds["itemId"])
+        (opening, rest) = (Array(deltas.prefix(2)), Array(deltas.dropFirst(2)))
+      }
+
+      static func text(_ deltas: [AdapterEvent]) -> String {
+        deltas.compactMap { $0.payload["delta"]?.stringValue }.joined()
+      }
+    }
+
+    /// Streams `deltas`, a tick of the reveal and a layout pass after each.
+    private func stream(
+      _ deltas: [AdapterEvent], to native: String, _ screen: HostedScreen, _ live: WorkloadModel
+    ) async throws {
+      for delta in deltas {
+        let stream = live.model.streams.stream(for: native)
+        let received = (stream?.received ?? "") + Reply.text([delta])
+        live.transport.emit(delta)
+        try await screen.until("a token") {
+          live.model.streams.stream(for: native)?.received == received
+        }
+        live.ticker.fire()
+        await pass(screen)
+      }
+    }
+
+    private func drain(_ screen: HostedScreen, _ live: WorkloadModel) async {
+      while live.ticker.running {
+        live.ticker.fire()
+        await pass(screen)
+      }
+    }
+
+    @Test(arguments: sizes) func aTokenReachesOneBlock(_ turns: Int) async throws {
+      let workload = made(turns: turns)
+      let reply = try Reply(workload)
+      try await hosted(workload) { screen, live in
+        try await stream(reply.opening, to: reply.native, screen, live)
+        try await settled(screen, live)
+
+        let revision = live.model.streams.revision
+        let spent = try await spent(screen, live) {
+          try await stream(reply.rest, to: reply.native, screen, live)
+          await drain(screen, live)
+        }
+        let reveals = live.model.streams.revision - revision
+        let bodies = spent[.blockBodies, default: 0]
+        #expect(spent[.projections, default: 0] == 0, "\(spent)")
+        #expect(spent[.cards, default: 0] == 0, "\(spent)")
+        #expect(spent[.parses, default: 0] == 0, "\(spent)")
+        #expect(reveals > 0)
+        #expect(bodies > 0 && bodies <= reveals, "\(bodies) bodies for \(reveals) reveals")
+        let shown = live.model.streams.stream(for: reply.native)?.shown
+        #expect(shown == Reply.text(reply.opening + reply.rest))
+      }
+    }
+
+    // MARK: a tool
+
+    private func expectWithin(
+      _ spent: Counts, turns: Int, projections most: Int, cards mostCards: Int,
+      _ location: SourceLocation = #_sourceLocation
+    ) {
+      let projections = spent[.projections, default: 0]
+      let cards = spent[.cards, default: 0]
+      #expect(projections > 0 && projections <= most, "\(spent)", sourceLocation: location)
+      #expect(cards > 0 && cards <= mostCards, "\(spent)", sourceLocation: location)
+      #expect(
+        spent[.turnsLaidOut, default: 0] == turns * projections, "\(spent)", sourceLocation: location)
+      // The page, and the 30 rows it may look back for a turn's start.
+      #expect(spent[.rowsDrawn, default: 0] <= 180 * projections, "\(spent)", sourceLocation: location)
+      #expect(spent[.parses, default: 0] == 0, "\(spent)", sourceLocation: location)
+    }
+
+    /// Emits a row's event and waits for the row in the open thread as the event has it.
+    private func emit(_ event: AdapterEvent, _ screen: HostedScreen, _ live: WorkloadModel) async throws {
+      let row = try #require(try event.payload["displayItem"]?.decode(DisplayItem.self))
+      live.transport.emit(event)
+      try await screen.until("the row") {
+        live.model.detail?.items.contains { $0.id == row.id && $0.payload == row.payload } == true
+      }
+    }
+
+    @Test(arguments: sizes) func aToolsStartIsWithinItsBudget(_ turns: Int) async throws {
+      try await hosted(made(turns: turns)) { screen, live in
+        let start = try #require(live.workload.events.first { $0.kind == .toolStarted })
+        let spent = try await spent(screen, live) { try await emit(start, screen, live) }
+        expectWithin(
+          spent, turns: turns, projections: TranscriptBudget.toolProjections,
+          cards: TranscriptBudget.toolCards)
+      }
+    }
+
+    @Test(arguments: sizes) func liveOutputIsWithinItsBudget(_ turns: Int) async throws {
+      try await hosted(made(turns: turns)) { screen, live in
+        // The command's start, then what it has printed so far, three times.
+        let events = live.workload.events.filter { $0.kind == .toolStarted }
+        try #require(events.count == 4)
+        try await emit(events[0], screen, live)
+        try await settled(screen, live)
+        let spent = try await spent(screen, live) { try await emit(events[1], screen, live) }
+        expectWithin(
+          spent, turns: turns, projections: TranscriptBudget.flushProjections,
+          cards: TranscriptBudget.flushCards)
+      }
+    }
+
+    // MARK: what must still be drawn
+
+    @Test(arguments: sizes) func anEditInTheMiddleStillShows(_ turns: Int) async throws {
+      try await hosted(made(turns: turns)) { screen, live in
+        let text = "Edited in the middle."
+        let id = "a\(turns - max(1, turns / 8))"
+        var reply = try #require(live.workload.detail.items.first { $0.id == id })
+        reply.payload = ["text": .string(text)]
+        var event = try #require(live.workload.events.first { $0.kind == .messageCompleted })
+        event.turnId = reply.turnId
+        event.nativeIds["itemId"] = reply.nativeItemId
+        event.payload = ["displayItem": try JSONValue(encoding: reply)]
+        let spent = try await spent(screen, live) { try await emit(event, screen, live) }
+        #expect(screen.elements.contains { $0.label?.contains(text) == true })
+        #expect(spent[.parses, default: 0] == 1, "\(spent)")
+        #expect(spent[.projections, default: 0] > 0, "\(spent)")
+      }
+    }
+
+    // MARK: a request
+
+    @Test func aKeyDoesNotProjectTheThread() async throws {
+      try await hosted(made(.fileApproval)) { screen, live in
+        try await screen.until("the answer to open") { screen.element("allow-once")?.enabled == true }
+        // The first key also gives the field something to send.
+        live.model.composerText = "a"
+        try await settled(screen, live)
+        let spent = try await spent(screen, live) { live.model.composerText = "ab" }
+        #expect(spent[.projections, default: 0] == 0, "\(spent)")
+        #expect(spent[.diffSplits, default: 0] <= TranscriptBudget.keyPressDiffSplits, "\(spent)")
+        #expect(editor(in: screen.window.host)?.string == "ab")
+      }
+    }
+
+    @Test func aPlanToApproveIsParsedOnce() async throws {
+      try await hosted(made()) { screen, live in
+        var read = live.workload.detail
+        let turn = try #require(read.turns.last)
+        let request = RuntimeRequest(
+          id: "plan", nativeRequestId: "n-plan", threadId: read.thread.id, turnId: turn.id,
+          adapterGeneration: 1, kind: .toolPermission,
+          payload: [
+            "answerable": true,
+            "request": ["toolName": "ExitPlanMode", "input": ["plan": "1. Write it."]],
+          ], createdAt: read.thread.updatedAt, updatedAt: read.thread.updatedAt)
+        read.requests.append(request)
+        live.transport.setRead(read)
+        let spent = try await spent(screen, live) {
+          live.transport.emit(
+            AdapterEvent(
+              kind: .runtimeRequestOpened, connectionId: read.thread.connectionId, threadId: read.thread.id,
+              turnId: turn.id, nativeIds: ["requestId": request.nativeRequestId], adapterGeneration: 1,
+              payload: ["runtimeRequest": try JSONValue(encoding: request)]))
+          try await screen.until("the plan") { screen.has("card-plan") }
+        }
+        #expect(spent[.parses, default: 0] == 1, "\(spent)")
+      }
+    }
+  }
+#endif
