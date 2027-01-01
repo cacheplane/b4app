@@ -17,10 +17,12 @@ extension WorkspaceModel {
     var shown: ThreadRead.Result?
   }
 
-  /// What was said, while a snapshot was out, of a thread that need not be the open one.
+  /// What was said, while a snapshot was out, of a connection, or of a thread that need not be the open one.
   enum HeardWord {
     case turn(Turn, threadId: String)
     case row(ConversationThread)
+    /// A `connection.changed` event about the connection itself.
+    case connection(AdapterEvent)
   }
 
   /// A read of the thread is asked for. `endThreadRead` must follow, whatever becomes of it.
@@ -128,13 +130,15 @@ extension WorkspaceModel {
     heardForSnapshots.append((word, sequence))
   }
 
-  /// The snapshot as it is to be shown: its turns and rows with what was said since it was taken, and without
-  /// the threads deleted here. Like the reads', called as it is shown.
+  /// The snapshot as it is to be shown: its connections, turns and rows with what was said since it was taken,
+  /// and without the threads deleted here. Like the reads', called as it is shown. `checks` starts afresh with
+  /// it: one from before it may never see its closing event, and a check is only announced, never stored.
   func upToDate(_ answer: EventsSnapshot.Result) -> EventsSnapshot.Result {
     var snapshot = answer
     // What each row's `openWork` counts of its turns, as far as that is known.
     var counted = Dictionary(answer.activeTurns.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
     let since = heardForSnapshots.filter { $0.sequence > answer.sequence }
+    checks = [:]
     for (word, _) in since.sorted(by: { $0.sequence < $1.sequence }) {
       switch word {
       case .row(let heard):
@@ -157,11 +161,39 @@ extension WorkspaceModel {
         }
         snapshot.activeTurns.removeAll { $0.id == heard.id }
         if heard.status != .terminal { snapshot.activeTurns.append(heard) }
+      case .connection(let event):
+        noteCheck(event)
+        if let heard = try? event.payload["connection"]?.decode(Connection.self) {
+          if let index = snapshot.connections.firstIndex(where: { $0.id == heard.id }) {
+            // The snapshot's row can be the newer one: it was read after the snapshot's position was. So it
+            // is at the same `updatedAt` too, which a change of the row's environment does not move.
+            if heard.updatedAt > snapshot.connections[index].updatedAt { snapshot.connections[index] = heard }
+          } else {
+            snapshot.connections.append(heard)
+          }
+        }
+        // Without `updatedAt`, since a check's "connecting" is never stored: every change of a status is
+        // announced, so the last one said is the one that stands.
+        if let index = snapshot.connections.firstIndex(where: { $0.id == event.connectionId }) {
+          snapshot.connections[index].follow(event)
+        }
       }
     }
     snapshot.threads.removeAll { $0.userDeletedAt != nil || deletedThreadIds.contains($0.id) }
     snapshot.activeTurns.removeAll { deletedThreadIds.contains($0.threadId) }
     return snapshot
+  }
+}
+
+extension Connection {
+  /// The status and sign-in as a `connection.changed` event says them.
+  mutating func follow(_ event: AdapterEvent) {
+    if let said = event.payload["status"]?.stringValue.flatMap(ConnectionStatus.init(rawValue:)) {
+      status = said
+    }
+    if let said = event.payload["authStatus"]?.stringValue.flatMap(AuthStatus.init(rawValue:)) {
+      authStatus = said
+    }
   }
 }
 

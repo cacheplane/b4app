@@ -307,12 +307,14 @@ private func read(
 
 /// A snapshot taken when the stream was at `sequence`.
 private func snapshot(
-  _ threads: [ConversationThread], active: [Turn], at sequence: Int, of transport: ScriptedTransport
+  _ threads: [ConversationThread], active: [Turn], connections: [Connection] = [], at sequence: Int,
+  of transport: ScriptedTransport
 ) throws -> ScriptedTransport.Reply {
   .result(
     try JSONValue(
       encoding: EventsSnapshot.Result(
-        epoch: transport.epoch, sequence: sequence, connections: [], threads: threads, activeTurns: active)))
+        epoch: transport.epoch, sequence: sequence, connections: connections, threads: threads,
+        activeTurns: active)))
 }
 
 private func message(_ text: String, id: String = "m1", at sequence: Int = 1) -> DisplayItem {
@@ -1024,6 +1026,149 @@ private struct AttentionDocument: Decodable {
     let shown = try #require(model.threads.first { $0.id == "t2" })
     #expect(shown.activity?.openWork == 0)
     #expect(model.state(of: shown) != .working)
+    await model.disconnect()
+  }
+
+  /// A connected model whose one connection is ready, with a snapshot taken then still out.
+  private func withConnectionAndHeldSnapshot(
+    _ transport: ScriptedTransport
+  ) async throws -> (model: WorkspaceModel, ready: Connection, taken: Int, refresh: Task<Void, any Error>) {
+    var ready = Connection(id: "c1", kind: .codex, label: "Codex", target: "/x", status: .ready)
+    ready.authStatus = .authenticated
+    ready.updatedAt = minutes(2)
+    transport.set(connections: [ready])
+    let model = try await connected(transport)
+    #expect(model.connections == [ready])
+    transport.script(.eventsSnapshot, [.hold])
+    let refresh = Task { try await model.refreshSnapshot() }
+    try await waitUntil("the snapshot is out") { transport.heldCount(.eventsSnapshot) == 1 }
+    return (model, ready, transport.position.sequence, refresh)
+  }
+
+  /// A connection that was lost, and one that signed out, while the snapshot was out do not read as ready
+  /// again when it lands.
+  @Test func aLateSnapshotKeepsAConnectionsStatus() async throws {
+    let transport = ScriptedTransport()
+    let (model, ready, taken, refresh) = try await withConnectionAndHeldSnapshot(transport)
+    transport.emit(
+      .connectionChanged(
+        connectionId: "c1", status: .offline, authStatus: .required, transport: .disconnected))
+    try await waitUntil("the loss is heard") { model.connections.first?.status == .offline }
+    let late = try snapshot([], active: [], connections: [ready], at: taken, of: transport)
+    #expect(transport.release(.eventsSnapshot, with: late))
+    try await refresh.value
+    #expect(model.connections.first?.status == .offline)
+    #expect(model.connections.first?.authStatus == .required)
+    #expect(model.connections.first?.label == "Codex")
+    await model.disconnect()
+  }
+
+  /// A check that began while the snapshot was out goes on: which try it is on is only ever announced,
+  /// never stored, so no snapshot has it.
+  @Test func aLateSnapshotKeepsACheckInProgress() async throws {
+    let transport = ScriptedTransport()
+    let (model, ready, taken, refresh) = try await withConnectionAndHeldSnapshot(transport)
+    transport.emit(
+      .connectionChanged(
+        connectionId: "c1", status: .connecting, authStatus: .authenticated, transport: .disconnected,
+        attempt: 2, attempts: 3))
+    try await waitUntil("the check is heard") { model.checks["c1"] != nil }
+    let late = try snapshot([], active: [], connections: [ready], at: taken, of: transport)
+    #expect(transport.release(.eventsSnapshot, with: late))
+    try await refresh.value
+    #expect(model.connections.first?.status == .connecting)
+    #expect(model.checks["c1"] == ConnectionCheck(attempt: 2, attempts: 3))
+    await model.disconnect()
+  }
+
+  /// A connection renamed, and one added, elsewhere while the snapshot was out stay so.
+  @Test func aLateSnapshotKeepsTheConnectionsThatWereHeard() async throws {
+    let transport = ScriptedTransport()
+    let (model, ready, taken, refresh) = try await withConnectionAndHeldSnapshot(transport)
+    var renamed = ready
+    renamed.label = "Work"
+    renamed.updatedAt = minutes(3)
+    var added = Connection(id: "c2", kind: .claude, label: "Claude Code", target: "/y", status: .ready)
+    added.updatedAt = minutes(3)
+    for connection in [renamed, added] {
+      transport.emit(
+        try AdapterEvent.connectionChanged(
+          connectionId: connection.id, status: connection.status, authStatus: connection.authStatus,
+          transport: .disconnected
+        ).carrying(connection))
+    }
+    try await waitUntil("both are heard") { model.connections == [renamed, added] }
+    let late = try snapshot([], active: [], connections: [ready], at: taken, of: transport)
+    #expect(transport.release(.eventsSnapshot, with: late))
+    try await refresh.value
+    #expect(model.connections == [renamed, added])
+    await model.disconnect()
+  }
+
+  /// What was heard before the snapshot was taken is in it, a check that ended unheard included.
+  @Test func aSnapshotTakenAfterAConnectionWasHeardWins() async throws {
+    let transport = ScriptedTransport()
+    let (model, ready, _, refresh) = try await withConnectionAndHeldSnapshot(transport)
+    transport.emit(
+      .connectionChanged(
+        connectionId: "c1", status: .connecting, authStatus: .unknown, transport: .disconnected,
+        attempt: 1, attempts: 3))
+    try await waitUntil("the check is heard") { model.checks["c1"] != nil }
+    let newer = try snapshot(
+      [], active: [], connections: [ready], at: transport.position.sequence, of: transport)
+    #expect(transport.release(.eventsSnapshot, with: newer))
+    try await refresh.value
+    #expect(model.connections == [ready])
+    #expect(model.checks.isEmpty)
+    await model.disconnect()
+  }
+
+  /// A snapshot's rows are read after its position, so one can be newer than an event after it: that row
+  /// stays, also at the same `updatedAt`, which a change of its environment does not move. A check that
+  /// began and ended meanwhile is still over.
+  @Test(arguments: [3, 4])
+  func aSnapshotsNewerConnectionStays(at read: Int) async throws {
+    let transport = ScriptedTransport()
+    let (model, ready, taken, refresh) = try await withConnectionAndHeldSnapshot(transport)
+    transport.emit(
+      .connectionChanged(
+        connectionId: "c1", status: .connecting, authStatus: .authenticated, transport: .disconnected,
+        attempt: 1, attempts: 3))
+    var heard = ready
+    heard.label = "Work"
+    heard.updatedAt = minutes(3)
+    transport.emit(
+      try AdapterEvent.connectionChanged(
+        connectionId: "c1", status: .ready, authStatus: .authenticated, transport: .disconnected
+      ).carrying(heard))
+    try await waitUntil("the check's end is heard") { model.connections == [heard] }
+    var newer = heard
+    newer.environmentId = "e1"
+    newer.updatedAt = minutes(read)
+    let late = try snapshot([], active: [], connections: [newer], at: taken, of: transport)
+    #expect(transport.release(.eventsSnapshot, with: late))
+    try await refresh.value
+    #expect(model.connections == [newer])
+    #expect(model.checks.isEmpty)
+    await model.disconnect()
+  }
+
+  /// The exit of one thread's process says "ready" and an unknown sign-in of a connection that stays as it
+  /// was: the snapshot's own word on it stands.
+  @Test func aLateSnapshotCorrectsWhatAThreadsExitSaid() async throws {
+    let transport = ScriptedTransport()
+    let (model, ready, taken, refresh) = try await withConnectionAndHeldSnapshot(transport)
+    var exited = AdapterEvent.connectionChanged(
+      connectionId: "c1", status: .ready, authStatus: .unknown, transport: .disconnected)
+    exited.nativeIds = ["threadId": "n-t1"]
+    transport.emit(exited)
+    try await waitUntil("the exit is heard") { model.connections.first?.authStatus == .unknown }
+    var signedOut = ready
+    signedOut.authStatus = .required
+    let late = try snapshot([], active: [], connections: [signedOut], at: taken, of: transport)
+    #expect(transport.release(.eventsSnapshot, with: late))
+    try await refresh.value
+    #expect(model.connections == [signedOut])
     await model.disconnect()
   }
 
