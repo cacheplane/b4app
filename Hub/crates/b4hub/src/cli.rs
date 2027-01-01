@@ -813,6 +813,7 @@ async fn serve_command(bind: Option<SocketAddr>, settings: &Settings) -> Result<
         retention,
         state.instances.alive_within(),
         serve::PRUNE_INTERVAL,
+        serve::RECOUNT_FRESH_FOR,
         state.shutdown.clone(),
     ));
     let polling = tokio::spawn(maintenance::poll_loop(

@@ -6,6 +6,8 @@
 //! snapshots leave out the transcripts of the others and report the states to the device, which
 //! reads the transcript of a thread that is served again through [`transcript`].
 
+use std::time::Duration;
+
 use b4hub_core::change::{TranscriptPage, WindowEntry, MAX_PULL_LIMIT};
 use b4hub_core::entitlements::{Allowance, HISTORY_SERVED_BYTES, HISTORY_SERVED_DAYS};
 use b4hub_core::protocol::ClientProtocol;
@@ -332,6 +334,9 @@ pub struct Explained {
     pub served: bool,
     /// What [`decide`] would record now.
     pub verdict: Verdict,
+    /// Whether the thread is deleted. With neither allowance limited such a thread is recorded as
+    /// served and the rule agrees, though no device shows it.
+    pub deleted: bool,
 }
 
 /// Runs the rule of [`decide`] on the user's threads under the allowances given, and changes
@@ -373,6 +378,7 @@ pub async fn explain(
             transcript_bytes: thread.transcript_bytes,
             served: thread.served,
             verdict: verdict(candidate),
+            deleted: candidate.deleted,
         })
         .collect())
 }
@@ -496,8 +502,49 @@ pub struct Recomputed {
 /// Takes the org's push lock for its one transaction, as [`crate::usage::recount`] does. The same
 /// transaction marks the org measured ([`crate::orgs::is_measured`]), so one that fails does not.
 pub async fn recompute(db: &Db, org_id: Uuid, now_unix_seconds: i64) -> Result<Recomputed> {
+    Ok(recompute_unless(db, org_id, now_unix_seconds, None)
+        .await?
+        .unwrap_or_else(|| Recomputed {
+            drift: Vec::new(),
+            transitions: Vec::new(),
+        }))
+}
+
+/// [`recompute`], unless the org was recomputed within `fresh_for`
+/// (`orgs.window_recomputed_at`): then `None`, and nothing is read or decided. The age is read
+/// after the push lock is taken, as [`crate::usage::recount_if_stale`] does. An org that has never
+/// been measured is always recomputed.
+pub async fn recompute_if_stale(
+    db: &Db,
+    org_id: Uuid,
+    now_unix_seconds: i64,
+    fresh_for: Duration,
+) -> Result<Option<Recomputed>> {
+    recompute_unless(db, org_id, now_unix_seconds, Some(fresh_for)).await
+}
+
+async fn recompute_unless(
+    db: &Db,
+    org_id: Uuid,
+    now_unix_seconds: i64,
+    fresh_for: Option<Duration>,
+) -> Result<Option<Recomputed>> {
     let mut tx = db.tenant_tx(org_id).await?;
     lock_org(&mut tx, org_id).await?;
+    if let Some(fresh_for) = fresh_for {
+        let fresh: bool = sqlx::query_scalar(
+            "SELECT COALESCE(window_recomputed_at > now() - make_interval(secs => $2), false) \
+             FROM orgs WHERE id = $1",
+        )
+        .bind(org_id)
+        .bind(fresh_for.as_secs_f64())
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or(false);
+        if fresh {
+            return Ok(None);
+        }
+    }
     let threads: Vec<String> =
         sqlx::query_scalar("SELECT \"id\" FROM \"threads\" WHERE org_id = $1")
             .bind(org_id)
@@ -539,5 +586,5 @@ pub async fn recompute(db: &Db, org_id: Uuid, now_unix_seconds: i64) -> Result<R
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Recomputed { drift, transitions })
+    Ok(Some(Recomputed { drift, transitions }))
 }
