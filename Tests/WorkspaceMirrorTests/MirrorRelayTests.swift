@@ -178,7 +178,10 @@ func relayTurn(
     createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:01.000Z")
 }
 
-@Suite(.timeLimit(.minutes(1)))
+/// A call that waits for its reply runs in a `Task`, never an `async let`: a test that ends early, at its time limit
+/// say, would wait for the `async let`, whose own wait is on a clock that only the test moves, and the whole run
+/// with it. Nothing here waits on real time, so the limit is only for a test that is stuck.
+@Suite(.timeLimit(.minutes(3)))
 struct MirrorRelayTests {
   @Test(arguments: [1, 2])
   func sendGoesThroughTheRelayWithTheOperationId(minimum: Int) async throws {
@@ -196,9 +199,11 @@ struct MirrorRelayTests {
     let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))
     _ = try await client.ready()
 
-    async let sent = client.request(
-      TurnSend.self, .init(threadId: "thread-1", text: "Ship it"),
-      options: RequestOptions(operationId: "op-7"))
+    let sent = Task {
+      try await client.request(
+        TurnSend.self, .init(threadId: "thread-1", text: "Ship it"),
+        options: RequestOptions(operationId: "op-7"))
+    }
     let frame = try await RelayHarness.nextFrame(socket)
     #expect(
       frame
@@ -206,7 +211,7 @@ struct MirrorRelayTests {
           id: "op-7", method: .turnSend, params: ["threadId": "thread-1", "text": "Ship it"]))
     let turn = relayTurn("turn-9", operationId: "op-7")
     socket.deliver(.reply(id: "op-7", result: ["turn": try JSONValue(encoding: turn)]))
-    #expect(try await sent.turn == turn)
+    #expect(try await sent.value.turn == turn)
 
     // A Mac error keeps its code and details, so the phone can tell an accepted turn from a refusal.
     let refused = Task {
@@ -224,8 +229,10 @@ struct MirrorRelayTests {
     #expect(error?.code == .deviceOffline && error?.details?["deviceName"] == "Brian's Mac")
 
     // Stop and answer get an id of their own; lookup goes through too.
-    async let stopped = client.request(
-      TurnInterrupt.self, .init(threadId: "thread-1"), options: RequestOptions(operationId: "op-9"))
+    let stopped = Task {
+      try await client.request(
+        TurnInterrupt.self, .init(threadId: "thread-1"), options: RequestOptions(operationId: "op-9"))
+    }
     guard
       case .command(let stopId, .turnInterrupt, let params, nil, nil) = try await RelayHarness.nextFrame(
         socket)
@@ -235,16 +242,18 @@ struct MirrorRelayTests {
     }
     #expect(stopId != "op-9" && !stopId.isEmpty && params == ["threadId": "thread-1"])
     socket.deliver(.reply(id: stopId, result: ["turn": try JSONValue(encoding: turn)]))
-    #expect(try await stopped.turn == turn)
+    #expect(try await stopped.value.turn == turn)
 
-    async let looked = client.request(TurnLookup.self, .init(operationId: "op-7", threadId: "thread-1"))
+    let looked = Task {
+      try await client.request(TurnLookup.self, .init(operationId: "op-7", threadId: "thread-1"))
+    }
     guard case .command(let lookupId, .turnLookup, _, nil, nil) = try await RelayHarness.nextFrame(socket)
     else {
       Issue.record("expected a turn.lookup command")
       return
     }
     socket.deliver(.reply(id: lookupId, result: ["state": "in_flight"]))
-    #expect(try await looked.state == .inFlight)
+    #expect(try await looked.value.state == .inFlight)
     await client.close()
     await h.relay.stop()
   }
@@ -294,12 +303,14 @@ struct MirrorRelayTests {
     #expect(RelayHarness.commands(socket).isEmpty)
     #expect(await h.relay.isConnected)
 
-    async let accepted = h.relay.command(
-      id: "op-3", method: .turnSend, params: ["threadId": "thread-1", "text": .string(fits)])
+    let accepted = Task {
+      await h.relay.command(
+        id: "op-3", method: .turnSend, params: ["threadId": "thread-1", "text": .string(fits)])
+    }
     _ = try await RelayHarness.nextFrame(socket)
     socket.deliver(
       .reply(id: "op-3", result: ["turn": try JSONValue(encoding: relayTurn("t", operationId: "op-3"))]))
-    guard case .success = await accepted else {
+    guard case .success = await accepted.value else {
       Issue.record("a frame at the limit is sent")
       return
     }
