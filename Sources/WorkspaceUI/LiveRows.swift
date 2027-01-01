@@ -20,7 +20,7 @@ import WorkspaceProtocol
 nonisolated struct LiveRows {
   /// What an item's event says of its end. `unfinished` restates an old row after a gap
   /// (`MirrorTransport.cleared`).
-  nonisolated enum End { case open, ended, unfinished }
+  nonisolated enum End: Sendable { case open, ended, unfinished }
 
   /// An item of a page from the Mac, and the last event applied when the page was asked for.
   nonisolated struct Page: Equatable {

@@ -1,6 +1,6 @@
 ## 2027-01-01: Reads judged by when their items were heard, not yet built or run
 
-A late `thread.read` or page of history no longer puts an older item over a newer one, and a read counts as stale when something newer stood over it. Decision: [D-444](../decisions/D-444-reads-judged-by-when-they-were-heard.md).
+A late `thread.read` or page of history no longer puts an older item over one heard on the same connection since the thread was opened (D-444 lists the limits), and a read counts as stale when something newer stood over it. Decision: [D-444](../decisions/D-444-reads-judged-by-when-they-were-heard.md).
 
 **Nothing was built or run locally.** Other sessions held the Mac, and the owner said this step's test runs lean on CI. No Swift was compiled, no test was run and neither app was built, so CI's first run is the first build of this change. The faults were traced in the code and not reproduced. **No test was seen to fail before its change.** Which tests fail on the old code is known by reading only, and is listed below.
 
@@ -62,3 +62,4 @@ The first two faults on the Mac need a read without a position, which neither tr
 - Nothing was timed, and no speed is claimed.
 - Neither app was used by hand. Not tried: a tool that ends while its thread is being opened, the iPhone's link dropping while an older thread's pages are shown, and the "Stale reads refused" line in Diagnostics.
 - No test covers the known limits that D-444 lists.
+- No test holds the rule for a connect that is replaced while it waits for its hello, nor for a hello whose number is not 0.
