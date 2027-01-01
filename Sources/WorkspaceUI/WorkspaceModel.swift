@@ -969,6 +969,8 @@ public final class WorkspaceModel {
         // Subscribed before the first snapshot, so nothing emitted after it is lost (presence
         // included); the events the snapshot already covers are skipped in `observe`.
         let events = await client.events()
+        // So is the repair's signal: a gap found while that snapshot is out waits for `observe`.
+        let desync = await client.desync()
         // Who is signed in comes first: nothing of a store is read, or shown, before it is known.
         try await readAccountState(client)
         try Task.checkCancellation()
@@ -983,7 +985,7 @@ public final class WorkspaceModel {
         settleLink()
         // Not awaited: a slow `thread.read` must not hold up `observe` (events, desync handling).
         openRequestedThread()
-        await observe(client, events: events, covered: covered)
+        await observe(client, events: events, desync: desync, covered: covered)
       } catch {
         guard !Task.isCancelled else { return }
         link = .unavailable
@@ -2411,8 +2413,8 @@ public final class WorkspaceModel {
     }
   }
 
-  /// After the Mac wakes or the link comes back: fresh snapshot, then ask every runtime about every
-  /// unresolved turn. Nothing is re-sent.
+  /// After the Mac wakes: fresh snapshot, then ask every runtime about every unresolved turn. Nothing
+  /// is re-sent.
   public func reconcileAfter(_ reason: String) async {
     guard showsStore else { return }
     briefFailures = [:]
@@ -2648,14 +2650,15 @@ public final class WorkspaceModel {
   /// `covered` is the first snapshot's position: events at or before it are already in the snapshot
   /// (presence too, which the phone's snapshot carries).
   private func observe(
-    _ client: WorkspaceClient, events: AsyncStream<EventEnvelope>, covered: (epoch: String, sequence: Int)
+    _ client: WorkspaceClient, events: AsyncStream<EventEnvelope>, desync: AsyncStream<DesyncReason>,
+    covered: (epoch: String, sequence: Int)
   ) async {
-    let desync = await client.desync()
     let desyncTask = Task { @MainActor in
       // Why the signal came is not read: `gaps` and `epochChanges` already say which it was.
       for await _ in desync {
         self.inUse.repairTaken()
-        await self.reconcileAfter("reconnect")
+        // One at a time: the signals of a repair's own time wait in the stream as one.
+        await self.repairAfterGap(client)
       }
     }
     for await envelope in events {
@@ -2669,6 +2672,25 @@ public final class WorkspaceModel {
       link = .unavailable
       linkMessage = "Coordinator connection closed."
       reconnectAfterClose()
+    }
+  }
+
+  /// This viewer missed events: one fresh snapshot, asked for again after each of `reconnectDelays` in
+  /// turn while it fails, since no later event would signal again. The runtimes are not asked, as they
+  /// are after a wake: the coordinator lost nothing.
+  private func repairAfterGap(_ client: WorkspaceClient) async {
+    var attempt = 0
+    while !Task.isCancelled, self.client === client, showsStore {
+      briefFailures = [:]
+      do {
+        try await refreshSnapshot()
+        refreshBriefs()
+        return
+      } catch {
+        let delay = Self.reconnectDelays[min(attempt, Self.reconnectDelays.count - 1)]
+        do { try await clock.sleep(for: delay) } catch { return }
+        attempt += 1
+      }
     }
   }
 

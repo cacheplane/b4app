@@ -2217,7 +2217,8 @@ private struct AttentionDocument: Decodable {
     await model.disconnect()
   }
 
-  /// `observe` asks for signals only after the first snapshot, so today nobody hears this one.
+  /// A gap while the first snapshot is out. The name is from when nobody listened that early: it is now
+  /// heard and repaired, and still counted once.
   @Test func aGapNobodyHeardIsStillCounted() async throws {
     let transport = ScriptedTransport()
     transport.script(.eventsSnapshot, [.hold])
