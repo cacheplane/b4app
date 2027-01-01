@@ -198,6 +198,7 @@ private func thread(_ id: String) -> ConversationThread {
   }
 
   /// The old client's page was asked for before all that the new stream says.
+  /// A guard: green before the numbers were reset with the client.
   @Test func aPageFromAReplacedConnectionDoesNotHideWhatTheNewOneSays() async throws {
     let first = ScriptedTransport()
     let second = ScriptedTransport()

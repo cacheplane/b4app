@@ -123,7 +123,7 @@ extension WorkspaceModel {
     }
     guard read.thread.id == selectedThreadId else { return read }
     // One that does not say where it was taken holds at least what was applied when it was asked for. The
-    // numbers only rise within a stream: the lesser is for a read asked for before a new hello.
+    // numbers only rise within a stream: the lesser is only a guard, since a replaced client's reads are dropped before this.
     let place = position(of: read) ?? min(out?.askedAt ?? 0, appliedSequence)
     if let adopted = liveRows.adopt(read, at: place, over: loadedHistory?.items ?? []) {
       read.items = adopted.items
