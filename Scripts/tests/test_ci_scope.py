@@ -320,8 +320,22 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
                       job[save:tests])
         self.assertIn("continue-on-error: true", job[save:tests])
-        self.assertIn("Swift-tests ./Scripts/test-swift.sh --ci", job[tests:])
-        self.assertNotIn("continue-on-error", job[tests:])
+        step = job[tests:].split("\n      - ", 1)[0]
+        self.assertIn("Swift-tests ./Scripts/test-swift.sh --ci", step)
+        self.assertNotIn("continue-on-error", step)
+
+    def test_both_routes_keep_the_timing_numbers_and_never_fail_on_them(self):
+        package = self.jobs["package"]
+        tests = package.split("      - &swift-tests\n")[1].split("      - ", 1)[0]
+        self.assertIn("B4APP_TIMING_DIR: ${{ runner.temp }}/timing\n", tests)
+        upload = package.split("      - &upload-timing\n")[1].split("      - ", 1)[0]
+        self.assertIn("        if: (github.event_name != 'pull_request' || !cancelled())\n", upload)
+        self.assertIn("        continue-on-error: true\n", upload)
+        self.assertIn("uses: actions/upload-artifact@", upload)
+        self.assertIn("name: swift-timing\n", upload)
+        self.assertIn("path: ${{ runner.temp }}/timing\n", upload)
+        self.assertIn("if-no-files-found: ignore\n", upload)
+        self.assertIn("      - *swift-tests\n      - *upload-timing\n", self.jobs["queue-mac"])
 
     def test_build_caches_are_saved_from_main_only(self):
         for name in ["package", "app-builds", "ios-layout"]:

@@ -322,6 +322,7 @@ extension CardRequest {
     } else if request.kind == .fileChangeApproval {
       var files = FileChange.of(changes: item?.payload["changes"])
       if files.isEmpty { files = FileChange.of(files: details?["fileChanges"]) }
+      RenderWork.note(.diffSplits, files.count, in: request.threadId)
       card.title =
         files.isEmpty ? "Change files" : "Change \(files.count) \(files.count == 1 ? "file" : "files")"
       card.ask = .files(files.map { named($0, in: context.folder) })
@@ -329,6 +330,7 @@ extension CardRequest {
         card.notes.append("It may then change anything in \(root) until this session ends.")
       }
     } else if let change = FileChange.of(tool: tool, input: details?["input"]) {
+      RenderWork.note(.diffSplits, in: request.threadId)
       card.title = "Change 1 file"
       card.ask = .files([named(change, in: context.folder)])
       if let note = FileChange.note(tool: tool, input: details?["input"]) { card.notes.append(note) }

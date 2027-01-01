@@ -146,6 +146,7 @@ import WorkspaceProtocol
       document = handed.document
     } else {
       settledParses += 1
+      RenderWork.note(.parses, in: item.threadId)
       document = MarkdownParser.parse(stored)
     }
     settled[item.id] = (stored, document)

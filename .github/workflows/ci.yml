@@ -248,8 +248,8 @@ jobs:
             .build
             ~/Library/Caches/org.swift.swiftpm
           key: spm-v12-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
-      # The parser's and the code colouring's linearity checks (ParserTimingTests,
-      # CodeColouringTimingTests) compare CPU times, so they run only with
+      # The parser's, the code colouring's and the transcript's linearity checks (ParserTimingTests,
+      # CodeColouringTimingTests, TranscriptGrowthTimingTests) compare CPU times, so they run only with
       # B4APP_TIMING, in a process of their own after the others, with no other test running.
       # The storage and coordinator tests run at most 8 at a time: uncapped, hundreds started at once,
       # the median test took 91 s and the slowest 245 s (past its 120 s limit on one queue run), and
@@ -260,7 +260,19 @@ jobs:
         id: swift-tests
         env:
           B4APP_TEST_POSTGRES_DIR: ${{ runner.temp }}/pg
+          B4APP_TIMING_DIR: ${{ runner.temp }}/timing
         run: python3 Scripts/ci_resources.py Swift-tests ./Scripts/test-swift.sh --ci
+      # The numbers those checks measured, to read, never to judge: this step cannot fail the job.
+      - &upload-timing
+        name: Save the timing numbers
+        if: (github.event_name != 'pull_request' || !cancelled())
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: swift-timing
+          path: ${{ runner.temp }}/timing
+          if-no-files-found: ignore
+          retention-days: 7
 
   # Share one Mac and one package checkout across the debug builds and recovery suite.
   # Separate DerivedData keeps each project's incremental state independent. Both together
@@ -537,6 +549,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 Scripts/ci_queue_checkpoint.py
       - *swift-tests
+      - *upload-timing
       - name: Stop the package database before UI testing
         if: always() && steps.start-db.outcome == 'success'
         run: .build/postgres/bin/pg_ctl -D "$RUNNER_TEMP/pg/data" -m fast -w stop

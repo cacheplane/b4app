@@ -40,10 +40,11 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
         self.assertEqual([line.split(' --', 1)[1].removeprefix('skip-build --') for line in local],
                          [line.split(' --skip-build --')[1] for line in ci[:6]])
         self.assertEqual([line.split()[0] for line in ci], ['8', '4', '1', '1', '2', '4', 'default'])
-        self.assertIn('1 test --skip-build --filter ParserTimingTests|CodeColouringTimingTests', ci[6])
+        self.assertTrue(ci[6].endswith(
+            ' 1 test --skip-build --filter ParserTimingTests|CodeColouringTimingTests|TranscriptGrowthTimingTests'), ci[6])
         self.assertIn('CoordinatorTests', local[0])
         self.assertIn('SessionDiscoveryTests', local[1])
-        self.assertTrue(local[2].endswith(r'--filter ^WorkspaceUITests\.ThreadCardViewTests/'))
+        self.assertTrue(local[2].endswith(r'--filter ^WorkspaceUITests\.(ThreadCardViewTests|TranscriptWorkTests)/'))
         self.assertIn('--skip ', local[5])
         self.assertTrue(all(line.startswith('2 0 test --skip-build ') for line in (local[1], local[4], local[5])))
 
@@ -78,12 +79,16 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
             self.assertEqual(batches('WorkspaceUITests.PhoneListViewsTests/aCoveredListDoesNotFollowTheSelection(_:)'), [4])
             self.assertEqual(batches('WorkspaceUITests.PhoneListViewsTests/aCoveredListsTimesWaitForItsReturn(_:)'), [4])
             self.assertEqual(batches('WorkspaceUITests.TranscriptScrollTests/openingAStepLeavesItsRowWhereItWas()'), [4])
+            self.assertEqual(
+                batches('WorkspaceUITests.TranscriptScrollTests/reachingTheTopAsksForOneOlderPageAndKeepsTheReadersPlace()'),
+                [4])
             self.assertEqual(batches('WorkspaceSyncTests.PhonePreviewStatusTests/revokedGrantClearsCodeAndSummary(_:)'), [4])
             for adapter in ('Claude', 'Codex'):
                 suite = f'{adapter}AdapterTests.{adapter}InspectorTests'
                 self.assertEqual(batches(f'{suite}/aVersionThatDoesNotAnswerIsNotIncompatible()'), [4])
                 self.assertEqual(batches(f'{suite}/other()'), [5])
             self.assertEqual(batches('WorkspaceUITests.MarkdownViewTests/aTokenDoesNotRerunTheGrouping()'), [5])
+            self.assertEqual(batches('WorkspaceUITests.TranscriptWorkTests/aTokenReachesOneBlock(_:)'), [2])
             self.assertEqual(batches('WorkspaceUITests.SignInTests/logOutNeverWaitsLongForTheSideConnection()'), [5])
             self.assertEqual(batches('WorkspaceUITests.WorkspaceModelTests/other()'), [5])
             self.assertEqual(batches('WorkspaceMirrorTests.StoreTests/other()'), [5])
@@ -94,7 +99,7 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
         self.assertEqual(len(calls), 7)
 
     def test_ci_keeps_a_motion_failure_and_runs_the_rest(self):
-        status, calls = self.drive('--ci', FAIL_ON=r'--filter ^WorkspaceUITests\.ThreadCardViewTests/')
+        status, calls = self.drive('--ci', FAIL_ON=r'--filter ^WorkspaceUITests\.(ThreadCardViewTests|TranscriptWorkTests)/')
         self.assertNotEqual(status, 0)
         self.assertEqual(len(calls), 7)
 

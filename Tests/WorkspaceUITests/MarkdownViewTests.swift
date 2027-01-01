@@ -16,40 +16,8 @@
       return host.fittingSize
     }
 
-    /// Every block kind the parser makes: headings, a paragraph with inline markup, a nested ordered
-    /// list, a task list, a quote, a table, fenced code and a break.
-    static let everyKind = """
-      # Release notes
-
-      The build **passes** on both targets, `swift test` is green, and [the docs](https://example.com) \
-      say why.
-
-      ## What changed
-
-      1. The parser
-         - reads nested lists
-           - three levels deep
-      2. The views
-
-      - [x] Headings
-      - [ ] Tables
-
-      > A quote with *emphasis*
-      > over two lines.
-
-      | Target | Time | Result |
-      | :----- | ---: | :----: |
-      | macOS | 12 s | pass |
-      | iOS | 31 s | pass |
-
-      ```swift
-      let package = Package(name: "b4app")
-      ```
-
-      ---
-
-      Done.
-      """
+    /// Every block kind the parser makes.
+    static let everyKind = TranscriptWorkload.everyKind
 
     /// An assistant reply stored with `text`, streamed as `native` when it has one.
     private func reply(_ id: String, native: String?, text: String, thread: String = "th") -> DisplayItem {
@@ -200,8 +168,8 @@
         streams.append("Streaming ", to: "n-live")
         ticker.fire()
         for _ in 0..<10 { await pass() }
-        let before = DenseTranscript.projections(of: thread)
-        #expect(before > 0, "the transcript was never drawn")
+        let before = RenderWork.counts(of: thread)
+        #expect(before[.projections, default: 0] > 0, "the transcript was never drawn")
 
         for index in 0..<50 {
           streams.append("word\(index) ", to: "n-live")
@@ -215,7 +183,9 @@
         }
         for _ in 0..<10 { await pass() }
         #expect(streams.stream(for: "n-live")?.shown.hasSuffix("word49 ") == true)
-        #expect(DenseTranscript.projections(of: thread) == before)
+        let after = RenderWork.counts(of: thread)
+        #expect(after[.projections] == before[.projections])
+        #expect(after[.parses] == before[.parses])
       }
     #endif
 
