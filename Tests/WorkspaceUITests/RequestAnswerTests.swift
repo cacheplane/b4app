@@ -580,6 +580,50 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
+  /// Reads, not rows: one refused whole is one, and one in which any number of newer rows stood is one.
+  @Test func aStaleReadIsCountedOnce() async throws {
+    let transport = ScriptedTransport()
+    let model = try await opened(transport, items: [tool(ended: false)])
+    let old = ThreadRead.Result(thread: thread, turns: [running], items: [tool(ended: false)], requests: [])
+    let new = ThreadRead.Result(thread: thread, turns: [ended], items: [tool(ended: true)], requests: [])
+    // The open merged one read and refused nothing: measured, and 0.
+    #expect(model.inUse.faults.staleReadsRefused == 0)
+    func reconcile() -> Task<Void, Never> { Task { await model.reconcileThread(id: "th") } }
+
+    // Taken, with two newer rows kept: an item and a turn.
+    transport.script(.threadReconcile, [.hold])
+    let first = reconcile()
+    try await waitUntil("the first is out") { transport.heldCount(.threadReconcile) == 1 }
+    transport.emit(try itemEvent(.toolCompleted, tool(ended: true)))  // 1
+    transport.emit(PhoneFixture.turnEvent(.turnFinished, ended))  // 2
+    try await waitUntil("both ends") {
+      model.activeTurns["th"] == nil && model.detail?.items == [tool(ended: true)]
+    }
+    #expect(transport.release(.threadReconcile, with: try placed(old, 0)))
+    await first.value
+    #expect(model.detail?.items == [tool(ended: true)] && model.detail?.turns == [ended])
+    #expect(model.inUse.faults.staleReadsRefused == 1)
+
+    // Taken whole.
+    transport.script(.threadReconcile, [try placed(new, 2), .hold, .hold])
+    await model.reconcileThread(id: "th")
+    #expect(model.inUse.faults.staleReadsRefused == 1)
+
+    // Refused whole: a newer read is shown while it is out.
+    let older = reconcile()
+    try await waitUntil("the older is out") { transport.heldCount(.threadReconcile) == 1 }
+    let newer = reconcile()
+    try await waitUntil("the newer is out") { transport.heldCount(.threadReconcile) == 2 }
+    #expect(transport.release(.threadReconcile, with: try placed(new, 3), newest: true))
+    await newer.value
+    #expect(model.inUse.faults.staleReadsRefused == 1)
+    #expect(transport.release(.threadReconcile, with: try placed(old, 2)))
+    await older.value
+    #expect(model.detail?.items == [tool(ended: true)] && model.detail?.turns == [ended])
+    #expect(model.inUse.faults.staleReadsRefused == 2)
+    await model.disconnect()
+  }
+
   @Test func staleInitialReadKeepsOnlyExactSurvivingPendingIdentities() async throws {
     let transport = ScriptedTransport()
     let model = try await model(transport, open: false)

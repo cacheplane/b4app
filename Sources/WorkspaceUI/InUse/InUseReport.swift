@@ -114,8 +114,9 @@ nonisolated struct InUseReport: Codable, Equatable, Sendable {
     /// rows going into the open thread. No bound on `staleReadsRefused`, which also counts a read
     /// older than the last one taken with no event between.
     var readsOvertaken = 0
-    /// Reads, not rows, refused as stale. Nil while nothing refuses them: a count nobody could have
-    /// taken is never 0.
+    /// Reads, not rows, refused as stale, whole or in part; one merged while its thread's detail is not
+    /// on screen yet counts here and not in `reads`. Nil while nothing refuses them: a count nobody
+    /// could have taken is never 0.
     var staleReadsRefused: Int?
     /// Snapshots during which any event was applied, between the request and its answer, whoever
     /// asked for them.

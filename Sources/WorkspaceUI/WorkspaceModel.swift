@@ -983,6 +983,9 @@ public final class WorkspaceModel {
         if self.client === client {
           streamEpoch = hello.epoch
           appliedSequence = hello.sequence
+          // Nor must the old stream's numbers judge this one's events and reads.
+          liveRows = LiveRows()
+          forgetPagePlaces()
         }
         // Subscribed before the first snapshot, so nothing emitted after it is lost (presence
         // included); the events the snapshot already covers are skipped in `observe`.

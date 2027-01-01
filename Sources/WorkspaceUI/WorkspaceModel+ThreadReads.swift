@@ -89,14 +89,18 @@ extension WorkspaceModel {
   func upToDate(_ answer: ThreadRead.Result, asked ticket: Int) -> ThreadRead.Result {
     let out = threadReadsOut[ticket]
     var read = answer
+    // Whether something newer stood over the answer, for the count of stale reads.
+    var refused = false
     if let taken = position(of: answer), let shown = out?.shown, let later = position(of: shown),
       later > taken
     {
       read = shown
+      refused = true
     }
     for heard in (out?.turns ?? [:]).values {
       let index = read.turns.firstIndex { $0.id == heard.id }
       if let index, read.turns[index].updatedAt > heard.updatedAt { continue }
+      if index.map({ read.turns[$0] }) != heard { refused = true }
       read.thread.activity?.openWork += heard.openWork - (index.map { read.turns[$0].openWork } ?? 0)
       if let index {
         read.turns[index] = heard
@@ -123,9 +127,12 @@ extension WorkspaceModel {
     let place = position(of: read) ?? min(out?.askedAt ?? 0, appliedSequence)
     if let adopted = liveRows.adopt(read, at: place, over: loadedHistory?.items ?? []) {
       read.items = adopted.items
-    } else if let detail, detail.thread.id == read.thread.id {
-      read.items = detail.items
+      if adopted.keptNewer { refused = true }
+    } else {
+      refused = true
+      if let detail, detail.thread.id == read.thread.id { read.items = detail.items }
     }
+    inUse.readMerged(refused: refused)
     return read
   }
 

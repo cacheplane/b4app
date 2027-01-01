@@ -68,6 +68,13 @@ extension WorkspaceModel {
     if remoteHistory != .none { remoteHistory = .none }
   }
 
+  /// The event stream began again: the pages held were asked for before all of it.
+  func forgetPagePlaces() {
+    guard let held = loadedHistory else { return }
+    loadedHistory = LoadedHistory(
+      items: held.items.map { LiveRows.Page(item: $0.item, askedAt: 0) }, next: held.next)
+  }
+
   /// Presence changed: once the open thread's Mac can be reached again, by its own return or that of the
   /// phone's link, history that could not be read is read, and history that was is brought up to date.
   func readHistoryIfMacReturned() {
@@ -163,7 +170,9 @@ extension WorkspaceModel {
       let owedMeanwhile = self.newestHistoryOwed && self.hostPhase(for: thread) == .connected
       switch result {
       case .success(let page):
-        self.hold(page, asNewest: before == nil, askedAt: askedAt, of: thread.id)
+        // A replaced client's page was asked for before all that the new one's stream says.
+        let place = self.client === client ? askedAt : 0
+        self.hold(page, asNewest: before == nil, askedAt: place, of: thread.id)
         self.remoteHistory = .loaded(more: self.loadedHistory?.next != nil)
         if owedMeanwhile { self.startHistory() }
       case .failure(let error):
