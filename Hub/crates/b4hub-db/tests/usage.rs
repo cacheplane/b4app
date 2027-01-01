@@ -10,6 +10,7 @@ use b4hub_core::change::Change;
 use b4hub_core::hlc::Hlc;
 use b4hub_db::accounts::{self, Deletion, DeviceSpec, Identity, Principal, SealedAppleTokens};
 use b4hub_db::devices::{self, AuthedDevice, Platform};
+use b4hub_db::usage::ProjectUsage;
 use b4hub_db::{changes, usage, Db};
 use common::{enrolled, enrolled_in, insert, migrated, row, sum_row_bytes, update};
 use serde_json::{json, Value};
@@ -398,4 +399,58 @@ async fn deleting_the_account_removes_usage(pool: PgPool) {
     assert_eq!(common::count_rows_any_tenant(&admin, "user_usage").await, 1);
     assert_eq!(recorded(&app, &kept).await, kept_bytes);
     assert_eq!(usage::largest(&app, 10).await.unwrap().len(), 1);
+}
+
+/// The project server's table of totals, as its `Preview/hub/schema.sql` makes it.
+async fn install_project_usage(admin: &Db) {
+    sqlx::raw_sql(
+        "CREATE SCHEMA b4projects; \
+         CREATE TABLE b4projects.usage ( \
+             org_id uuid NOT NULL, \
+             owner_id uuid NOT NULL, \
+             project_count bigint NOT NULL DEFAULT 0, \
+             retained_bytes bigint NOT NULL DEFAULT 0, \
+             PRIMARY KEY (org_id, owner_id)); \
+         ALTER TABLE b4projects.usage ENABLE ROW LEVEL SECURITY; \
+         ALTER TABLE b4projects.usage FORCE ROW LEVEL SECURITY; \
+         CREATE POLICY tenant_isolation ON b4projects.usage USING \
+             (org_id = NULLIF(current_setting('b4hub.org_id', true), '')::uuid); \
+         GRANT USAGE ON SCHEMA b4projects TO b4hub_app; \
+         GRANT SELECT ON b4projects.usage TO b4hub_app;",
+    )
+    .execute(&admin.pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn project_usage_is_the_owners_own_and_absent_without_the_schema(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = enrolled(&admin, &app, "ada").await;
+    let grace = enrolled(&admin, &app, "grace").await;
+    let eve = enrolled_in(&admin, &app, "other", "eve").await;
+    let read = |who: &AuthedDevice| {
+        let (app, org_id, user_id) = (app.clone(), who.org_id, who.user_id);
+        async move { usage::project_usage(&app, org_id, user_id).await.unwrap() }
+    };
+    assert_eq!(read(&ada).await, None);
+
+    install_project_usage(&admin).await;
+    for (who, count, retained_bytes) in [(&ada, 3_i64, 4096_i64), (&eve, 5, 7)] {
+        sqlx::query("INSERT INTO b4projects.usage VALUES ($1, $2, $3, $4)")
+            .bind(who.org_id)
+            .bind(who.user_id)
+            .bind(count)
+            .bind(retained_bytes)
+            .execute(&admin.pool)
+            .await
+            .unwrap();
+    }
+    for (who, count, retained_bytes) in [(&ada, 3, 4096), (&grace, 0, 0), (&eve, 5, 7)] {
+        let expected = ProjectUsage {
+            count,
+            retained_bytes,
+        };
+        assert_eq!(read(who).await, Some(expected));
+    }
 }

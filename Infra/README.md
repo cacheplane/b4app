@@ -1035,7 +1035,7 @@ b4hub accounts list                          # the 50 newest; --org <slug> for o
 - `<text>` is part of an email address (the account's own or the one Apple gave), a username, a display name, an org's slug or name, or a device's name, in any case. The whole id of a user, an org or a device works too.
 - `find` and `list` print a line for each account, newest first: `<org>/<username>  <email>  <created>`, then `suspended` if it is, and for `find` what matched (`matched: device name`). An account that signed up in an app has no email of its own, so its Apple email is shown, or `-` with none.
 - `find` prints at most 50 and `list` its `--limit`. When there were more, the last line says `showing the first <n>`. With no match they print `no accounts`.
-- `show` prints the account and its ids, any suspension with its reason, the ways it signs in, its devices, its stored bytes and its entitlements. No command prints a token or a passkey.
+- `show` prints the account and its ids, any suspension with its reason, the ways it signs in, its devices, its stored bytes, its projects' count and retained bytes (`projects not installed` without the project server's schema) and its entitlements. No command prints a token or a passkey.
 - `find`, and `list` without `--org`, read one organisation at a time, so they slow down as the number of organisations grows. That has not been measured.
 
 **Suspend an account, and resume it.**

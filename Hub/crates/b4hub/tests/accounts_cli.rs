@@ -311,6 +311,28 @@ async fn find_says_when_the_limit_cut_the_list(pool: PgPool) {
     assert_eq!(cut.json["truncated"], true);
 }
 
+/// The project server's table of totals, as its `Preview/hub/schema.sql` makes it.
+async fn install_project_usage(admin: &Db) {
+    sqlx::raw_sql(
+        "CREATE SCHEMA b4projects; \
+         CREATE TABLE b4projects.usage ( \
+             org_id uuid NOT NULL, \
+             owner_id uuid NOT NULL, \
+             project_count bigint NOT NULL DEFAULT 0, \
+             retained_bytes bigint NOT NULL DEFAULT 0, \
+             PRIMARY KEY (org_id, owner_id)); \
+         ALTER TABLE b4projects.usage ENABLE ROW LEVEL SECURITY; \
+         ALTER TABLE b4projects.usage FORCE ROW LEVEL SECURITY; \
+         CREATE POLICY tenant_isolation ON b4projects.usage USING \
+             (org_id = NULLIF(current_setting('b4hub.org_id', true), '')::uuid); \
+         GRANT USAGE ON SCHEMA b4projects TO b4hub_app; \
+         GRANT SELECT ON b4projects.usage TO b4hub_app;",
+    )
+    .execute(&admin.pool)
+    .await
+    .unwrap();
+}
+
 #[sqlx::test(migrations = false)]
 async fn show_prints_every_section(pool: PgPool) {
     let (admin, app) = migrated(&pool).await;
@@ -366,7 +388,11 @@ async fn show_prints_every_section(pool: PgPool) {
     assert!(devices[1].ends_with("  revoked"), "{shown}");
     assert_eq!(
         section(&shown, "usage:"),
-        ["  storedBytes 42", "  recountedAt never"]
+        [
+            "  storedBytes 42",
+            "  recountedAt never",
+            "  projects not installed"
+        ]
     );
     sqlx::query("UPDATE user_usage SET recounted_at = '2026-11-02T01:02:03Z'")
         .execute(&admin.pool)
@@ -397,6 +423,40 @@ async fn show_prints_every_section(pool: PgPool) {
             (message, 2)
         );
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn show_prints_project_usage_where_the_project_schema_is_installed(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let ada = seeded(&admin, "acme", "ada").await;
+    install_project_usage(&admin).await;
+
+    // As the role row-level security binds, which sees no row unless the read sets the tenant.
+    let none = run(&app, &SHOW).await.unwrap();
+    assert_eq!(
+        section(&none.text, "usage:")[2..],
+        ["  projects 0 · retainedBytes 0"]
+    );
+    assert_eq!(
+        none.json["projects"],
+        json!({ "count": 0, "retainedBytes": 0 })
+    );
+
+    sqlx::query("INSERT INTO b4projects.usage VALUES ($1, $2, 3, 4096)")
+        .bind(ada.org_id)
+        .bind(ada.user_id)
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    let shown = run(&app, &SHOW).await.unwrap();
+    assert_eq!(
+        section(&shown.text, "usage:")[2..],
+        ["  projects 3 · retainedBytes 4096"]
+    );
+    assert_eq!(
+        shown.json["projects"],
+        json!({ "count": 3, "retainedBytes": 4096 })
+    );
 }
 
 #[sqlx::test(migrations = false)]
@@ -527,6 +587,7 @@ async fn show_prints_json(pool: PgPool) {
                 },
             ],
             "usage": { "storedBytes": 42, "recountedAt": null },
+            "projects": null,
             "entitlements": null,
         })
     );

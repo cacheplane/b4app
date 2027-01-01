@@ -337,6 +337,7 @@ async fn show(db: &Db, args: &AccountArgs) -> Result<Report, CliError> {
     let identities = accounts::list_identities(db, Principal { org_id, user_id }).await?;
     let devices = devices::list(db, org_id, user_id).await?;
     let usage = usage::usage(db, org_id, user_id).await?;
+    let projects = usage::project_usage(db, org_id, user_id).await?;
     let effective = entitlements::effective(db, org_id, user_id).await?;
 
     let mut lines = vec!["account:".to_string()];
@@ -362,7 +363,11 @@ async fn show(db: &Db, args: &AccountArgs) -> Result<Report, CliError> {
     let stored = format!("storedBytes {}", usage.stored_bytes);
     let recounted = usage.recounted_at.as_deref().unwrap_or("never");
     let recounted = format!("recountedAt {recounted}");
-    push_section(&mut lines, "usage:", [stored, recounted]);
+    let owned = match &projects {
+        Some(p) => format!("projects {} · retainedBytes {}", p.count, p.retained_bytes),
+        None => "projects not installed".to_string(),
+    };
+    push_section(&mut lines, "usage:", [stored, recounted, owned]);
     let values = effective
         .iter()
         .map(|e| describe_value(e.key, e.allowance, e.source));
@@ -391,6 +396,10 @@ async fn show(db: &Db, args: &AccountArgs) -> Result<Report, CliError> {
                 "storedBytes": usage.stored_bytes,
                 "recountedAt": usage.recounted_at,
             },
+            "projects": projects.map(|p| json!({
+                "count": p.count,
+                "retainedBytes": p.retained_bytes,
+            })),
             "entitlements": effective
                 .iter()
                 .map(|e| value_json(e.key, e.allowance, e.source))

@@ -1,6 +1,7 @@
 //! The bytes the hub stores for each user (`user_usage`). The `meter_row` triggers of
 //! `0027_entitlements.sql` keep the number in the transaction that writes a synced row; this
-//! module reads it and recounts it from the rows.
+//! module reads it and recounts it from the rows. It also reads the totals the project server
+//! keeps.
 
 use b4hub_core::change::SYNCED_TABLES;
 use sqlx::types::Uuid;
@@ -16,6 +17,13 @@ pub struct Usage {
     pub stored_bytes: i64,
     /// RFC 3339 in UTC.
     pub recounted_at: Option<String>,
+}
+
+/// What the project server records for the projects a user owns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectUsage {
+    pub count: i64,
+    pub retained_bytes: i64,
 }
 
 /// A user whose recorded number a recount found wrong, and corrected.
@@ -53,6 +61,32 @@ pub async fn usage(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Usage> {
         stored_bytes,
         recounted_at,
     })
+}
+
+/// What the project server holds for the user; zeros when it has recorded nothing, and `None` when
+/// its schema (`Preview/hub/schema.sql`, not one of the hub's migrations) is not installed.
+pub async fn project_usage(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Option<ProjectUsage>> {
+    let mut tx = db.tenant_tx(org_id).await?;
+    let installed: bool = sqlx::query_scalar("SELECT to_regclass('b4projects.usage') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await?;
+    if !installed {
+        return Ok(None);
+    }
+    let row: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT project_count, retained_bytes FROM b4projects.usage \
+         WHERE org_id = $1 AND owner_id = $2",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let (count, retained_bytes) = row.unwrap_or((0, 0));
+    Ok(Some(ProjectUsage {
+        count,
+        retained_bytes,
+    }))
 }
 
 /// The user's stored bytes, read inside the caller's tenant transaction.
