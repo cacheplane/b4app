@@ -614,6 +614,13 @@ private struct AttentionDocument: Decodable {
     return (model, running, ended, row)
   }
 
+  /// The thread's row once u1 has ended.
+  private func over(_ row: ConversationThread) -> ConversationThread {
+    var row = row
+    row.activity = activity(turn: "u1", status: .terminal, outcome: .completed, at: 3)
+    return row
+  }
+
   /// A read asked for while a turn ran (a refresh, or the thread opened again) lands after the turn's end
   /// was heard. Whether it says the turn runs or does not know it yet, the turn stays ended.
   @Test(arguments: [true, false], [true, false])
@@ -624,6 +631,8 @@ private struct AttentionDocument: Decodable {
     if !opening { model.scheduleRefetch(threadId: "t1") }
     try await waitUntil("the read is out") { transport.heldCount(.threadRead) == 1 }
 
+    // The Mac writes the end before it says it: its answer to the mark as read has the row ended.
+    transport.set(threads: [over(row)])
     transport.emit(try finished(ended))
     try await waitUntil("the end is heard") { model.detail?.activeTurn == nil }
     // The read the end asks for stays out, so only the late one is judged.
@@ -670,8 +679,8 @@ private struct AttentionDocument: Decodable {
     let open = Task { await model.openThread(id: "t1") }
     try await waitUntil("the second read is out") { transport.heldCount(.threadRead) == 2 }
     let old = read(row, turns: [u0, running])
-    var done = row
-    done.activity = activity(turn: "u1", status: .terminal, outcome: .completed, at: 3)
+    let done = over(row)
+    transport.set(threads: [done])
     let new = read(done, turns: [u0, ended])
     #expect(transport.release(.threadRead, with: .result(try JSONValue(encoding: new)), newest: true))
     await open.value
