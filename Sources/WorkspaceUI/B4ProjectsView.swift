@@ -44,11 +44,19 @@ struct B4ProjectsView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: LLA.Space.m) {
         #if os(macOS)
-          Button("Project sync…") { showingProjectSync = true }
-            .buttonStyle(.llaSecondary)
-            .accessibilityIdentifier("b4-project-sync")
-            .sheet(isPresented: $showingProjectSync) { ProjectSyncView(model: model) }
-            .disabled(model.link != .ready || model.relaysThroughHub)
+          HStack(spacing: LLA.Space.m) {
+            Button("Project sync…") { showingProjectSync = true }
+              .buttonStyle(.llaSecondary)
+              .accessibilityIdentifier("b4-project-sync")
+              .disabled(!model.canOpenProjectSync)
+            Text(model.currentProjectStatus.text).llaSmallMuted()
+          }
+          .sheet(isPresented: $showingProjectSync) { ProjectSyncView(model: model) }
+          .onChange(of: model.projectSyncRequested, initial: true) { _, requested in
+            guard requested else { return }
+            model.projectSyncRequested = false
+            if model.canOpenProjectSync { showingProjectSync = true }
+          }
           HStack(spacing: LLA.Space.m) {
             Button("LangSmith deployments…") { showingDeployments = true }
               .buttonStyle(.llaSecondary)

@@ -6,6 +6,35 @@ import WorkspaceProtocol
 @testable import AgentWorkspaceCLI
 
 struct ProjectSyncCommandsTests {
+  @Test func reviewRequiresTheExactOfferAndSeparatePreviewPermission() throws {
+    let id = UUID()
+    let grant = UUID()
+    let tree = String(repeating: "a", count: 64)
+    let base = ["project-sync", "start", "--project", "/tmp/sample", "--reviewed-tree", tree]
+    let offer = [
+      "--grant-id", grant.uuidString, "--consent-project-id", id.uuidString, "--max-submissions", "2",
+    ]
+    let start = try #require(
+      AgentWorkspace.parseAsRoot(base + offer + ["--preview"]) as? ProjectSyncCommand.Start)
+    #expect(start.grantID == grant && start.reviewedTree == tree && start.maxSubmissions == 2)
+    #expect(throws: (any Error).self) { try AgentWorkspace.parseAsRoot(base + offer) }
+    #expect(throws: (any Error).self) {
+      try AgentWorkspace.parseAsRoot(base + ["--preview", "--grant-id", grant.uuidString])
+    }
+    #expect(throws: (any Error).self) {
+      try AgentWorkspace.parseAsRoot(base + offer.dropLast() + ["3", "--preview"])
+    }
+    let inspect = try #require(
+      AgentWorkspace.parseAsRoot([
+        "project-sync", "inspect", "--project", "/tmp/a", "--saved-id", id.uuidString,
+      ]) as? ProjectSyncCommand.Inspect)
+    #expect(inspect.savedID == id)
+    #expect(try AgentWorkspace.parseAsRoot(["project-sync", "library"]) is ProjectSyncCommand.Library)
+    #expect(try AgentWorkspace.parseAsRoot(["project-sync", "usage"]) is ProjectSyncCommand.Usage)
+    #expect(
+      try AgentWorkspace.parseAsRoot(["project-sync", "disable-previews", id.uuidString])
+        is ProjectSyncCommand.DisablePreviews)
+  }
   @Test func transferPinsTheReviewedHeadAndRequiresAFolderOnlyForClaim() throws {
     let id = UUID()
     let base = ["project-sync", "handoff", id.uuidString]

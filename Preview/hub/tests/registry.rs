@@ -165,6 +165,10 @@ impl Test {
             b4_project_hub::router
         };
         let router = if invited {
+            sqlx::raw_sql(include_str!("../beta-offer.sql"))
+                .execute(&admin.pool)
+                .await
+                .unwrap();
             b4_project_hub::invited_router(
                 app.clone(),
                 &origin,
@@ -172,6 +176,7 @@ impl Test {
                 restore_token,
                 (device.org_id, device.user_id),
             )
+            .await
         } else {
             build(app.clone(), &origin, TOKEN.to_owned(), restore_token)
         }
@@ -189,7 +194,7 @@ impl Test {
 
     async fn send(&self, action: &str, body: &Value, token: &str, protocol: u32) -> (u16, Value) {
         *self.store.project.lock().unwrap() = self.id;
-        let path = if action.starts_with("backups") {
+        let path = if action.starts_with("backups") || action == "usage" {
             format!("/v1/projects/{action}")
         } else {
             format!("/v1/projects/{}/{action}", self.id)
@@ -243,12 +248,16 @@ impl Test {
 }
 
 fn payload(generation: i64, preview: bool, text: &str) -> Value {
+    payload_with_config(generation, preview, text, "export default {}")
+}
+
+fn payload_with_config(generation: i64, preview: bool, text: &str, config: &str) -> Value {
     let mut files = vec![];
     let mut tree = Sha256::new();
     tree.update("b4-project-tree-v1\n");
     let mut blobs = json!({});
     for (path, data) in [
-        ("b4.config.ts", "export default {}"),
+        ("b4.config.ts", config),
         ("package-lock.json", "{}"),
         ("package.json", "{}"),
         ("src/app/agent/index.ts", text),
@@ -274,10 +283,6 @@ async fn invited_writer_can_bind_one_reviewed_backup_and_pause_fences_reuse(pool
     let outsider = enroll(&f.admin, &f.app, "outside", "stranger", "macos").await;
     f.check_as(&outsider, "commit", &payload(0, false, "private"), 403)
         .await;
-    sqlx::raw_sql(include_str!("../beta-offer.sql"))
-        .execute(&f.admin.pool)
-        .await
-        .unwrap();
     let first = payload(0, false, "starter");
     let saved = f.check("commit", &first, 200).await;
     let tree = saved["treeSha256"].as_str().unwrap();
@@ -905,11 +910,13 @@ async fn head_and_events_are_atomic_and_deletion_cascades(pool: PgPool) {
         .execute(&f.admin.pool)
         .await
         .unwrap();
+    let mut tx = f.app.tenant_tx(f.device.org_id).await.unwrap();
     sqlx::query("DELETE FROM public.devices WHERE id=$1")
         .bind(f.device.device_id)
-        .execute(&f.admin.pool)
+        .execute(&mut *tx)
         .await
         .unwrap();
+    tx.commit().await.unwrap();
     for table in ["projects", "revisions", "receipts", "jobs"] {
         let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM b4projects.{table}"))
             .fetch_one(&f.admin.pool)
@@ -1295,4 +1302,573 @@ async fn phone_is_read_only_rotatable_and_follows_session_revocation(pool: PgPoo
         .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(read(token).await.0, 401);
+}
+
+const V2: &str = "b4run-us-project-v2";
+
+async fn approve(f: &Test, tree: &str, limit: i32, workspace: Uuid) -> Uuid {
+    let grant = Uuid::new_v4();
+    let mut tx = f.admin.tenant_tx(f.device.org_id).await.unwrap();
+    sqlx::query(
+        "INSERT INTO b4beta.offer
+        (grant_id,org_id,owner_id,terms,tree_sha256,expires_at,approved_project_id,workspace,
+         stage_sha256,recipe_sha256,image,editable,max_submissions)
+        VALUES ($1,$2,$3,$4,$5,now()+interval '30 min',$6,$7,repeat('a',64),repeat('b',64),
+        'sha256:'||repeat('c',64),ARRAY['src/app/agent/index.ts'],$8)",
+    )
+    .bind(grant)
+    .bind(f.device.org_id)
+    .bind(f.device.user_id)
+    .bind(V2)
+    .bind(tree)
+    .bind(f.id)
+    .bind(workspace)
+    .bind(limit)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    grant
+}
+
+#[sqlx::test(migrations = false)]
+async fn project_offers_bind_only_the_exact_reviewed_backup_and_budget(pool: PgPool) {
+    let mut f = Test::setup(pool, None, true, true).await;
+    let initial = payload(0, false, "same source");
+    let tree = initial["treeSha256"].as_str().unwrap();
+    let workspace = Uuid::new_v4();
+    let other = enroll(&f.admin, &f.app, "fixture", "user", "macos").await;
+    let outsider = enroll(&f.admin, &f.app, "fixture", "other", "macos").await;
+    let first = f.id;
+    let mut last_offer = None;
+    for limit in [1, 2] {
+        f.check("commit", &initial, 200).await;
+        f.check("preview-offer", &Value::Null, 404).await;
+        let grant = approve(&f, tree, limit, workspace).await;
+        let offered = f.check("preview-offer", &Value::Null, 200).await;
+        assert_eq!(offered["editable"], json!(["src/app/agent/index.ts"]));
+        assert_eq!(offered["grantId"], json!(grant));
+        assert_eq!(offered["maxSubmissions"], limit);
+        assert!(offered["expiresAt"].as_str().unwrap().ends_with('Z'));
+        f.check_as(&outsider, "preview-offer", &Value::Null, 403)
+            .await;
+        f.check_as(&other, "preview-offer", &Value::Null, 403).await;
+        let mut body = offered;
+        body.as_object_mut().unwrap().remove("expiresAt");
+        body.as_object_mut().unwrap().remove("editable");
+        if let Some(previous) = &last_offer {
+            f.check("preview-consent", previous, 409).await;
+        }
+        for (field, wrong) in [
+            ("treeSha256", json!("0".repeat(64))),
+            ("grantId", json!(Uuid::new_v4())),
+            ("maxSubmissions", json!(3 - limit)),
+            ("terms", json!("b4run-us-release-notes-v1")),
+        ] {
+            let mut invalid = body.clone();
+            invalid[field] = wrong;
+            f.check("preview-consent", &invalid, 409).await;
+        }
+        let accepted = f.check("preview-consent", &body, 200).await;
+        assert_eq!(accepted["projectId"], json!(f.id));
+        assert_eq!(accepted["grantId"], json!(grant));
+        assert_eq!(accepted["maxSubmissions"], limit);
+        assert_eq!(accepted, f.check("preview-consent", &body, 200).await);
+        assert!(f.check("usage", &Value::Null, 200).await["queuedJobs"] == limit - 1);
+        let mut enabled = payload(1, true, "same source");
+        enabled["blobs"] = json!({});
+        assert_eq!(
+            f.check("commit", &enabled, 200).await["previewState"],
+            "queued"
+        );
+        f.check("preview-offer", &Value::Null, 404).await;
+        last_offer = Some(body);
+        f.id = Uuid::new_v4();
+    }
+    assert_eq!(f.check("usage", &Value::Null, 200).await["queuedJobs"], 2);
+    f.id = first;
+    f.check("pause", &pause_request(), 200).await;
+    assert_eq!(f.check("usage", &Value::Null, 200).await["queuedJobs"], 1);
+    let mut enabled = payload(3, true, "same source");
+    enabled["blobs"] = json!({});
+    assert_eq!(
+        f.check("commit", &enabled, 200).await["previewState"],
+        "failed"
+    );
+    assert_eq!(
+        f.check("history", &Value::Null, 200).await["revisions"][0]["previewState"],
+        "failed"
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn account_quotas_deduplicate_objects_and_fence_racing_new_projects(pool: PgPool) {
+    let mut f = Test::new(pool).await;
+    let other = enroll(&f.admin, &f.app, "fixture", "another", "macos").await;
+    let first = payload(0, false, "unused");
+    f.check("commit", &first, 200).await;
+    let bytes = "unused".len() + "export default {}".len() + "{}".len();
+    let usage = f.check("usage", &Value::Null, 200).await;
+    assert_eq!(
+        usage,
+        json!({"projectCount":1,"projectLimit":32,"storedBytes":bytes,
+        "storageLimitBytes":134217728,"queuedJobs":0,"inFlightJobs":0,"cleanupPending":0})
+    );
+    f.check("pause", &pause_request(), 200).await;
+    assert_eq!(f.check("usage", &Value::Null, 200).await, usage);
+    assert_eq!(
+        f.check_as(&other, "usage", &Value::Null, 200).await["projectCount"],
+        0
+    );
+    for _ in 1..31 {
+        f.id = Uuid::new_v4();
+        f.check("pause", &pause_request(), 200).await;
+    }
+    f.id = Uuid::new_v4();
+    f.store.block.store(true, Ordering::SeqCst);
+    let save = f.check("commit", &first, 409);
+    let competing = async {
+        f.store.entered.notified().await;
+        // Same account, different project. No database lock during transfers.
+        sqlx::query(
+            "INSERT INTO b4projects.projects
+            (org_id,owner_id,project_id,writer_id,writer_revision,writer_token,generation,
+             tree_sha256,paused,preview,preview_state)
+             SELECT org_id,owner_id,gen_random_uuid(),writer_id,writer_revision,writer_token,
+             generation,tree_sha256,paused,preview,preview_state FROM b4projects.projects LIMIT 1",
+        )
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+        f.store.release.notify_one();
+    };
+    let (denied, ()) = tokio::join!(save, competing);
+    assert!(denied.to_string().contains("project_quota"));
+    f.check("plan", &metadata(&first), 409).await;
+    assert_eq!(
+        f.check("usage", &Value::Null, 200).await["projectCount"],
+        32
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn deletion_keeps_only_undrained_provider_and_rollback_receipts(pool: PgPool) {
+    let f = Test::new(pool).await;
+    f.check("commit", &payload(0, true, "test"), 200).await;
+    let pending =
+        json!({"grant":Uuid::new_v4(),"name":"provider-attempt","reservation":{"cents":15}});
+    sqlx::query("UPDATE b4projects.jobs SET state='removed',receipt=$1")
+        .bind(json!({"rollbacks":[{"state":"unconfirmed","receipt":pending}]}))
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.check("usage", &Value::Null, 200).await["cleanupPending"],
+        1
+    );
+    devices::end_session(&f.app, &f.device.token).await.unwrap();
+    sqlx::query("DELETE FROM public.enrollment_codes WHERE org_id=$1")
+        .bind(f.device.org_id)
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM public.devices WHERE id=$1")
+        .bind(f.device.device_id)
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    assert!(f.authorized().await.is_empty());
+    let retained: Value = sqlx::query_scalar("SELECT receipt FROM b4projects.jobs")
+        .fetch_one(&f.admin.pool)
+        .await
+        .unwrap();
+    assert_eq!(retained["rollbacks"][0]["receipt"], pending);
+    for table in ["projects", "revisions", "receipts"] {
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM b4projects.{table}"))
+                .fetch_one(&f.admin.pool)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+}
+
+fn changed(mut request: Value, only: &str) -> Value {
+    request["blobs"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, v| v == &json!(STANDARD.encode(only)));
+    request
+}
+
+#[sqlx::test(migrations = false)]
+async fn later_backup_only_head_can_accept_but_only_reviewed_edits_queue(pool: PgPool) {
+    let f = Test::setup(pool, None, true, true).await;
+    f.check("commit", &payload(0, false, "original"), 200).await;
+    let reviewed = changed(payload(1, false, "reviewed"), "reviewed");
+    let grant = approve(
+        &f,
+        reviewed["treeSha256"].as_str().unwrap(),
+        1,
+        Uuid::new_v4(),
+    )
+    .await;
+    f.check("preview-offer", &Value::Null, 404).await;
+    f.check("commit", &reviewed, 200).await;
+    let consent =
+        json!({"terms":V2,"treeSha256":reviewed["treeSha256"],"maxSubmissions":1,"grantId":grant});
+    f.check("preview-offer", &Value::Null, 200).await;
+    f.check("preview-consent", &consent, 200).await;
+    let allowed = changed(payload(2, true, "approved edit"), "approved edit");
+    assert_eq!(
+        f.check("commit", &allowed, 200).await["previewState"],
+        "queued"
+    );
+    let blocked = changed(
+        payload_with_config(3, true, "approved edit", "new config"),
+        "new config",
+    );
+    assert_eq!(
+        f.check("commit", &blocked, 200).await["previewState"],
+        "failed"
+    );
+    assert_eq!(f.check("usage", &Value::Null, 200).await["queuedJobs"], 0);
+    let replay = changed(payload(4, true, "approved edit"), "export default {}");
+    assert_eq!(
+        f.check("commit", &replay, 200).await["previewState"],
+        "queued"
+    );
+    let backup = changed(payload(5, false, "approved edit"), "");
+    f.check("commit", &backup, 200).await;
+    f.check("preview-offer", &Value::Null, 404).await;
+    f.check("preview-consent", &consent, 409).await;
+    let unauthorized = changed(payload(6, true, "approved edit"), "");
+    assert_eq!(
+        f.check("commit", &unauthorized, 200).await["previewState"],
+        "failed"
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn retained_limit_counts_distinct_historical_objects_without_blocking_pause(pool: PgPool) {
+    let f = Test::new(pool).await;
+    let first = payload(0, false, "first");
+    f.check("commit", &first, 200).await;
+    let reserved = f.check("usage", &Value::Null, 200).await["storedBytes"]
+        .as_i64()
+        .unwrap();
+    // Synthesize a full historical inventory without sending 128 MiB through storage.
+    sqlx::query(
+        "INSERT INTO b4projects.revisions
+        (org_id,owner_id,project_id,generation,request_id,tree_sha256,files)
+        SELECT org_id,owner_id,project_id,n+1,gen_random_uuid(),tree_sha256,
+        jsonb_build_array(jsonb_build_object('sha256', lpad(n::text,64,'0'), 'size',
+             2097152 - CASE WHEN n=101 THEN $1 ELSE 0 END))
+        FROM b4projects.projects CROSS JOIN generate_series(101,164) n",
+    )
+    .bind(reserved)
+    .execute(&f.admin.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        f.check("usage", &Value::Null, 200).await["storedBytes"],
+        134217728
+    );
+    f.check("commit", &first, 200).await;
+    let replacement = changed(payload(1, false, "second"), "second");
+    let before = f.store.puts.load(Ordering::SeqCst);
+    f.check("commit", &replacement, 409).await;
+    assert_eq!(before, f.store.puts.load(Ordering::SeqCst));
+    f.check("pause", &pause_request(), 200).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn writer_claim_never_revives_consent_or_authority(pool: PgPool) {
+    let f = Test::setup(pool, None, true, true).await;
+    let replacement = enroll(&f.admin, &f.app, "fixture", "user", "macos").await;
+    let source = payload(0, false, "move");
+    f.check("commit", &source, 200).await;
+    let tree = source["treeSha256"].as_str().unwrap();
+    let grant = approve(&f, tree, 2, Uuid::new_v4()).await;
+    let receipt = json!({"terms":V2,"treeSha256":tree,"maxSubmissions":2,"grantId":grant});
+    f.check("preview-consent", &receipt, 200).await;
+    let enabled = changed(payload(1, true, "move"), "");
+    let ready = f.check("commit", &enabled, 200).await;
+    let released = f.check("release", &handoff(&ready), 200).await;
+    let claimed = f
+        .check_as(&replacement, "claim", &handoff(&released), 200)
+        .await;
+    f.check_as(&replacement, "preview-offer", &Value::Null, 404)
+        .await;
+    f.check_as(&replacement, "preview-consent", &receipt, 409)
+        .await;
+    let mut reenable = changed(payload(4, true, "move"), "");
+    reenable["writerGeneration"] = claimed["generation"].clone();
+    assert_eq!(
+        f.check_as(&replacement, "commit", &reenable, 200).await["previewState"],
+        "failed"
+    );
+    assert!(f.authorized().await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn concurrent_first_pauses_respect_the_same_owner_limit(pool: PgPool) {
+    let mut f = Test::new(pool).await;
+    for _ in 0..31 {
+        f.id = Uuid::new_v4();
+        f.check("pause", &pause_request(), 200).await;
+    }
+    let reserve = || {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/v1/projects/{}/pause", Uuid::new_v4()))
+            .header("B4-Protocol", "2")
+            .header("Authorization", format!("Bearer {}", f.device.token))
+            .header("Content-Type", "application/json")
+            .body(Body::from(pause_request().to_string()))
+            .unwrap();
+        f.router.clone().oneshot(request)
+    };
+    let (a, b) = tokio::join!(reserve(), reserve());
+    let mut codes = [a.unwrap().status().as_u16(), b.unwrap().status().as_u16()];
+    codes.sort();
+    assert_eq!(codes, [200, 409]);
+    assert_eq!(
+        f.check("usage", &Value::Null, 200).await["projectCount"],
+        32
+    );
+}
+
+#[test]
+fn pilot_upgrade_and_fresh_install_share_cleanup_policy() {
+    const START: &str = "CREATE FUNCTION b4projects.attach_source()";
+    let fresh = include_str!("../schema.sql");
+    let upgrade = include_str!("../upgrade-usage.sql");
+    assert_eq!(
+        fresh.split_once(START).unwrap().1,
+        upgrade.split_once(START).unwrap().1
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn beta_deletion_preserves_removed_targets_until_trace_cleanup(pool: PgPool) {
+    let f = Test::new(pool).await;
+    sqlx::raw_sql(include_str!("../beta-offer.sql"))
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    f.check("commit", &payload(0, true, "first"), 200).await;
+    f.check("commit", &changed(payload(1, true, "next"), "next"), 200)
+        .await;
+    let deleted_id = Uuid::new_v4();
+    let removed = json!({"rollbacks":[{"state":"removed","receipt":{"grant":Uuid::new_v4(),"id":deleted_id}}]});
+    sqlx::query("UPDATE b4projects.jobs SET state='removed',receipt=$1 WHERE generation=1")
+        .bind(&removed)
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM b4projects.projects")
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    let retained: Vec<Value> = sqlx::query_scalar("SELECT receipt FROM b4projects.jobs")
+        .fetch_all(&f.admin.pool)
+        .await
+        .unwrap();
+    assert_eq!(retained, [removed]);
+    let before = f.store.puts.load(Ordering::SeqCst);
+    f.check(
+        "commit",
+        &payload(0, false, "try reusing a detached project"),
+        409,
+    )
+    .await;
+    assert_eq!(f.store.puts.load(Ordering::SeqCst), before);
+    assert!(f.authorized().await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn invited_startup_refuses_missing_stale_or_incomplete_policy(pool: PgPool) {
+    let f = Test::new(pool).await;
+    let startup = || {
+        b4_project_hub::invited_router(
+            f.app.clone(),
+            "http://127.0.0.1:8082",
+            TOKEN.into(),
+            None,
+            (f.device.org_id, f.device.user_id),
+        )
+    };
+    assert!(startup().await.is_err());
+    // A pilot might already have the new usage view while still exposing
+    // a single v1 offer. Ordinary backup routes don't require that policy.
+    sqlx::raw_sql("CREATE SCHEMA b4beta;
+        CREATE TABLE b4beta.offer (
+            singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+            grant_id uuid NOT NULL UNIQUE, org_id uuid NOT NULL, owner_id uuid NOT NULL,
+            terms text NOT NULL CHECK(terms='b4run-us-release-notes-v1'),
+            tree_sha256 text NOT NULL,expires_at timestamptz NOT NULL,closed boolean NOT NULL DEFAULT false,
+            project_id uuid,writer_token uuid,accepted_at timestamptz
+        );
+        ALTER TABLE b4beta.offer ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE b4beta.offer FORCE ROW LEVEL SECURITY;
+        CREATE VIEW b4beta.binding AS SELECT org_id,owner_id,grant_id,project_id,tree_sha256,
+            expires_at,terms,false AS active,closed FROM b4beta.offer;
+        GRANT USAGE ON SCHEMA b4beta TO b4hub_app;
+        GRANT SELECT ON b4beta.offer,b4beta.binding TO b4hub_app;
+        GRANT UPDATE(project_id,writer_token,accepted_at) ON b4beta.offer TO b4hub_app;")
+        .execute(&f.admin.pool).await.unwrap();
+    assert!(startup().await.is_err());
+    f.check("usage", &Value::Null, 200).await;
+    sqlx::raw_sql(include_str!("../beta-offer.sql"))
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    assert!(startup().await.is_ok());
+    sqlx::raw_sql("ALTER TABLE b4beta.offer DISABLE TRIGGER fixed_binding;")
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    assert!(startup().await.is_err());
+    sqlx::raw_sql(
+        "ALTER TABLE b4beta.offer ENABLE TRIGGER fixed_binding;
+        REVOKE UPDATE(accepted_generation) ON b4beta.offer FROM b4hub_app;",
+    )
+    .execute(&f.admin.pool)
+    .await
+    .unwrap();
+    assert!(startup().await.is_err());
+}
+
+#[sqlx::test(migrations = false)]
+async fn user_and_org_suspension_fence_transfers_phone_and_worker_without_signing_out(
+    pool: PgPool,
+) {
+    use b4hub_db::accounts;
+    let f = Test::setup(pool, Some(RESTORE.into()), true, true).await;
+    let org = f.device.org_id;
+    let user = f.device.user_id;
+    let initial = payload(0, false, "saved");
+    f.check("commit", &initial, 200).await;
+    let tree = initial["treeSha256"].as_str().unwrap();
+    let grant = approve(&f, tree, 2, Uuid::new_v4()).await;
+    f.check(
+        "preview-consent",
+        &json!({"terms":V2,"treeSha256":tree,"grantId":grant,"maxSubmissions":2}),
+        200,
+    )
+    .await;
+    f.check("commit", &changed(payload(1, true, "saved"), ""), 200)
+        .await;
+    let code = f.check("phone-status", &json!({}), 200).await;
+    let phone = || {
+        let request = Request::builder()
+            .uri("/v1/phone/status")
+            .header(
+                "Authorization",
+                format!("Bearer {}", code["code"].as_str().unwrap()),
+            )
+            .body(Body::empty())
+            .unwrap();
+        f.router.clone().oneshot(request)
+    };
+    assert_eq!(f.authorized().await, [2]);
+    assert_eq!(phone().await.unwrap().status(), 200);
+    for account in [true, false] {
+        let replacement = changed(payload(2, true, "pending"), "pending");
+        let (route, body) = if account {
+            ("commit", &replacement)
+        } else {
+            ("revisions/1", &Value::Null)
+        };
+        f.store.block.store(true, Ordering::SeqCst);
+        let transfer = f.send(route, body, &f.device.token, 2);
+        let suspend = async {
+            f.store.entered.notified().await;
+            if account {
+                assert!(accounts::suspend_user(&f.admin, org, user, "user test")
+                    .await
+                    .unwrap());
+            } else {
+                assert!(accounts::suspend_org(&f.admin, org, "org test")
+                    .await
+                    .unwrap());
+            }
+            f.store.release.notify_one();
+        };
+        let ((status, response), ()) = tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(transfer, suspend)
+        })
+        .await
+        .unwrap();
+        assert_eq!(status, 403);
+        assert_eq!(response["error"]["details"]["code"], "account_suspended");
+        let denied = f.check("usage", &Value::Null, 403).await;
+        assert_eq!(denied["error"]["details"]["code"], "account_suspended");
+        assert_eq!(phone().await.unwrap().status(), 403);
+        assert!(f.authorized().await.is_empty());
+        let mut tx = f.admin.tenant_tx(org).await.unwrap();
+        let active: bool =
+            sqlx::query_scalar("SELECT active FROM b4beta.binding WHERE grant_id=$1")
+                .bind(grant)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert!(!active);
+        tx.commit().await.unwrap();
+        if account {
+            assert!(accounts::resume_user(&f.admin, org, user).await.unwrap());
+        } else {
+            assert!(accounts::resume_org(&f.admin, org).await.unwrap());
+        }
+        assert_eq!(f.authorized().await, [2]);
+        assert_eq!(phone().await.unwrap().status(), 200);
+        assert_eq!(f.check("status", &Value::Null, 200).await["generation"], 2);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn hub_account_deletion_removes_sources_and_keeps_private_cleanup_metadata(pool: PgPool) {
+    use b4hub_db::accounts::{self, Deletion, Principal};
+    let f = Test::new(pool).await;
+    let owner = Principal {
+        org_id: f.device.org_id,
+        user_id: f.device.user_id,
+    };
+    sqlx::query("UPDATE public.orgs SET personal=true, owner_user_id=$2 WHERE id=$1")
+        .bind(owner.org_id)
+        .bind(owner.user_id)
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    f.check("commit", &payload(0, true, "saved"), 200).await;
+    let pending = json!({"name":"attempt","grant":Uuid::new_v4()});
+    sqlx::query("UPDATE b4projects.jobs SET state='unconfirmed',receipt=$1")
+        .bind(&pending)
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    let tokens = accounts::apple_tokens_to_revoke(&f.app, owner)
+        .await
+        .unwrap();
+    assert!(matches!(
+        accounts::delete_user(&f.app, owner, &tokens).await.unwrap(),
+        Deletion::Deleted
+    ));
+    f.check("status", &Value::Null, 401).await;
+    assert!(f.authorized().await.is_empty());
+    let attempts: Vec<Value> =
+        sqlx::query_scalar("SELECT receipt FROM b4projects.jobs WHERE source_generation IS NULL")
+            .fetch_all(&f.admin.pool)
+            .await
+            .unwrap();
+    assert_eq!(attempts, [pending]);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM b4projects.revisions")
+            .fetch_one(&f.admin.pool)
+            .await
+            .unwrap(),
+        0
+    );
 }

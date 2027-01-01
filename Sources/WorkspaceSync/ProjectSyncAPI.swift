@@ -3,6 +3,9 @@ import WorkspaceProtocol
 
 /// Only the Mac's authenticated HTTP client and in-process test doubles opt into this capability.
 package protocol ProjectSyncAPI: Sendable {
+  func projectUsage() async throws -> ProjectUsageSummary
+  func projectOffer(_ id: UUID) async throws -> ProjectPreviewOffer
+  func consentProject(_ id: UUID, offer: ProjectPreviewOffer) async throws
   func consentProject(_ id: UUID, tree: String) async throws
   func projectWriter(_ id: UUID) async throws -> ProjectWriter
   func handoffProject(
@@ -31,6 +34,15 @@ package struct ProjectTransfer: Encodable, Sendable {
 }
 
 extension ProjectSyncAPI {
+  package func projectUsage() async throws -> ProjectUsageSummary {
+    throw WorkspaceError(.unsupportedCapability, "This Hub does not report project usage.")
+  }
+  package func projectOffer(_ id: UUID) async throws -> ProjectPreviewOffer {
+    throw WorkspaceError(.unsupportedCapability, "This Hub does not offer project reviews.")
+  }
+  package func consentProject(_ id: UUID, offer: ProjectPreviewOffer) async throws {
+    throw WorkspaceError(.unsupportedCapability, "This Hub does not accept project approvals.")
+  }
   package func consentProject(_ id: UUID, tree: String) async throws {
     throw WorkspaceError(.unsupportedCapability, "This Hub does not offer private beta previews.")
   }
@@ -56,6 +68,40 @@ extension ProjectSyncAPI {
 
   package func projectRevision(_ id: UUID, generation: Int) async throws -> ProjectRevision {
     throw WorkspaceError(.unsupportedCapability, "Project restore is unavailable.")
+  }
+}
+
+package struct ProjectPreviewOffer: Decodable, Sendable, Equatable {
+  package let grantId: UUID
+  package let treeSha256: String
+  package let terms: String
+  package let expiresAt: String
+  package let maxSubmissions: Int
+  package let editable: [String]
+
+  package var deadline: Date? {
+    guard
+      expiresAt.wholeMatch(
+        of: #/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|\+00:00)/#) != nil
+    else { return nil }
+    return try? Date(
+      expiresAt, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: expiresAt.contains(".")))
+  }
+
+  package func policy(for id: UUID, at now: Date) throws -> ProjectPreviewPolicy {
+    guard grantId != id, terms == ProjectPreviewPolicy.projectTerms,
+      treeSha256.wholeMatch(of: /[0-9a-f]{64}/) != nil, (1...2).contains(maxSubmissions),
+      let deadline, deadline > now, deadline.timeIntervalSince(now) <= 45 * 60,
+      (1...32).contains(editable.count), editable == Set(editable).sorted(),
+      editable.allSatisfy({
+        $0.utf8.count <= 1024
+          && $0.wholeMatch(
+            of: #/src/app/(?:(?:[a-zA-Z0-9_-]+|\([a-zA-Z0-9_ -]+\))/)*index\.ts/#) != nil
+      })
+    else { throw WorkspaceError(.unsupportedCapability, "Review a current project offer on the beta Hub.") }
+    return .init(
+      treeSha256: treeSha256, editable: editable, maxSubmissions: maxSubmissions,
+      maxCents: 15 * maxSubmissions, grantID: grantId, expiresAt: expiresAt)
   }
 }
 

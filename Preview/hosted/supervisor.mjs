@@ -2,22 +2,26 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { readRegular } from '../build/io.mjs'
-import { check, required, uuid } from '../common.mjs'
+import { check, hex, required, uuid } from '../common.mjs'
 import { tick, validateGrant } from '../control.mjs'
 import { controlCredential, privateText } from '../credentials.mjs'
 import { withLedger } from '../db.mjs'
-import { attempts } from '../rollback.mjs'
+import { attempts, validateRollback } from '../rollback.mjs'
 import { budget } from '../spend.mjs'
 import { workerServices } from '../worker.mjs'
 import { ACCOUNT, instanceCredentials } from './instance.mjs'
 import { inventory } from './provider-inventory.mjs'
+import { checkBinding, checkOffer, projectTerms } from './project-policy.mjs'
 
 const readOnly = (command) => command === 'status' || command === 'receipts'
 const local = 'fixture-only'
 const live = 'private-b4run-us'
 
 export function gate(env, grant, { send, build, credentials, command = 'step' } = {}) {
-  check(readOnly(command) || ['step', 'drain'].includes(command))
+  check(readOnly(command) || ['step', 'drain'].includes(command) ||
+    (command === 'rollback' && grant.offer === projectTerms))
+  if (env.B4_PREVIEW_WINDOW !== undefined || (env.B4_PREVIEW_SUPERVISOR === live && grant.offer === projectTerms))
+    check(grant.offer === projectTerms && grant.id === env.B4_PREVIEW_WINDOW)
   check(grant.modelTree === undefined && env.OPENAI_API_KEY === undefined)
   // A dedicated workspace supports the inventory verifier's nine trace companions.
   check(grant.maxSubmissions <= 3 || command !== 'step')
@@ -54,19 +58,34 @@ export function gate(env, grant, { send, build, credentials, command = 'step' } 
 
 async function bind(env, options) {
   const path = required(env.B4_PREVIEW_GRANT)
-  const { paused, ...scope } = JSON.parse(await privateText(path))
+  const { paused, ...scope } = JSON.parse(await privateText(path, 65536))
   const report = JSON.parse(await readRegular(required(env.B4_PREVIEW_REPORT)))
   const approval = validateGrant({ ...scope, paused }, report, env.B4_PREVIEW_BUILD_IMAGE)
   const optionsForWorker = gate(env, scope, options)
-  if (scope.offer !== undefined) {
-    check(scope.offer === 'b4run-us-release-notes-v1' && scope.project === scope.id)
-    check(scope.maxSubmissions === 2 && scope.maxActiveServers === 2)
-    check(isDeepStrictEqual(scope.spend, { maxCents: 30, submissionCents: 5, hourlyCents: 10, maxMinutes: 30 }))
-    check(isDeepStrictEqual(scope.editable, ['src/app/release-notes/index.ts']))
-    check(Date.parse(scope.expiresAt) <= Date.now() + 45 * 60000)
-    check(scope.tree === report.treeSha256)
+  if (scope.offer !== undefined) checkOffer(scope, report)
+  let request
+  if (options.command === 'rollback') {
+    request = JSON.parse(await privateText(required(env.B4_PREVIEW_ROLLBACK)))
+    validateRollback(request)
   }
-  return { path, scope, approval, optionsForWorker }
+  return { path, scope, approval, optionsForWorker, request }
+}
+
+// Confirm only exact sibling receipts from this owner's reviewed offers.
+// Keep these out of the project ledger passed to tick, including on drain.
+async function siblings(db, scope) {
+  if (scope.offer !== projectTerms) return []
+  const rows = await db.siblings(scope)
+  return rows.flatMap((row) => targets(attempts([row]), row.grant_id, scope.workspace))
+}
+
+function targets(jobs, grant, workspace) {
+  return jobs.filter(({ receipt: r }) => r.grant === grant && r.workspace === workspace &&
+      uuid.test(r.id) && /^b4-preview-[a-f0-9]{24}$/.test(r.name) && r.reservation)
+    .map(({ receipt, state }) => ({
+      id: receipt.id, name: receipt.name, revision: receipt.revision,
+      reservation: receipt.reservation, removed: state === 'removed',
+    }))
 }
 
 async function ledger(db, grant) {
@@ -120,8 +139,20 @@ async function failQueue(db) {
   if (job) await db.save(job, 'failed', job.receipt)
 }
 
-async function pass(env, { path, scope, approval, optionsForWorker }, command = 'step') {
-  const raw = await privateText(path)
+// The project lock excludes a live builder. A crash before create intent
+// leaves just these three fields. Keep the current authorized build retryable
+// and never turn a provider mutation or rollback into a local build failure.
+async function settleBuilds(db, scoped, terminal) {
+  for (const job of scoped) {
+    if (job.state !== 'building' || job.parent || !hex.test(job.receipt.tree) ||
+        Object.keys(job.receipt).some((key) => !['grant', 'workspace', 'tree'].includes(key))) continue
+    if (await db.superseded(job.generation)) await db.save(job, 'superseded', job.receipt)
+    else if (terminal) await db.save(job, 'failed', job.receipt)
+  }
+}
+
+async function pass(env, { path, scope, approval, optionsForWorker, request }, command = 'step') {
+  const raw = await privateText(path, 65536)
   const { paused, ...current } = JSON.parse(raw)
   // A watch may only toggle the pause bit. A new identity, budget, expiry,
   // workspace or source policy requires a separately reviewed restart.
@@ -129,10 +160,14 @@ async function pass(env, { path, scope, approval, optionsForWorker }, command = 
   const grant = { ...scope, paused }
   if (scope.offer) {
     const binding = await withLedger(env.B4_PREVIEW_DATABASE_URL,
-      [scope.org, scope.owner, scope.id], (db) => db.binding())
+      [scope.org, scope.owner, scope.id], async (db) => {
+        const row = await db.binding(scope.offer === projectTerms)
+        checkBinding(scope, row)
+        if (command === 'drain' && row.closed && row.project_id === null)
+          row.siblings = await siblings(db, scope)
+        return row
+      })
     if (binding === 'busy') return { state: 'busy' }
-    check(binding.terms === scope.offer && binding.tree_sha256 === scope.tree &&
-      binding.expires_at.getTime() === Date.parse(scope.expiresAt))
     if (binding.project_id === null) {
       const empty = { scoped: [], usage: budget(grant, [], []) }
       if (command === 'receipts') return audit(grant, [])
@@ -142,7 +177,7 @@ async function pass(env, { path, scope, approval, optionsForWorker }, command = 
         try {
           const key = await controlCredential(env)
           const catalog = inventory(scope.workspace, key, optionsForWorker.send)
-          return summary('drained', empty, await catalog.cleanup([]))
+          return summary('drained', empty, await catalog.cleanup([], binding.siblings))
         } catch {
           return summary('inventory-unconfirmed', empty)
         }
@@ -166,31 +201,38 @@ async function pass(env, { path, scope, approval, optionsForWorker }, command = 
     else if (!head.authorized) stop = 'unauthorized'
     const idle = head?.preview_state ?? 'idle'
     if (command === 'status') return summary(stop ?? idle, before)
+    if (request && stop) return summary(stop, before)
     const explicit = command === 'drain'
     const removing = explicit || !!stop
-    if (scope.offer && idle === 'queued' &&
-      (explicit || usage.expired || !head?.authorized ||
-        (!usage.submissionsRemaining && !usage.unconfirmed))) {
-      await failQueue(db)
-    }
+    const terminal = explicit || usage.expired || !head?.authorized ||
+      (!usage.submissionsRemaining && !usage.unconfirmed)
+    if (scope.offer && idle === 'queued' && terminal) await failQueue(db)
+    if (!request) await settleBuilds(db, before.scoped, terminal)
     // No provider activity while idle. The next claim rechecks authorization
     // in SQL even when a new head arrives between these observations.
     if (!explicit && stop && !usage.outstandingServers && !usage.unconfirmed)
       return summary(stop, before)
-    if (!removing && inactive(before, idle)) return summary(idle, before)
-    if (!removing && !usage.outstandingServers && !usage.unconfirmed) {
+    if (!request && !removing && inactive(before, idle)) return summary(idle, before)
+    if (!request && !removing && !usage.outstandingServers && !usage.unconfirmed) {
       if (usage.spend.remainingCents === null) return summary('spend-unavailable', before)
       if (!usage.submissionsRemaining || usage.spend.remainingCents < usage.spend.nextCents)
         return summary('budget-reached', before)
     }
 
     let key, catalog
-    const stillApproved = async () => raw === await privateText(path) && await key.current()
+    const stillApproved = async () => raw === await privateText(path, 65536) && await key.current() &&
+      (!request || isDeepStrictEqual(request, JSON.parse(await privateText(env.B4_PREVIEW_ROLLBACK))))
     try {
       key = await controlCredential(env)
       catalog = inventory(grant.workspace, { apiKey: key.apiKey, current: stillApproved }, optionsForWorker.send)
       await catalog.identify()
-      if (!removing && !usage.submissions) await catalog.empty()
+      if (!removing && !usage.submissions) await catalog.empty(await siblings(db, scope))
+      else if (!removing && scope.offer === projectTerms && !usage.unconfirmed &&
+        usage.submissionsRemaining && (request || ['queued', 'building'].includes(idle))) {
+        await catalog.empty([
+          ...targets(before.scoped, scope.id, scope.workspace), ...await siblings(db, scope),
+        ])
+      }
     } catch {
       return summary('preflight-unavailable', before)
     }
@@ -198,7 +240,7 @@ async function pass(env, { path, scope, approval, optionsForWorker }, command = 
     const services = workerServices(env, grant, approval, key, stillApproved, {
       ...optionsForWorker, supervised: !explicit, creating: !removing,
     })
-    const state = await tick(db, services, removing ? 'drain' : 'work')
+    const state = await tick(db, services, request ? 'rollback' : removing ? 'drain' : 'work', request)
     const after = await ledger(db, grant)
     if (!removing) return summary(state, after)
     if (state !== 'drained' || after.usage.outstandingServers || after.usage.unconfirmed)
@@ -209,7 +251,7 @@ async function pass(env, { path, scope, approval, optionsForWorker }, command = 
     const removed = after.scoped.filter((j) => j.state === 'removed').map((j) => j.receipt)
     try {
       check(await stillApproved())
-      return summary(state, after, await catalog.cleanup(removed))
+      return summary(state, after, await catalog.cleanup(removed, await siblings(db, scope)))
     } catch {
       return summary('inventory-unconfirmed', after)
     }
@@ -265,6 +307,7 @@ if (import.meta.main) {
       : await step(process.env, { command })
     if (command === 'receipts' && result.state === 'busy') process.exitCode = 2
     else if (command !== 'watch') report(result)
+    if (command === 'rollback' && result.state !== 'ready') process.exitCode = 2
     if (
       !readOnly(command) && !stop.signal.aborted &&
       !['ready', 'idle', 'paused', 'expired', 'drained', 'verified'].includes(result.state)

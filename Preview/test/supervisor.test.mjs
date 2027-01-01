@@ -3,7 +3,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { cp, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,12 +13,13 @@ import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 import { S3Client } from '@aws-sdk/client-s3'
 import { bounded, sha } from '../common.mjs'
-import { tree } from '../seal.mjs'
+import { isSource, tree } from '../seal.mjs'
 import { withLedger } from '../db.mjs'
 import { connectObjects, storageServer } from '../storage.mjs'
 import { ACCOUNT } from '../hosted/instance.mjs'
 import { fixtureProvider } from '../hosted/provider-fixture.mjs'
 import { interruptedRead } from '../hosted/provider-flow.mjs'
+import { projectPolicy } from '../hosted/project-policy.mjs'
 import { deployments } from '../hosted/provider-inventory.mjs'
 import { gate, step, supervise, verifyReplacement } from '../hosted/supervisor.mjs'
 
@@ -102,16 +103,19 @@ async function memory(t) {
   const f = await setup(t)
   const job = { generation: '1', receipt: {}, state: 'queued' }
   const head = { preview: true, authorized: true }
+  const binding = {}
   t.mock.method(globalThis, 'fetch', () => assert.fail('Unexpected network'))
   t.mock.method(pg.Client.prototype, 'connect', async () => {})
   t.mock.method(pg.Client.prototype, 'end', async () => {})
   t.mock.method(pg.Client.prototype, 'query', async (sql, args) => {
     if (sql.startsWith('SELECT pg_try_advisory_lock')) return { rows: [{ acquired: true }] }
     if (sql.startsWith('SELECT preview,')) return { rows: [{ ...head, preview_state: job.state }] }
+    if (sql.startsWith('SELECT project_id,tree_sha256')) return { rows: [{ ...binding }] }
+    if (sql.startsWith('SELECT b.grant_id')) return { rows: [] }
     if (sql.startsWith('SELECT generation,state')) return { rows: [structuredClone(job)] }
     if (sql.startsWith('SELECT generation FROM')) return { rows: [{ generation: job.generation }] }
     if (sql.startsWith('SELECT tree_sha256')) return { rows: [{ tree_sha256: report.treeSha256, files }] }
-    if (sql.startsWith('SELECT 1 FROM b4projects.projects')) return { rowCount: 0 }
+    if (sql.startsWith('SELECT 1 FROM b4projects.projects')) return { rowCount: head.superseded ? 1 : 0 }
     if (sql.startsWith('SELECT 1 FROM b4projects.authorized_jobs')) return { rowCount: +head.authorized }
     if (sql.startsWith('UPDATE b4projects.jobs')) {
       assert.equal(args[6], job.state)
@@ -125,8 +129,68 @@ async function memory(t) {
     return { VersionId: 'one', Body: [await readFile(join(sample, 'stage', file.path))] }
   })
   const run = (overrides) => step(f.env, { send: f.send, build, ...overrides })
-  return { ...f, head, job, run }
+  return { ...f, head, job, binding, run }
 }
+
+function interruptedBuild(f) {
+  f.job.state = 'building'
+  f.job.receipt = { grant: f.grant.id, workspace, tree: report.treeSha256 }
+}
+
+test('A closed project settles an interrupted build before reporting an empty drain', async (t) => {
+  const f = await memory(t)
+  const policy = projectPolicy(report)
+  await f.save({
+    ...policy, spend: { maxCents: 30, submissionCents: 5, hourlyCents: 10, maxMinutes: 30 },
+  })
+  Object.assign(f.binding, {
+    project_id: project, approved_project_id: project, workspace, terms: policy.offer,
+    expires_at: new Date(f.grant.expiresAt), image: f.grant.image, editable: policy.editable,
+    tree_sha256: policy.tree, stage_sha256: policy.baseline, recipe_sha256: policy.recipe,
+    max_submissions: 2, closed: true,
+  })
+  interruptedBuild(f)
+  f.head.authorized = false
+  assert.equal((await f.run({ command: 'status' })).state, 'unauthorized')
+  assert.equal(f.job.state, 'building')
+  assert.equal((await f.run()).state, 'unauthorized')
+  assert.equal(f.job.state, 'failed')
+  assert.equal((await f.run({ command: 'drain' })).state, 'drained')
+  assert.equal((await f.run({ command: 'receipts' })).receipts[0].state, 'failed')
+  assert.deepEqual(f.writes, [])
+})
+
+test('Only scoped pre-intent builds can be settled after expiry or supersession', async (t) => {
+  const f = await memory(t)
+  t.mock.method(Date, 'now', () => Date.parse(f.grant.expiresAt) + 1)
+  interruptedBuild(f)
+  assert.equal((await f.run()).state, 'expired')
+  assert.equal(f.job.state, 'failed')
+  f.head.superseded = true
+  interruptedBuild(f)
+  await f.run()
+  assert.equal(f.job.state, 'superseded')
+  for (const change of [{ grant: randomUUID() }, { workspace: randomUUID() },
+    { intent: 'create' }, { rollbacks: [] }, { reservation: {} }, { name: 'unknown' }]) {
+    interruptedBuild(f)
+    Object.assign(f.job.receipt, change)
+    await f.run()
+    assert.equal(f.job.state, 'building')
+  }
+  assert.deepEqual(f.writes, [])
+})
+
+test('An operator pause preserves a retryable current build without charging twice', async (t) => {
+  const f = await memory(t)
+  interruptedBuild(f)
+  await f.save({ paused: true })
+  assert.equal((await f.run()).state, 'paused')
+  assert.equal(f.job.state, 'building')
+  await f.save()
+  assert.equal((await f.run()).state, 'ready')
+  assert.equal((await f.run()).submissions, 1)
+  assert.deepEqual(f.writes, ['POST', 'POST', 'PATCH'])
+})
 
 test('Pause never claims a queued head. A lost DELETE only observes. Missing credentials cannot authorize cleanup', async (t) => {
   const f = await memory(t)
@@ -319,14 +383,31 @@ async function companion(t, offer = false) {
   assert.fail('Fixture did not start')
 }
 
+const pack = fileURLToPath(new URL('../example/package/', import.meta.url))
+const reviewed = join(pack, 'report.json')
+async function buildTeam({ source, output }) {
+  // Only the generated CLI files are fixtures. All source comes from S3.
+  await cp(pack, output, { recursive: true })
+  await cp(source, join(output, 'stage'), { recursive: true })
+  await cp(new URL('./fixtures/release-team/', import.meta.url), join(output, 'stage'), { recursive: true })
+  const current = JSON.parse(await readFile(reviewed))
+  const files = current.files.filter(x => !x.path.startsWith('.b4/') && x.path !== 'langgraph.json')
+  for (const item of files) {
+    const bytes = await readFile(join(source, item.path))
+    item.sha256 = sha(bytes)
+    item.size = bytes.length
+  }
+  current.stageSha256 = tree(current.files)
+  current.treeSha256 = tree(files)
+  await writeFile(join(output, 'report.json'), JSON.stringify(current))
+}
+
 test('One approved starter flows from an invited Mac through the restricted worker and drains on pause', {
   skip: process.env.B4_SUPERVISOR_TEST !== 'local-only' || !!process.env.CI, timeout: 120000,
 }, async (t) => {
   const fixture = await companion(t, true)
   const f = await setup(t, fixture)
-  const pack = fileURLToPath(new URL('../example/package/', import.meta.url))
-  const path = join(pack, 'report.json')
-  const { files, treeSha256, stageSha256 } = JSON.parse(await readFile(path))
+  const { files, treeSha256, stageSha256 } = JSON.parse(await readFile(reviewed))
   const source = files.filter((file) => !file.path.startsWith('.b4/') && file.path !== 'langgraph.json')
   const terms = 'b4run-us-release-notes-v1'
   const offer = {
@@ -335,23 +416,8 @@ test('One approved starter flows from an invited Mac through the restricted work
     spend: { maxCents: 30, submissionCents: 5, hourlyCents: 10, maxMinutes: 30 },
   }
   f.env.B4_PREVIEW_LOCAL_S3 = fixture.endpoint
-  f.env.B4_PREVIEW_REPORT = path
-  const run = (command, send = f.send) => step(f.env, {
-    send, command, build: async ({ source, output }) => {
-      // Only the seven generated CLI files are fixtures. The input comes back from S3.
-      await cp(pack, output, { recursive: true })
-      await cp(source, join(output, 'stage'), { recursive: true })
-      await cp(new URL('./fixtures/release-team/', import.meta.url), join(output, 'stage'), { recursive: true })
-      const current = JSON.parse(await readFile(path))
-      const item = current.files.find(x => x.path === offer.editable[0])
-      const bytes = await readFile(join(source, item.path))
-      item.sha256 = sha(bytes)
-      item.size = bytes.length
-      current.stageSha256 = tree(current.files)
-      current.treeSha256 = tree(current.files.filter(x => !x.path.startsWith('.b4/') && x.path !== 'langgraph.json'))
-      await writeFile(join(output, 'report.json'), JSON.stringify(current))
-    },
-  })
+  f.env.B4_PREVIEW_REPORT = reviewed
+  const run = (command, send = f.send) => step(f.env, { send, command, build: buildTeam })
   const dbURL = new URL(process.env.DATABASE_URL)
   dbURL.pathname = new URL(fixture.workerUrl).pathname
   assert.match(dbURL.pathname, /^\/b4p_[a-f0-9]{32}$/)
@@ -439,6 +505,114 @@ test('One approved starter flows from an invited Mac through the restricted work
   assert.equal(f.writes.filter(x => x === 'PATCH').length, 2)
 })
 
+test('Two approved projects share only verified inventory. Recover a read, roll back, drain each separately', {
+  skip: process.env.B4_SUPERVISOR_TEST !== 'local-only' || !!process.env.CI, timeout: 120000,
+}, async (t) => {
+  const fixture = await companion(t, true)
+  const transport = fixtureProvider(workspace, key)
+  const dbURL = new URL(process.env.DATABASE_URL)
+  dbURL.pathname = new URL(fixture.workerUrl).pathname
+  assert.match(dbURL.pathname, /^\/b4p_[a-f0-9]{32}$/)
+  const admin = async (sql, values) => {
+    const db = new pg.Client({ connectionString: dbURL.href })
+    await db.connect()
+    try { return await db.query(sql, values) } finally { await db.end() }
+  }
+  const baseline = JSON.parse(await readFile(reviewed))
+  const policy = projectPolicy(baseline)
+  async function enroll(maxSubmissions) {
+    const f = await setup(t, fixture)
+    const project = randomUUID()
+    const grant = { ...policy, project, maxSubmissions,
+      spend: { maxCents: 15 * maxSubmissions, submissionCents: 5, hourlyCents: 10, maxMinutes: 30 } }
+    await f.save(grant)
+    await admin('INSERT INTO b4beta.offer (grant_id,org_id,owner_id,terms,tree_sha256,expires_at,' +
+      'approved_project_id,workspace,stage_sha256,recipe_sha256,image,editable,max_submissions) ' +
+      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)', [
+      f.grant.id, fixture.org, fixture.owner, policy.offer, policy.tree, f.grant.expiresAt,
+      project, workspace, policy.baseline, policy.recipe, f.grant.image, policy.editable, maxSubmissions,
+    ])
+    const request = async (name, body) => {
+      const res = await fetch(fixture.hubUrl + '/v1/projects/' + project + '/' + name, {
+        headers: { Authorization: 'Bearer ' + fixture.token, 'B4-Protocol': '3', 'Content-Type': 'application/json' },
+        method: body ? 'POST' : 'GET', body: JSON.stringify(body), redirect: 'error',
+      })
+      assert.equal(res.status, 200, name)
+      return res.json()
+    }
+    const env = { ...f.env, B4_PREVIEW_LOCAL_S3: fixture.endpoint, B4_PREVIEW_REPORT: reviewed,
+      B4_PREVIEW_WINDOW: f.grant.id, B4_PREVIEW_ROLLBACK: f.env.B4_PREVIEW_GRANT + '.rollback' }
+    const run = (command, send = transport) => step(env, { send, command, build: buildTeam })
+    const source = structuredClone(baseline.files.filter(isSource))
+    const commit = async (baseGeneration, edit) => {
+      const blobs = {}
+      for (const file of source) {
+        if (baseGeneration && file.path !== edit) continue
+        const original = await readFile(join(pack, '../project', file.path))
+        const data = edit ? Buffer.concat([Buffer.from('// revision ' + baseGeneration + '\n'), original]) : original
+        file.sha256 = sha(data)
+        file.size = data.length
+        blobs[file.sha256] = data.toString('base64')
+      }
+      return request('commit', { requestId: randomUUID(), baseGeneration, preview: !!baseGeneration,
+        files: source, treeSha256: tree(source), blobs })
+    }
+    assert.equal((await commit(0)).previewState, 'disabled')
+    assert.equal((await run()).state, 'awaiting-consent')
+    const { editable, expiresAt, ...consent } = await request('preview-offer')
+    assert.deepEqual(editable, policy.editable)
+    assert.equal(expiresAt, f.grant.expiresAt)
+    assert.deepEqual(consent, { grantId: f.grant.id, terms: policy.offer, treeSha256: policy.tree, maxSubmissions })
+    assert.equal((await request('preview-consent', consent)).projectId, project)
+    assert.equal((await commit(1, policy.editable[1])).previewState, 'queued')
+    const close = () => admin('UPDATE b4beta.offer SET closed=true WHERE grant_id=$1', [f.grant.id])
+    return { env, commit, run, close, request, project }
+  }
+  const a = await enroll(2)
+  const b = await enroll(1)
+  const wire = interruptedRead(transport)
+  assert.equal((await a.run('step', wire.send)).state, 'unconfirmed')
+  assert.equal((await a.run()).state, 'ready')
+  const [original] = (await a.run('receipts')).receipts
+  assert.equal(original.assistants, 3)
+  assert.equal((await a.commit(2, 'src/auth.ts')).previewState, 'failed')
+  assert.equal((await a.run()).state, 'failed')
+  assert.equal((await a.run('status')).remainingCents, 15)
+  const requestId = randomUUID()
+  await writeFile(a.env.B4_PREVIEW_ROLLBACK, JSON.stringify({
+    head: '3', sourceGeneration: '2', requestId, tree: original.tree,
+  }), { mode: 0o600 })
+  assert.equal((await a.run('rollback')).state, 'ready')
+  assert.equal((await a.run('rollback')).submissions, 2)
+  const [rolled] = (await a.run('receipts')).receipts
+  assert.equal(rolled.requestId, requestId)
+  assert.equal(rolled.stage, original.stage)
+  assert.notEqual(rolled.server, original.server)
+  assert.equal((await a.request('status')).generation, 3)
+  assert.equal((await b.run()).state, 'ready')
+  assert.equal((await b.run('status')).remainingCents, 0)
+  assert.equal((await b.commit(2, policy.editable[0])).previewState, 'queued')
+  await b.run()
+  assert.equal((await b.request('status')).previewState, 'failed')
+  assert.equal((await b.run('status')).submissions, 1)
+  await b.close()
+  assert.equal((await b.run('drain')).companions, 3)
+  assert.equal((await a.run('status')).outstandingServers, 1)
+  await a.close()
+  // The automated retirement and the explicit tracing cleanup are separate.
+  // A cascading source deletion between them must preserve both receipts.
+  assert.equal((await a.run()).outstandingServers, 0)
+  const deleted = await admin(
+    'DELETE FROM b4projects.projects WHERE org_id=$1 AND owner_id=$2 AND project_id=$3',
+    [fixture.org, fixture.owner, a.project],
+  )
+  assert.equal(deleted.rowCount, 1)
+  assert.equal((await a.run('receipts')).receipts.filter((r) => r.state === 'removed').length, 2)
+  const drained = await a.run('drain')
+  assert.equal(drained.state, 'drained')
+  assert.equal(drained.companions, 6)
+})
+
 test('Disposable Hub commits, serializes workers, reconciles, caps spend and drains tracing after pause', {
   skip: process.env.B4_SUPERVISOR_TEST !== 'local-only' || !!process.env.CI, timeout: 60000,
 }, async (t) => {
@@ -497,20 +671,21 @@ test('Operator launcher binds reviewed image IDs and passes private files to Nod
   for (const file of ['env', 'grant.json', 'key', 'ca.pem'])
     await writeFile(join(dir, file), '', { mode: 0o600 })
   const script = fileURLToPath(new URL('../hosted/beta-worker.sh', import.meta.url))
-  const launch = (text) => spawnSync('bash', ['-c', `
+  const launch = (text, window = '') => spawnSync('bash', ['-c', `
     source "$1"
     dir=$2
+    if [[ -n "$4" ]]; then select_window "$4"; fi
     stat() { if [[ -d "$3" ]]; then echo 0:700; else echo 0:600:1; fi; }
     docker() {
       if [[ "$1" == run ]]; then printf '%s\\n' "$@"
-      elif [[ "$5" == b4-preview:builder ]]; then echo 'sha256:${'b'.repeat(64)}'
+      elif [[ "$5" == b4-preview:builder* ]]; then echo 'sha256:${'b'.repeat(64)}'
       else echo 'sha256:${'a'.repeat(64)}'
       fi
     }
     printf '%s\\n' "$3" > "$dir/env"
     inputs start
     run_worker watch
-  `, 'beta-worker-test', script, dir, text], { encoding: 'utf8' })
+  `, 'beta-worker-test', script, dir, text, window], { encoding: 'utf8' })
   const values = [
     'B4_PREVIEW_SUPERVISOR=private-b4run-us', 'AWS_REGION=us-east-2', 'B4_HOSTED_ACCOUNT_ID=' + ACCOUNT,
     'B4_PREVIEW_BUCKET=b4-preview-aaaaaaaaaaaa-data', 'B4_HOSTED_WORKSPACE=' + workspace,
@@ -525,4 +700,17 @@ test('Operator launcher binds reviewed image IDs and passes private files to Nod
   assert.ok(ok.stdout.includes('--read-only') && ok.stdout.includes('readonly'))
   assert.notEqual(launch('NODE_OPTIONS=unsafe').status, 0)
   assert.notEqual(launch('B4_PREVIEW_SEED=$(invalid)').status, 0)
+  assert.notEqual(launch([...values, values[0]].join('\n')).status, 0)
+  assert.notEqual(launch(values.join('\n'), '../other').status, 0)
+  const id = randomUUID()
+  await mkdir(join(dir, id), { mode: 0o700 })
+  for (const file of ['grant.json', 'key', 'ca.pem'])
+    await writeFile(join(dir, id, file), '', { mode: 0o600 })
+  assert.notEqual(launch(values.join('\n'), id).status, 0)
+  await writeFile(join(dir, id, 'report.json'), '{}', { mode: 0o600 })
+  const scoped = launch(values.join('\n'), id)
+  assert.equal(scoped.status, 0, scoped.stderr)
+  assert.ok(scoped.stdout.includes('B4_PREVIEW_WINDOW=' + id))
+  assert.ok(scoped.stdout.includes('B4_PREVIEW_REPORT=' + join(dir, id, 'report.json')))
+  assert.ok(!scoped.stdout.includes(key) && !scoped.stdout.includes('postgres://'))
 })

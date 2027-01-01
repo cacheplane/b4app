@@ -19,6 +19,11 @@ struct ProjectJournal: Sendable {
     let root: ProjectSourceRoot
     let preview: Bool
     let policy: String
+    var resumeBackup: Bool?
+    var firstPlanOverQuota: Bool?
+    var approvedFiles: [String]?
+    var frozenTree: String?
+    var previewDeadline: Date?
     var writerGeneration: Int?
     var released: Bool?
     var generation = 0
@@ -35,7 +40,7 @@ struct ProjectJournal: Sendable {
     var receipt: ProjectSyncReceipt {
       ProjectSyncReceipt(
         id: id, project: root.path, preview: preview, phase: phase, generation: generation,
-        treeSha256: tree, previewState: previewState, message: message)
+        treeSha256: tree, previewState: previewState, message: message, resumeBackup: resumeBackup)
     }
 
     mutating func observe(_ head: ProjectHead) throws {

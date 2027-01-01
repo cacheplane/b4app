@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import { check, uuid } from '../common.mjs'
 
-export function fixtureProvider(workspace, key) {
+export function fixtureProvider(workspace, key, graphs = ['hello', 'ops_striage_utoday', 'release-notes']) {
   const servers = new Map()
   const traces = new Map()
   const content = new Map()
@@ -26,7 +26,7 @@ export function fixtureProvider(workspace, key) {
       const { tokens, assistants } = content.get(runtime.id)
       if (!tokens.includes(headers.Authorization)) return empty(401)
       const { graph_id } = JSON.parse(body)
-      check(['hello', 'ops_striage_utoday', 'release-notes'].includes(graph_id))
+      check(graphs.includes(graph_id))
       if (!assistants.has(graph_id)) assistants.set(graph_id, randomUUID())
       return json([{ graph_id, assistant_id: assistants.get(graph_id) }])
     }
@@ -36,7 +36,12 @@ export function fixtureProvider(workspace, key) {
       if (pathname === '/api/v1/workspaces' && method === 'GET')
         return json([{ id: workspace, display_name: 'b4run', is_deleted: false }])
       check(headers['X-Tenant-Id'] === workspace)
-      if (pathname === '/api/v1/sessions' && method === 'GET') return json([...traces.values()])
+      if (pathname === '/api/v1/sessions' && method === 'GET') {
+        const offset = Number(searchParams.get('offset'))
+        const limit = Number(searchParams.get('limit'))
+        check(offset >= 0 && Number.isInteger(offset) && limit === 100)
+        return json([...traces.values()].slice(offset, offset + limit))
+      }
       const id = pathname.slice('/api/v1/sessions/'.length)
       check(pathname === '/api/v1/sessions/' + id && uuid.test(id))
       if (!traces.has(id)) return empty(404)

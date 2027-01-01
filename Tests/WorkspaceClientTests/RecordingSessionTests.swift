@@ -148,7 +148,7 @@ import WorkspaceProtocol
       transport, index: 4,
       result: ThreadRead.Result(
         thread: ConversationThread(id: "thread", connectionId: "connection", nativeThreadId: "private"),
-        turns: [], items: [], requests: []))
+        turns: [], items: [], requests: [], history: .local))
     let result = try await finishing.value
     #expect(result.isEmpty)
     #expect(await session.status == .finished)
@@ -173,7 +173,7 @@ import WorkspaceProtocol
         result: ThreadRead.Result(
           thread: thread,
           turns: [Turn(id: "turn", threadId: "thread", operationId: "op", status: status)], items: [],
-          requests: []))
+          requests: [], history: .local))
       await #expect(throws: RecordingFailure.unsettled) { try await finishing.value }
     } else {
       _ = try? await finishing.value
@@ -208,7 +208,7 @@ import WorkspaceProtocol
       result: ThreadRead.Result(
         thread: thread,
         turns: nonempty ? [Turn(id: "old", threadId: "thread", operationId: "private")] : [], items: [],
-        requests: []))
+        requests: [], history: .local))
     if !nonempty { try await respond(transport, index: 2, result: EventsReplay.Result(events: replay)) }
   }
 

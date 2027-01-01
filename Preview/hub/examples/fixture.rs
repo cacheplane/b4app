@@ -130,7 +130,8 @@ async fn serve(root: &Path, port: u16, name: &str, role: &str) -> Result<()> {
         ))
         .execute(&admin.pool)
         .await?;
-        b4_project_hub::invited_router(app, &origin, token, restore, (user.org_id, user.user_id))?
+        b4_project_hub::invited_router(app, &origin, token, restore, (user.org_id, user.user_id))
+            .await?
     } else {
         b4_project_hub::router(app, &origin, token, restore)?
     };

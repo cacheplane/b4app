@@ -82,11 +82,29 @@
 
     private func sample(
       _ phase: ProjectSyncPhase = .saved, generation: Int = 1, preview: String? = nil,
-      projectID: UUID? = nil, digest: String = String(repeating: "a", count: 64)
+      projectID: UUID? = nil, digest: String = ProjectPreviewPolicy.starterTree
     ) -> ProjectSyncReceipt {
       .init(
         id: projectID ?? id, project: folder.path, preview: preview != nil, phase: phase,
         generation: generation, treeSha256: digest, previewState: preview ?? "disabled", message: "")
+    }
+
+    private func inspection(
+      path: String? = nil, tree: String = ProjectPreviewPolicy.starterTree,
+      policy: ProjectPreviewPolicy? = nil, issues: [String] = []
+    ) -> ProjectInspection {
+      .init(
+        project: path ?? folder.path, treeSha256: tree, fileCount: 12, byteCount: 840,
+        agents: ["/report", "/review"], tools: ["search"], dependencies: ["lib@1.0.0"],
+        edits: ["src/app/report/index.ts", "src/app/review/index.ts"],
+        issues: issues, canSync: true, previewPolicy: policy)
+    }
+
+    private func chooseAndInspect(_ session: ProjectSyncSession, _ transport: ScriptedTransport) async throws
+    {
+      session.choose(folder)
+      transport.script(.projectInspect, [.result(try JSONValue(encoding: inspection()))])
+      await session.inspect()
     }
 
     private func listing(_ project: ProjectSyncReceipt) throws -> ScriptedTransport.Reply {
@@ -110,18 +128,368 @@
 
       await session.refresh()
       #expect(!session.selfServePreviews && session.canShowPhoneCode(saved))
-      session.reviewPreview(saved)
+      await session.reviewPreview(saved)
       #expect(session.previewReview == nil && !session.canReviewPreview(saved))
       await session.stop(saved)
       #expect(session.projects == [stopped])
-      session.choose(folder)
+      try await chooseAndInspect(session, transport)
       session.preview = true
       #expect(session.canStart)
       await session.start()
       let calls = transport.recorded(.projectSyncStart)
       let starts = try calls.map { try $0.params.decode(ProjectSyncStart.Params.self) }
-      #expect(starts == [.init(project: folder.path, preview: true)])
+      #expect(
+        starts == [
+          .init(project: folder.path, preview: true, reviewedTreeSha256: ProjectPreviewPolicy.starterTree)
+        ])
       #expect(session.failure == nil && session.folder == nil)
+      await model.disconnect()
+    }
+
+    @Test func regularBetaCanBackUpButCannotRequestPrivatePreviewsDirectly() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      model.signInConfiguration = .init(siteDomain: "test.b4.run", appleSignIn: true, badge: "Test hub")
+      let account = AccountStatus.Account(
+        id: "one", displayName: "Tester", orgName: "Test", hubURL: "https://hub.test.b4.run")
+      model.applyAccountStatus(.init(state: .signedIn, account: account), loadStore: false)
+      let session = ProjectSyncSession(model: model)
+      try await chooseAndInspect(session, transport)
+      #expect(session.previewsRequireHostedApp && !session.selfServePreviews && session.canStart)
+      session.preview = true
+      await session.start()
+      #expect(!session.canStart && transport.recorded(.projectSyncStart).isEmpty)
+      session.preview = false
+      transport.script(.projectSyncStart, [.result(try JSONValue(encoding: sample()))])
+      await session.start()
+      #expect(session.projects == [sample()] && !session.canReviewPreview(sample()))
+      #expect(transport.recorded(.projectSyncStart).first?.params["preview"] == false)
+      await model.disconnect()
+    }
+
+    @Test func libraryReadsAndFolderReviewsAreLocalAndNeverEnrollAProject() async throws {
+      let transport = ScriptedTransport()
+      let model = try await hosted(transport)
+      let session = ProjectSyncSession(model: model)
+      let root = "/work/B4 Projects"
+      let candidate = ProjectCandidate(project: root + "/Report")
+      let absent = ProjectLibraryListing(folder: root, exists: false, projects: [])
+      let found = ProjectLibraryListing(folder: root, exists: true, projects: [candidate])
+      transport.script(.projectLibraryList, [.result(try JSONValue(encoding: absent))])
+      transport.script(.projectLibraryCreate, [.result(try JSONValue(encoding: found))])
+      await session.discover()
+      #expect(session.library == absent && session.candidates.isEmpty)
+      #expect(transport.recorded(.projectLibraryList).first?.operationId == nil)
+      #expect(transport.recorded(.projectLibraryCreate).isEmpty)
+      await session.discover(create: true)
+      #expect(session.candidates == [candidate])
+      #expect(transport.recorded(.projectLibraryCreate).first?.operationId != nil)
+      #expect(transport.recorded(.projectInspect).isEmpty)
+      session.choose(ProjectFolder.url(candidate.project))
+      await session.start()
+      #expect(!session.canStart)
+      let report = inspection(path: candidate.project)
+      transport.script(.projectInspect, [.result(try JSONValue(encoding: report))])
+      await session.inspect()
+      #expect(session.canStart && session.inspection == report && !session.preview)
+      let check = try #require(transport.recorded(.projectInspect).first)
+      #expect(try check.params.decode(ProjectInspect.Params.self) == .init(project: candidate.project))
+      #expect(check.operationId == nil)
+      session.choose(folder)
+      #expect(!session.canStart && session.inspection == nil)
+      await session.start()
+      #expect(transport.recorded(.projectSyncStart).isEmpty)
+      #expect(transport.recorded(.projectUsage).isEmpty && transport.recorded(.deploymentSubmit).isEmpty)
+      session.close()
+      #expect(session.library == nil && session.candidates.isEmpty)
+      await model.disconnect()
+    }
+
+    @Test func dropOpensOnlyLocalReviewAndCannotReplaceAnActiveSelection() async throws {
+      let transport = ScriptedTransport()
+      let model = try await hosted(transport)
+      let session = ProjectSyncSession(model: model)
+      let remote = try #require(URL(string: "https://hub.test.b4.run/project"))
+      let network = try #require(URL(string: "file://other/work/test"))
+      for input in [[], [remote], [network], [folder, folder], [URL(filePath: "/")]] {
+        session.drop(input)
+        #expect(session.folder == nil && !session.canStart)
+      }
+      session.drop([folder])
+      #expect(session.folder == folder && !session.canDropFolder && !session.canStart)
+      transport.script(.projectInspect, [.result(try JSONValue(encoding: inspection()))])
+      await session.inspect()
+      #expect(session.canStart && !session.preview)
+      session.drop([URL(filePath: "/work/another")])
+      #expect(session.folder == folder && session.inspection?.project == folder.path)
+      #expect(transport.recorded(.projectLibraryCreate).isEmpty)
+      #expect(transport.recorded(.projectSyncStart).isEmpty && transport.recorded(.deploymentSubmit).isEmpty)
+      session.back()
+      #expect(session.canDropFolder && !session.canStart)
+      await model.disconnect()
+    }
+
+    @Test func optionalHubUsageAndLibraryErrorsDoNotBlockExistingBackups() async throws {
+      let transport = ScriptedTransport()
+      let model = try await hosted(transport)
+      let session = ProjectSyncSession(model: model)
+      let saved = sample()
+      transport.script(.projectSyncStatus, [try listing(saved), try listing(saved)])
+      transport.script(.projectLibraryList, [.failure(WorkspaceError(.protocolInvalid, "private"))])
+      transport.script(.projectUsage, [.failure(WorkspaceError(.methodUnknown, "private"))])
+      await session.refresh()
+      await session.discover()
+      await session.checkUsage()
+      #expect(session.libraryIssue?.contains("private") == false)
+      #expect(session.usageIssue?.contains("private") == false)
+      #expect(session.failure == nil && session.canReviewPreview(saved))
+      await session.refresh()
+      #expect(transport.recorded(.projectSyncStatus).count == 2)
+      #expect(transport.recorded(.projectSyncStart).isEmpty)
+      await model.disconnect()
+    }
+
+    @Test func libraryRejectsAnEscapingCandidateAndNeverRevealsUnsafePaths() async throws {
+      for path in ["", "/", "file:///tmp", "//host/path", "/a/../b", "/a/./b", "/a\nb"] {
+        #expect(ProjectFolder.url(path) == nil)
+      }
+      #expect(ProjectFolder.url("/work/Report")?.path == "/work/Report")
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = ProjectSyncSession(model: model)
+      let outside = ProjectLibraryListing(
+        folder: "/work/B4 Projects", exists: true, projects: [.init(project: "/work/unrelated")])
+      transport.script(.projectLibraryList, [.result(try JSONValue(encoding: outside))])
+      await session.discover()
+      #expect(session.failure != nil && session.library == nil)
+      #expect(transport.recorded(.projectInspect).isEmpty)
+      await model.disconnect()
+    }
+
+    @Test func mismatchedChecksBlockUploadsAndCompatibilityIssuesCanAllowBackupOnly() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = ProjectSyncSession(model: model)
+      session.choose(folder)
+      let unsafe = ProjectInspection(project: folder.path, issues: ["Check lock file"])
+      let backupOnly = inspection(issues: ["Cannot build automatic previews"])
+      transport.script(
+        .projectInspect,
+        [
+          .result(try JSONValue(encoding: inspection(path: "/another"))),
+          .result(try JSONValue(encoding: unsafe)), .result(try JSONValue(encoding: backupOnly)),
+        ])
+      await session.inspect()
+      #expect(session.failure != nil && !session.canStart)
+      await session.inspect()
+      #expect(session.inspection == unsafe && !session.canStart)
+      await session.inspect()
+      #expect(session.inspection == backupOnly && session.canStart)
+      session.preview = true
+      await session.start()
+      #expect(!session.canStart && transport.recorded(.projectSyncStart).isEmpty)
+      await model.disconnect()
+    }
+
+    private func offer(
+      tree: String, terms: String = ProjectPreviewPolicy.projectTerms,
+      expiry: String = "2090-01-01T00:00:00.000Z",
+      edits: [String]? = nil
+    ) -> ProjectPreviewPolicy {
+      .init(
+        terms: terms, treeSha256: tree, editable: edits ?? inspection().edits, maxSubmissions: 2,
+        maxCents: 30, grantID: UUID(), expiresAt: expiry)
+    }
+
+    @Test func savedGeneralProjectNeedsAnOfferAndConsentBoundToExactlyItsBackup() async throws {
+      let transport = ScriptedTransport()
+      let model = try await hosted(transport)
+      let session = ProjectSyncSession(model: model)
+      let tree = String(repeating: "c", count: 64)
+      let saved = sample(generation: 4, digest: tree)
+      let policy = offer(tree: tree)
+      let report = inspection(tree: tree, policy: policy)
+      let pending = sample(.pending, generation: 4, preview: "disabled", digest: tree)
+      transport.script(.projectSyncStatus, [try listing(saved), try listing(saved)])
+      transport.script(.projectInspect, [.result(try JSONValue(encoding: report))])
+      transport.script(.projectSyncStart, [.result(try JSONValue(encoding: pending))])
+      await session.refresh()
+      await session.reviewPreview(saved)
+      let request = try #require(transport.recorded(.projectInspect).first)
+      #expect(
+        try request.params.decode(ProjectInspect.Params.self) == .init(project: folder.path, savedID: id))
+      #expect(session.previewReview == saved && session.inspection == report)
+      await session.confirmPreview()
+      #expect(transport.recorded(.projectSyncStart).isEmpty)
+      session.acceptedPreviewTerms = true
+      await session.confirmPreview()
+      await session.confirmPreview()
+      let starts = try transport.recorded(.projectSyncStart).map {
+        try $0.params.decode(ProjectSyncStart.Params.self)
+      }
+      #expect(
+        starts == [
+          .init(
+            project: folder.path, preview: true, consentProjectID: id, reviewedTreeSha256: tree,
+            previewPolicy: policy)
+        ])
+      #expect(session.inspection == nil && session.previewReview == nil && session.projects == [pending])
+      #expect(transport.recorded(.deploymentSubmit).isEmpty)
+      await model.disconnect()
+    }
+
+    @Test func expiredOrMismatchedOffersCannotUseStarterConsent() async throws {
+      let transport = ScriptedTransport()
+      let model = try await hosted(transport)
+      let session = ProjectSyncSession(model: model)
+      let tree = String(repeating: "d", count: 64)
+      let saved = sample(digest: tree)
+      for report in [
+        inspection(tree: tree), inspection(tree: tree, policy: offer(tree: tree, terms: "other")),
+        inspection(tree: tree, policy: offer(tree: tree, expiry: "2000-01-01T00:00:00Z")),
+        inspection(tree: tree, policy: offer(tree: tree, edits: ["another/file"])),
+        inspection(tree: tree, policy: offer(tree: ProjectPreviewPolicy.starterTree)),
+        inspection(policy: offer(tree: tree)),
+      ] {
+        transport.script(.projectSyncStatus, [try listing(saved)])
+        transport.script(.projectInspect, [.result(try JSONValue(encoding: report))])
+        await session.refresh()
+        await session.reviewPreview(saved)
+        #expect(session.failure != nil && session.previewReview == nil)
+        session.acceptedPreviewTerms = true
+        await session.confirmPreview()
+        #expect(transport.recorded(.projectSyncStart).isEmpty)
+      }
+      await model.disconnect()
+    }
+
+    @Test func disablingPreviewsRequestsBackupResumeAndExplicitPauseCanCancelIt() async throws {
+      let transport = ScriptedTransport()
+      let model = try await hosted(transport)
+      let session = ProjectSyncSession(model: model)
+      let ready = sample(generation: 2, preview: "ready")
+      let waiting = ProjectSyncReceipt(
+        id: id, project: folder.path, preview: true, phase: .stopping, generation: 2,
+        treeSha256: ready.treeSha256, previewState: "ready", message: "", resumeBackup: true)
+      let paused = sample(.stopping, generation: 2, preview: "ready")
+      transport.script(.projectSyncStatus, [try listing(ready)])
+      transport.script(.projectSyncDisablePreviews, [.result(try JSONValue(encoding: waiting))])
+      transport.script(.projectSyncStop, [.result(try JSONValue(encoding: paused))])
+      await session.refresh()
+      await session.disablePreviews(sample())
+      #expect(transport.recorded(.projectSyncDisablePreviews).isEmpty)
+      await session.disablePreviews(ready)
+      #expect(session.projects == [waiting] && !session.canDisablePreviews(waiting))
+      #expect(transport.recorded(.projectSyncDisablePreviews).first?.operationId != nil)
+      #expect(transport.recorded(.projectSyncStop).isEmpty)
+      #expect(ProjectSyncSummary.state(waiting).contains("resume backups"))
+      await session.stop(waiting)
+      #expect(session.projects == [paused] && transport.recorded(.projectSyncStop).count == 1)
+      #expect(transport.recorded(.projectSyncStart).isEmpty)
+      await model.disconnect()
+    }
+
+    @Test func menuOnlySummarizesStatusAndClearsLateReadsOnAccountChange() async throws {
+      let transport = ScriptedTransport()
+      let model = try await hosted(transport)
+      let session = ProjectSyncSession(model: model)
+      let saved = sample()
+      #expect(ProjectMenuStatus([]) == .empty)
+      #expect(ProjectMenuStatus([saved, receipt(.blocked)]) == .attention(1))
+      #expect(ProjectMenuStatus([receipt(.saved, preview: true)]) == .attention(1))
+      #expect(ProjectMenuStatus([receipt(.pending), receipt(.stopping)]) == .waiting(2))
+      #expect(ProjectMenuStatus([receipt(.stopped)]) == .paused(1))
+      transport.script(.projectSyncStatus, [try listing(saved), .hold])
+      await model.readProjectStatus()
+      #expect(model.currentProjectStatus == .saved(1))
+      #expect(!model.currentProjectStatus.text.contains(folder.path))
+      #expect(session.projects.isEmpty && transport.recorded(.projectLibraryList).isEmpty)
+      let lateRead = Task { await model.readProjectStatus() }
+      try await waitUntil("checking menu status") { transport.heldCount(.projectSyncStatus) == 1 }
+      model.projectSyncRequested = true
+      model.forgetWorkspace()
+      transport.release(.projectSyncStatus, with: try listing(saved))
+      await lateRead.value
+      #expect(model.currentProjectStatus == .unavailable && !model.projectSyncRequested)
+      await model.disconnect()
+    }
+
+    @Test func menuAndProjectCommandsRejectWrongHubRelayAndSignedOutAccounts() async throws {
+      let transport = ScriptedTransport()
+      let model = try await hosted(transport)
+      #expect(model.canOpenProjectSync)
+      model.accountSource = .host
+      await model.readProjectStatus()
+      #expect(!model.canOpenProjectSync && transport.recorded(.projectSyncStatus).isEmpty)
+      model.accountSource = .coordinator
+      let different = AccountStatus.Account(
+        id: "other", displayName: "Another", orgName: "Example", hubURL: "https://hub.b4.run")
+      model.applyAccountStatus(.init(state: .signedIn, account: different), loadStore: false)
+      let session = ProjectSyncSession(model: model)
+      await session.refresh()
+      await session.discover()
+      #expect(!model.canOpenProjectSync && transport.recorded(.projectSyncStatus).isEmpty)
+      #expect(transport.recorded(.projectLibraryList).isEmpty)
+      model.applyAccountStatus(.init(state: .signedOut))
+      await model.readProjectStatus()
+      #expect(!model.canOpenProjectSync && transport.recorded(.projectSyncStatus).isEmpty)
+      await model.disconnect()
+    }
+
+    @Test func changedSourceRequiresFreshInspectionBeforeTryingAgain() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = ProjectSyncSession(model: model)
+      try await chooseAndInspect(session, transport)
+      transport.script(.projectSyncStart, [.failure(WorkspaceError(.identityChanged, "private"))])
+      await session.start()
+      #expect(!session.canStart && session.inspection == nil && session.folder == folder)
+      await session.start()
+      #expect(transport.recorded(.projectSyncStart).count == 1)
+      await model.disconnect()
+    }
+
+    @Test(arguments: ["2090-01-01T00:00:00Z", "2090-01-01T00:00:00.125Z"])
+    func previewOfferCanExpireWhileReadingTheTerms(expiry: String) async throws {
+      let transport = ScriptedTransport()
+      let model = try await hosted(transport)
+      let session = ProjectSyncSession(model: model)
+      let tree = String(repeating: "c", count: 64)
+      let saved = sample(digest: tree)
+      let report = inspection(tree: tree, policy: offer(tree: tree, expiry: expiry))
+      transport.script(.projectSyncStatus, [try listing(saved)])
+      transport.script(.projectInspect, [.result(try JSONValue(encoding: report))])
+      await session.refresh()
+      await session.reviewPreview(saved)
+      session.acceptedPreviewTerms = true
+      #expect(session.canConfirmPreview)
+      model.now = { Date.distantFuture }
+      await session.confirmPreview()
+      #expect(session.failure != nil && session.previewReview == nil && session.inspection == nil)
+      #expect(!session.acceptedPreviewTerms && transport.recorded(.projectSyncStart).isEmpty)
+      await model.disconnect()
+    }
+
+    @Test func statusRetriesTransientErrorsAndUsageIsOnDemand() async throws {
+      let transport = ScriptedTransport()
+      let model = try await hosted(transport)
+      let session = ProjectSyncSession(model: model)
+      let report = ProjectUsageSummary(
+        projectCount: 2, projectLimit: 8, storedBytes: 650, storageLimitBytes: 4096, queuedJobs: 1,
+        inFlightJobs: 0, cleanupPending: 0)
+      transport.script(
+        .projectSyncStatus,
+        [.failure(WorkspaceError(.endpointUnavailable, "private")), try listing(sample())])
+      transport.script(.projectUsage, [.result(try JSONValue(encoding: report))])
+      await session.refresh()
+      #expect(session.failure?.contains("private") == false && session.retryStatus)
+      await session.refresh()
+      #expect(session.failure == nil && !session.retryStatus && session.projects == [sample()])
+      #expect(session.usage == nil && transport.recorded(.projectUsage).isEmpty)
+      await session.checkUsage()
+      #expect(session.usage == report && transport.recorded(.projectUsage).first?.operationId == nil)
+      session.close()
+      #expect(session.usage == nil)
       await model.disconnect()
     }
 
@@ -141,21 +509,21 @@
         ])
       transport.script(.projectSyncStatus, [try listing(saved), try listing(saved), try listing(ready)])
 
-      session.choose(folder)
+      try await chooseAndInspect(session, transport)
       session.preview = true
       await session.start()
       #expect(transport.recorded(.projectSyncStart).isEmpty)
-      session.choose(folder)
+      try await chooseAndInspect(session, transport)
       await session.start()
       let watching = try #require(session.projects.first)
       #expect(!session.canReviewPreview(watching))
       await session.refresh()
-      session.reviewPreview(saved)
+      await session.reviewPreview(saved)
       await session.confirmPreview()
       #expect(transport.recorded(.projectSyncStart).count == 1)
       session.acceptedPreviewTerms = true
       session.back()
-      session.reviewPreview(saved)
+      await session.reviewPreview(saved)
       #expect(!session.canConfirmPreview && !session.acceptedPreviewTerms)
       session.acceptedPreviewTerms = true
       await session.confirmPreview()
@@ -164,7 +532,8 @@
       let starts = try calls.map { try $0.params.decode(ProjectSyncStart.Params.self) }
       #expect(
         starts == [
-          .init(project: folder.path), .init(project: folder.path, preview: true, consentProjectID: id),
+          .init(project: folder.path, reviewedTreeSha256: ProjectPreviewPolicy.starterTree),
+          .init(project: folder.path, preview: true, consentProjectID: id),
         ])
       #expect(calls.allSatisfy { $0.operationId != nil })
       #expect(session.previewReview == nil && !session.acceptedPreviewTerms && session.projects == [pending])
@@ -183,7 +552,7 @@
       let session = ProjectSyncSession(model: model)
       let saved = sample()
       for other in [
-        sample(.pending), sample(.stopped), sample(generation: 2), sample(preview: "queued"),
+        sample(.pending), sample(.stopped), sample(generation: 0), sample(preview: "queued"),
         sample(digest: "invalid"),
       ] {
         transport.script(.projectSyncStatus, [try listing(other)])
@@ -193,7 +562,7 @@
       for replacement in [sample(projectID: UUID()), sample(digest: String(repeating: "b", count: 64))] {
         transport.script(.projectSyncStatus, [try listing(saved), try listing(replacement)])
         await session.refresh()
-        session.reviewPreview(saved)
+        await session.reviewPreview(saved)
         session.acceptedPreviewTerms = true
         await session.confirmPreview()
         #expect(session.failure != nil && session.projects == [replacement])
@@ -201,7 +570,7 @@
       }
       transport.script(.projectSyncStatus, [try listing(saved), .hold])
       await session.refresh()
-      session.reviewPreview(saved)
+      await session.reviewPreview(saved)
       session.acceptedPreviewTerms = true
       let review = Task { await session.confirmPreview() }
       try await waitUntil("re-checking the backup") { transport.heldCount(.projectSyncStatus) == 1 }
@@ -222,12 +591,12 @@
         transport.script(.projectSyncStatus, [try listing(saved), try listing(saved)])
         transport.script(.projectSyncStart, [.failure(WorkspaceError(code, "sensitive context"))])
         await session.refresh()
-        session.reviewPreview(saved)
+        await session.reviewPreview(saved)
         session.acceptedPreviewTerms = true
         await session.confirmPreview()
         #expect(session.failure == HostedProjectGuide.previewFailure(code))
         #expect(session.failure?.contains("sensitive") == false && session.projects == [saved])
-        session.reviewPreview(saved)
+        await session.reviewPreview(saved)
         #expect(session.previewReview == nil && !session.acceptedPreviewTerms)
       }
       let observed = sample(generation: 2, preview: "unconfirmed")
@@ -250,7 +619,7 @@
       let saved = sample()
       writer.script(.projectSyncStatus, [try listing(saved)])
       await source.refresh()
-      source.reviewPreview(saved)
+      await source.reviewPreview(saved)
       source.acceptedPreviewTerms = true
       #expect(source.canConfirmPreview)
       let latest = ProjectRevisionSummary(
@@ -271,7 +640,7 @@
       recovery.restoreParent = URL(filePath: "/work")
       await recovery.restore()
       #expect(recovery.restored == copy && source.restored == nil)
-      recovery.reviewPreview(saved)
+      await recovery.reviewPreview(saved)
       #expect(!recovery.canConfirmPreview && recovery.previewReview == nil)
       #expect(source.canConfirmPreview && source.projects == [saved])
       #expect(reader.recorded(.projectSyncHandoff).isEmpty && reader.recorded(.projectSyncStart).isEmpty)
@@ -292,6 +661,8 @@
         HostedProjectGuide.limits.contains("30 minutes") && HostedProjectGuide.limits.contains("45-minute"))
       #expect(HostedProjectGuide.cost.contains("US$0.30"))
       #expect(HostedProjectGuide.cost.contains("Pausing ends"))
+      #expect(HostedProjectGuide.automaticStop.contains("other file"))
+      #expect(HostedProjectGuide.automaticStop.contains("expiry"))
       #expect(HostedProjectGuide.nextStep(sample(preview: "failed")).contains("History"))
     }
 
@@ -441,7 +812,7 @@
       #expect(transport.recorded(.projectSyncStart).isEmpty)
       session.choose(URL(filePath: "/work/another"))
       session.preview = true
-      session.choose(folder)
+      try await chooseAndInspect(session, transport)
       #expect(!session.preview)
       let first = receipt(.watching)
       transport.script(.projectSyncStart, [.result(try JSONValue(encoding: first))])
@@ -458,7 +829,7 @@
       let transport = ScriptedTransport()
       let model = try await connected(transport)
       let session = ProjectSyncSession(model: model)
-      session.choose(folder)
+      try await chooseAndInspect(session, transport)
       session.preview = true
       let first = receipt(.watching, preview: true)
       transport.script(.projectSyncStart, [.result(try JSONValue(encoding: first))])
@@ -488,7 +859,7 @@
       let transport = ScriptedTransport()
       let model = try await connected(transport)
       let session = ProjectSyncSession(model: model)
-      session.choose(folder)
+      try await chooseAndInspect(session, transport)
       transport.script(
         .projectSyncStart,
         [
@@ -526,7 +897,7 @@
       let transport = ScriptedTransport()
       let model = try await connected(transport)
       let session = ProjectSyncSession(model: model)
-      session.choose(folder)
+      try await chooseAndInspect(session, transport)
       transport.script(.projectSyncStart, [.hold])
       let task = Task { await session.start() }
       try await waitUntil("sync approval") { transport.heldCount(.projectSyncStart) == 1 }

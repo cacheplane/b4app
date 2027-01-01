@@ -75,6 +75,61 @@ actor ProjectWatcher {
     return .init(projects: records.values.map(\.receipt).sorted { $0.project < $1.project })
   }
 
+  func library(create: Bool) throws -> ProjectLibraryListing {
+    try check()
+    return try ProjectLibrary.list(create: create)
+  }
+
+  func usage() async throws -> ProjectUsageSummary {
+    try await readBackup { try await $0.projectUsage() }
+  }
+
+  private func review(
+    _ id: UUID, root: ProjectSourceRoot, snapshot: ProjectSourceRoot.Snapshot
+  ) async throws -> ProjectPreviewOffer {
+    guard hubURL == "https://hub.test.b4.run", let record = records[id], record.root == root,
+      record.tree == snapshot.tree, record.generation > 0, !record.preview, record.phase == .saved,
+      record.previewState == "disabled", record.pending == nil, record.unresolved == nil,
+      record.released != true
+    else { throw Self.conflict }
+    let inspection = snapshot.inspection(project: root.path)
+    guard inspection.canPreview else { throw Self.conflict }
+    let offer: ProjectPreviewOffer
+    do {
+      offer = try await readBackup { try await $0.projectOffer(id) }
+    } catch let error as WorkspaceError where error.code == .notFound {
+      throw WorkspaceError(.notFound, "No current preview offer matches this saved project.")
+    }
+    let policy = try offer.policy(for: id, at: Date())
+    guard policy.treeSha256 == snapshot.tree, Set(policy.editable).isSubset(of: inspection.edits),
+      try await root.matches(snapshot.fingerprint), records[id] == record
+    else { throw Self.conflict }
+    try check()
+    return offer
+  }
+
+  func inspect(_ request: ProjectInspect.Params) async throws -> ProjectInspection {
+    try check()
+    let root = try ProjectSourceRoot(path: request.project)
+    try journal.validateLocation(root)
+    let snapshot: ProjectSourceRoot.Snapshot
+    do {
+      snapshot = try await root.capture()
+    } catch {
+      try check()
+      return .init(
+        project: root.path,
+        issues: [
+          "Use a standalone npm ESM project with b4.config.ts, src/app, package.json and a version 3 package-lock.json.",
+          ProjectSourceRoot.unsafe.message,
+        ])
+    }
+    try check()
+    guard let id = request.savedID else { return snapshot.inspection(project: root.path) }
+    let offer = try await review(id, root: root, snapshot: snapshot)
+    return snapshot.inspection(project: root.path, policy: try offer.policy(for: id, at: Date()))
+  }
+
   func start(_ request: ProjectSyncStart.Params) async throws -> ProjectSyncReceipt {
     try check()
     guard !confirming else { throw Self.active }
@@ -83,42 +138,86 @@ actor ProjectWatcher {
     let root = try ProjectSourceRoot(path: request.project)
     try journal.validateLocation(root)
     let old = records.values.first { $0.root.sameFolder(root) }
-    guard old?.released != true else { throw Self.conflict }
+    guard old?.released != true, request.previewPolicy == nil || request.consentProjectID != nil else {
+      throw Self.conflict
+    }
+    if let reviewed = request.reviewedTreeSha256 {
+      guard try await root.capture().tree == reviewed else { throw Self.conflict }
+      try check()
+    }
     if let expected = request.consentProjectID {
       guard request.preview, HubURL.hostedOrigin(hubURL) != nil, let old, old.id == expected,
-        old.root == root, old.phase == .saved, !old.preview, old.generation == 1,
+        old.root == root, old.phase == .saved, !old.preview, old.generation > 0,
         old.previewState == "disabled", old.pending == nil, old.unresolved == nil, let tree = old.tree
       else { throw Self.conflict }
-      let reason = """
-        Allow automatic private LangSmith previews of \(root.path) in the US b4run workspace?
-        The reviewed Release Notes starter and changes to src/app/release-notes/index.ts may be sent.
-        Up to two submissions in the current 45-minute window, up to 30 minutes each.
-        Estimated reservation up to US$0.30. No publishing or model credentials.
-        """
+      let offer: ProjectPreviewOffer?
+      let reason: String
+      if let policy = request.previewPolicy {
+        guard request.reviewedTreeSha256 == tree else { throw Self.conflict }
+        let fresh = try await review(expected, root: root, snapshot: root.capture())
+        guard try fresh.policy(for: expected, at: Date()) == policy else { throw Self.conflict }
+        offer = fresh
+        reason = """
+          Allow automatic private LangSmith previews of \(root.path) in the US b4run workspace?
+          Reviewed revision \(old.generation) · \(tree)
+          Only these entries can change: \(policy.editable.joined(separator: ", "))
+          Up to \(policy.maxSubmissions) submissions, up to 30 minutes each. Window closes \(policy.expiresAt).
+          Estimated reservation up to US$0.\(policy.maxCents). No publishing or model credentials.
+          """
+      } else {
+        guard old.generation == 1, tree == ProjectPreviewPolicy.starterTree else {
+          throw WorkspaceError(
+            .unsupportedCapability, "Inspect the saved project and confirm its specific preview offer.")
+        }
+        offer = nil
+        reason = """
+          Allow automatic private LangSmith previews of \(root.path) in the US b4run workspace?
+          The reviewed Release Notes starter and changes to src/app/release-notes/index.ts may be sent.
+          Up to two submissions in the current 45-minute window, up to 30 minutes each.
+          Estimated reservation up to US$0.30. No publishing or model credentials.
+          """
+      }
       guard await approve(reason) else {
         throw WorkspaceError(.authRequired, "Private previews were not approved.")
       }
       try check()
       let snapshot = try await root.capture()
       try check()
-      guard records[expected] == old, snapshot.tree == tree, snapshot.policy == old.policy else {
+      guard records[expected] == old, snapshot.tree == tree, offer != nil || snapshot.policy == old.policy
+      else {
         throw Self.conflict
       }
       let api = try await client()
       try check()
-      guard records[expected] == old else { throw Self.conflict }
+      guard try await root.matches(snapshot.fingerprint), records[expected] == old else {
+        throw Self.conflict
+      }
+      try check()
+      if let offer {
+        guard try offer.policy(for: expected, at: Date()) == request.previewPolicy else {
+          throw Self.conflict
+        }
+      }
       do {
-        try await api.consentProject(expected, tree: tree)
+        if let offer {
+          try await api.consentProject(expected, offer: offer)
+        } else {
+          try await api.consentProject(expected, tree: tree)
+        }
       } catch let error as HubError where error.status == 0 || error.status >= 500 {
         throw WorkspaceError(
           .endpointUnavailable, "Cannot confirm beta approval. Try the same project again.")
       } catch {
         throw WorkspaceError(
-          .unsupportedCapability, "Check that the reviewed starter and beta window are still eligible.")
+          .unsupportedCapability, "Check that the reviewed project and beta window are still eligible.")
       }
       try check()
       guard records[expected] == old else { throw Self.conflict }
-      var record = Record(id: expected, root: root, preview: true, policy: old.policy)
+      var record = Record(id: expected, root: root, preview: true, policy: snapshot.policy)
+      let editable = offer?.editable ?? ["src/app/release-notes/index.ts"]
+      record.approvedFiles = editable
+      record.frozenTree = try snapshot.frozenTree(editable: editable)
+      record.previewDeadline = offer?.deadline
       record.writerGeneration = old.writerGeneration
       record.generation = old.generation
       record.tree = tree
@@ -135,6 +234,9 @@ actor ProjectWatcher {
         throw Self.active
       }
       return old.receipt
+    }
+    guard !request.preview || hubURL != "https://hub.test.b4.run" else {
+      throw WorkspaceError(.authRequired, "Save a backup first, then review the project offer.")
     }
     let running = records.values.filter { $0.phase != .stopped }
     guard !running.contains(where: { root.overlaps($0.root.path) }) else { throw Self.active }
@@ -160,6 +262,9 @@ actor ProjectWatcher {
       throw ProjectSourceRoot.unsafe
     }
     try check()
+    guard request.reviewedTreeSha256 == nil || request.reviewedTreeSha256 == snapshot.tree else {
+      throw Self.conflict
+    }
     if request.preview {
       let reason = """
         Also allow automatic private LangSmith previews for \(root.path)?
@@ -184,15 +289,41 @@ actor ProjectWatcher {
     return record.receipt
   }
 
-  func stop(_ id: UUID) throws -> ProjectSyncReceipt {
+  func disablePreviews(_ id: UUID) throws -> ProjectSyncReceipt {
+    try check()
+    guard let record = records[id], record.preview, record.phase != .stopped,
+      record.phase != .stopping || record.resumeBackup == true
+    else { throw Self.conflict }
+    return try stop(id, resumeBackup: true)
+  }
+
+  func stop(_ id: UUID, resumeBackup: Bool = false) throws -> ProjectSyncReceipt {
     try check()
     guard var current = records[id] else { throw WorkspaceError(.notFound, "Unknown project sync ID.") }
-    if current.phase == .stopped || current.phase == .stopping { return current.receipt }
+    if current.phase == .stopped { return current.receipt }
+    // A rejected first plan created no head. Asking the full account to create
+    // one just to pause would strand this Mac in .stopping indefinitely.
+    if !resumeBackup, current.firstPlanOverQuota == true, current.generation == 0,
+      current.pending?.dispatched == false, current.unresolved == nil, current.pauseID == nil
+    {
+      current.phase = .stopped
+      current.pending = nil
+      current.firstPlanOverQuota = nil
+      current.message = "Sync stopped before the first upload. Check storage and project limits."
+      try save(current)
+      workers.removeValue(forKey: id)?.cancel()
+      return current.receipt
+    }
+    if current.phase == .stopping && (current.resumeBackup == true) == resumeBackup { return current.receipt }
+    current.resumeBackup = resumeBackup ? true : nil
     current.phase = .stopping
-    current.pauseID = UUID()
+    current.pauseID = current.pauseID ?? UUID()
     current.pending = nil
     current.unresolved = nil
-    current.message = "Local sync stopped. Waiting for the Hub to confirm pause. Existing deployments remain."
+    current.message =
+      resumeBackup
+      ? "Turning off automatic previews. Backup will resume after the Hub confirms."
+      : "Local sync stopped. Waiting for the Hub to confirm pause. Existing deployments remain."
     try save(current)
     schedule(id)
     return current.receipt
@@ -225,6 +356,17 @@ actor ProjectWatcher {
               throw Self.conflict
             }
             try record.observe(head)
+            if record.resumeBackup == true {
+              var backup = Record(id: id, root: record.root, preview: false, policy: record.policy)
+              backup.writerGeneration = record.writerGeneration
+              backup.generation = record.generation
+              backup.phase = .watching
+              backup.message = "Automatic previews are off. Resuming backup."
+              try save(backup)
+              saved = nil
+              last = nil
+              continue
+            }
             record.message = "Sync paused at the Hub. Existing deployments remain."
           } catch let error as HubError where error.status == 403 || error.status == 409 {
             // A lost release reply may leave a journal that can never pause.
@@ -240,8 +382,13 @@ actor ProjectWatcher {
             record.message = "Local sync stopped. Writer permission changed. Check the current writer."
           }
           record.phase = .stopped
+          record.resumeBackup = nil
           record.pauseID = nil
           try save(record)
+          return
+        }
+        if let deadline = record.previewDeadline, deadline <= Date() {
+          _ = try disablePreviews(id)
           return
         }
         if record.phase == .saved, let saved, nextStatus > .now, try await record.root.matches(saved) {
@@ -250,6 +397,12 @@ actor ProjectWatcher {
         }
         let source = try await record.root.capture()
         try check()
+        if let editable = record.approvedFiles,
+          (try? source.frozenTree(editable: editable)) != record.frozenTree
+        {
+          _ = try disablePreviews(id)
+          return
+        }
         guard !record.preview || source.policy == record.policy else {
           throw Self.policyChanged
         }
@@ -304,7 +457,16 @@ actor ProjectWatcher {
         if record.phase != .stopping {
           if let failure = error as? HubError {
             let transient = failure.status == 0 || failure.status >= 500 || failure.status == 429
-            if failure.status == 409, record.unresolved != nil {
+            if failure.status == 403, failure.code == "account_suspended" {
+              record.phase = .blocked
+              record.message = "This Hub account is suspended. Sync retries when access returns."
+            } else if failure.status == 409, failure.code == "project_quota" {
+              if record.generation == 0, record.pending?.dispatched == false, record.unresolved == nil {
+                record.firstPlanOverQuota = true
+              }
+              record.phase = .blocked
+              record.message = "Backup limit reached. Check project count and storage in project usage."
+            } else if failure.status == 409, record.unresolved != nil {
               record.phase = .pending
               record.message = "Checking whether an earlier save reached the Hub."
             } else {
@@ -375,7 +537,9 @@ actor ProjectWatcher {
     guard try await record.root.matches(source.fingerprint) else { throw ProjectSourceRoot.changed }
     let writer = try await client()
     try check()
+    guard record.previewDeadline.map({ $0 > Date() }) ?? true else { throw Self.policyChanged }
     record.pending?.dispatched = true
+    record.firstPlanOverQuota = nil
     record.message = "Sending the source snapshot."
     try save(record)
     let head = try await writer.commitProject(record.id, manifest: manifest)

@@ -9,6 +9,18 @@ report `apiKey` on reads and `apikey` in update notifications. No account
 identifier is available for keys. The minimum version is unchanged.
 See [setup and limitations](reference.md#codex-authentication-and-billing).
 
+## Project library and reviewed previews (2026-12-31)
+
+Upgrade the app, CLI and coordinator together for local discovery, review,
+preview settings and usage. General previews require the project companion's
+[new routes](../Preview/hub/API.md), Hub migration 0029 or later for user and
+organization suspension, the updated project schema, worker and a separate
+`b4run-us-project-v2` grant. The starter's v1 approval remains available.
+Older companions lack usage and project offers. Local inspection requires
+no new phone protocol. Automatic previews support private standalone npm
+ESM, lockfile v3, Node 24, CLI 0.15.18 or 0.15.19, reviewed private auth and
+up to 32 static TypeScript agent entry routes. See [supported projects](../Preview/PROJECTS.md).
+
 ## Project source recovery (2026-12-28)
 
 The Mac and CLI require the companion's [backup read routes](../Preview/hub/API.md)

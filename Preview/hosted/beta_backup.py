@@ -416,13 +416,13 @@ def _cluster():
         shutil.rmtree(root)
 
 
-def _record(path):
+def _record(path, *, limit=16384):
     info = path.lstat()
     require(
         stat.S_ISREG(info.st_mode)
         and info.st_uid == os.geteuid()
         and info.st_nlink == 1
-        and info.st_size <= 16384
+        and info.st_size <= limit
         and info.st_mode & 0o077 == 0,
         "Use private run records",
     )

@@ -8,7 +8,7 @@ import { fileLimit, readRegular, stageLimit } from './io.mjs'
 const sourceLimit = 8 * 1024 ** 2
 const roots = new Set(['package.json', 'package-lock.json', 'b4.config.ts', 'tsconfig.json', 'AGENTS.md'])
 const allowed = /^(?:src|test|tests)\/.+\.(?:[cm]?[jt]s|[jt]sx|json|md|txt)$/
-const forbidden = /^(?:\.|(?:node_modules|workspace|dist|build|coverage|logs?|cache|credentials?|secrets?|keys?)(?:\.|$)|(?:package|package-lock)\.json$)/i
+const forbidden = /^(?:\.|(?:node_modules|workspace|dist|build|coverage|logs?|cache|credentials?|secrets?|keys?)(?:\.|$)|(?:package|package-lock|npm-shrinkwrap)\.json$)/i
 const generated = /^(?:langgraph\.json|\.b4\/build\/[\w.-]+\.ts|\.b4\/routes\/.+\/tools\.json)$/
 
 function check(valid) {
@@ -20,6 +20,13 @@ function safe(path) {
   for (const part of path.split('/')) {
     check(part.length && part.length <= 255 && part !== '..' && part !== '.' && !/^ |[. ]$/.test(part))
   }
+}
+
+// Apply the same path policy at operator review and before sandboxing.
+export function checkSourcePath(path) {
+  safe(path)
+  check(roots.has(path) || (allowed.test(path) &&
+    path.split('/').every((part) => !forbidden.test(part))))
 }
 
 const hash = data => createHash('sha256').update(data).digest('hex')
@@ -53,7 +60,8 @@ export async function capture(source) {
         check(dir || ['src', 'test', 'tests'].includes(path))
         await visit(path + '/')
       } else {
-        check(files.size < 1000 && entry.isFile() && (roots.has(path) || allowed.test(path)))
+        check(files.size < 1000 && entry.isFile())
+        checkSourcePath(path)
         const data = await readRegular(join(source, path))
         bytes += data.length
         check(bytes <= sourceLimit)
