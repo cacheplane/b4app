@@ -137,6 +137,7 @@ struct AccountNotices: View {
     enum Kind: String {
       case link = "link-note"
       case host = "host-note"
+      case hub = "hub-note"
       case logOutFailure = "logout-failure"
       case version = "version-note"
     }
@@ -156,6 +157,9 @@ struct AccountNotices: View {
     }
     if let note = model.hostNote {
       notices.append(Notice(kind: .host, text: note, actionTitle: model.hostActionTitle))
+    }
+    if let refusal = model.hubRefusal, model.link == .ready {
+      notices.append(Notice(kind: .hub, text: HubRefusalCopy.footer(refusal)))
     }
     if let failure = model.logOutFailure {
       notices.append(Notice(kind: .logOutFailure, text: failure, actionTitle: "OK"))
@@ -179,6 +183,7 @@ struct AccountNotices: View {
     switch kind {
     case .link: model.connect()
     case .host: if let action = model.hostAction { Task { await action() } }
+    case .hub: break
     case .logOutFailure: model.dismissLogOutFailure()
     case .version: if let restart = model.restartCoordinator { Task { await restart() } }
     }

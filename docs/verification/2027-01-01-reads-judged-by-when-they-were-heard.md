@@ -1,4 +1,4 @@
-## 2027-01-01: Reads judged by when their items were heard, not yet built or run
+## 2027-01-01: Reads judged by when their items were heard, built and tested on CI only
 
 A late `thread.read` or page of history no longer puts an older item over one heard on the same connection since the thread was opened (D-444 lists the limits), and a read counts as stale when something newer stood over it. Decision: [D-444](../decisions/D-444-reads-judged-by-when-they-were-heard.md).
 
@@ -10,7 +10,7 @@ A late `thread.read` or page of history no longer puts an older item over one he
 
 ### CI
 
-Not yet run.
+Run 53209002055, on `ed7aa5f7` (before main was merged in again): the Swift package tests passed, 3836 tests in 356 suites in the largest process, with `LiveRowsTests`, `RequestAnswerTests`, `LinkReconnectTests` and `EventGapTests` among them, and both app builds passed. The iOS layout tests had not finished when this was written. Nothing was built or run on a Mac by hand, and no test was seen to fail before its change.
 
 ### Which tests fail on the old code, by reading
 
