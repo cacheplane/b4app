@@ -10,20 +10,23 @@ struct MarkdownText: View, Equatable {
   let document: MarkdownDocument
   /// The reply is still arriving: an open fence may yet close, so it offers no Copy.
   var streaming = false
+  /// The thread whose `RenderWork` its blocks count in; empty counts nothing.
+  var thread = ""
 
-  init(document: MarkdownDocument, streaming: Bool = false) {
+  init(document: MarkdownDocument, streaming: Bool = false, thread: String = "") {
     self.document = document
     self.streaming = streaming
+    self.thread = thread
   }
 
   /// For a caller with settled text: the text parsed whole.
-  init(text: String, streaming: Bool = false) {
-    self.init(document: MarkdownParser.parse(text), streaming: streaming)
+  init(text: String, streaming: Bool = false, thread: String = "") {
+    self.init(document: MarkdownParser.parse(text), streaming: streaming, thread: thread)
   }
 
   var body: some View {
     if !document.blocks.isEmpty {
-      MarkdownBlocksView(blocks: document.blocks, streaming: streaming)
+      MarkdownBlocksView(blocks: document.blocks, streaming: streaming, thread: thread)
         .foregroundStyle(LLA.Color.ink)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -34,11 +37,12 @@ struct MarkdownText: View, Equatable {
 private struct MarkdownBlocksView: View {
   let blocks: [MarkdownBlock]
   let streaming: Bool
+  let thread: String
 
   var body: some View {
     VStack(alignment: .leading, spacing: LLA.Space.m) {
       ForEach(blocks) { block in
-        MarkdownBlockView(block: block, streaming: streaming).equatable()
+        MarkdownBlockView(block: block, streaming: streaming, thread: thread).equatable()
       }
     }
   }
@@ -48,8 +52,10 @@ private struct MarkdownBlocksView: View {
 struct MarkdownBlockView: View, Equatable {
   let block: MarkdownBlock
   let streaming: Bool
+  var thread: String = ""
 
   var body: some View {
+    let _ = RenderWork.note(.blockBodies, in: thread)
     switch block.kind {
     case .paragraph(let source):
       InlineText(source: source)
@@ -72,12 +78,12 @@ struct MarkdownBlockView: View, Equatable {
       HStack(alignment: .top, spacing: LLA.Space.m) {
         Rectangle().fill(LLA.Color.rule).frame(width: 2)
           .accessibilityHidden(true)
-        MarkdownBlocksView(blocks: blocks, streaming: streaming)
+        MarkdownBlocksView(blocks: blocks, streaming: streaming, thread: thread)
           .foregroundStyle(LLA.Color.muted)
       }
       .fixedSize(horizontal: false, vertical: true)
     case .list(let list):
-      MarkdownListView(list: list, streaming: streaming)
+      MarkdownListView(list: list, streaming: streaming, thread: thread)
     case .table(let table):
       MarkdownTableView(table: table)
     }
@@ -98,6 +104,7 @@ struct MarkdownBlockView: View, Equatable {
 private struct MarkdownListView: View {
   let list: MarkdownList
   let streaming: Bool
+  let thread: String
 
   var body: some View {
     VStack(alignment: .leading, spacing: LLA.Space.s) {
@@ -114,7 +121,7 @@ private struct MarkdownListView: View {
           .font(LLAFont.body)
           .monospacedDigit()
           .frame(minWidth: LLA.Space.xl, alignment: .trailing)
-          MarkdownBlocksView(blocks: item.blocks, streaming: streaming)
+          MarkdownBlocksView(blocks: item.blocks, streaming: streaming, thread: thread)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
       }

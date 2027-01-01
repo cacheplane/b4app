@@ -27,7 +27,7 @@ struct StepRowView: View {
   @ViewBuilder private var content: some View {
     switch row.kind {
     case .message:
-      MarkdownText(document: streams.document(for: row.item), streaming: false)
+      MarkdownText(document: streams.document(for: row.item), streaming: false, thread: row.item.threadId)
         .padding(.vertical, LLA.Space.s)
     case .plan:
       if let display = TaskListDisplay(item: row.item) {

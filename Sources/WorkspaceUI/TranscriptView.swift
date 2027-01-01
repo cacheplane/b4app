@@ -860,7 +860,8 @@ struct TranscriptRow: View {
         // The parser drops blank lines at either end, so nothing is trimmed here.
         MarkdownText(
           document: streams.document(for: item),
-          streaming: item.nativeItemId.map(streams.isStreaming) ?? false
+          streaming: item.nativeItemId.map(streams.isStreaming) ?? false,
+          thread: item.threadId
         )
         .equatable()
         if let note = Self.note(for: item) { Text(note).llaCaption() }

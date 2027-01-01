@@ -1,4 +1,5 @@
 #if DEBUG
+  import StreamingMarkdown
   import SwiftUI
   import Testing
   import WorkspaceProtocol
@@ -86,6 +87,23 @@
         #expect(projections > 0)
         // Four turns of a message, a line and a reply.
         #expect(counts[.rowsDrawn] == 12 * projections)
+      }
+
+      @Test func everyNestedBlockCountsItsBody() {
+        func bodies(_ text: String, thread: String) -> Int {
+          let host = NSHostingView(
+            rootView: MarkdownText(document: MarkdownParser.parse(text), thread: thread).frame(width: 420))
+          host.layoutSubtreeIfNeeded()
+          return RenderWork.counts(of: thread)[.blockBodies] ?? 0
+        }
+        let id = UUID().uuidString
+        let plain = bodies("One.", thread: "plain-\(id)")
+        #expect(plain > 0)
+        // A quote and its paragraph; a list, its paragraph, the list in it and that one's paragraph.
+        #expect(bodies("> One.", thread: "quote-\(id)") >= 2 * plain)
+        #expect(bodies("- One\n  - Two", thread: "list-\(id)") >= 4 * plain)
+        _ = bodies("One.", thread: "")
+        #expect(RenderWork.counts(of: "") == [:])
       }
     #endif
   }
