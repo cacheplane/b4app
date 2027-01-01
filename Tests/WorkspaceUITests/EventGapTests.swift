@@ -37,9 +37,9 @@ private func snapshot(
   model.threads.first { $0.id == id }?.title
 }
 
-private func turn(_ status: TurnStatus) -> Turn {
+private func turn(_ status: TurnStatus, _ id: String = "u1", of threadId: String = "t1") -> Turn {
   Turn(
-    id: "u1", threadId: "t1", operationId: "op-u1", status: status, submission: .acknowledged,
+    id: id, threadId: threadId, operationId: "op-\(id)", status: status, submission: .acknowledged,
     outcome: status == .terminal ? .completed : nil, createdAt: "2026-12-31T10:00:00Z",
     updatedAt: "2026-12-31T10:00:00Z")
 }
@@ -48,6 +48,29 @@ private func turnEvent(_ kind: EventKind, _ status: TurnStatus) throws -> Adapte
   AdapterEvent(
     kind: kind, connectionId: "c1", threadId: "t1", turnId: "u1",
     payload: ["turn": try JSONValue(encoding: turn(status))])
+}
+
+/// Text of `t2`'s reply, which is in no snapshot.
+private func delta(_ itemId: String) -> AdapterEvent {
+  AdapterEvent(
+    kind: .messageDelta, connectionId: "c1", threadId: "t2", nativeIds: ["itemId": itemId],
+    payload: ["delta": "x"])
+}
+
+/// A connected model with `t2` open and its turn `u2` running, so that its text streams; `t1` is not open.
+@MainActor private func reading(
+  _ transport: ScriptedTransport, connections: [Connection] = []
+) async throws -> WorkspaceModel {
+  let open = thread("t2", "open")
+  transport.set(connections: connections, threads: [thread("t1", "start"), open])
+  transport.setRead(
+    ThreadRead.Result(thread: open, turns: [turn(.running, "u2", of: "t2")], items: [], requests: []))
+  let model = WorkspaceModel(transportProvider: { transport })
+  model.connect()
+  try #require(await model.settledLink() == .ready)
+  await model.openThread(id: "t2")
+  try #require(model.detail?.activeTurn?.id == "u2")
+  return model
 }
 
 /// A hole in the event stream: one fresh snapshot, and live events go on. (A `usage.read` is the last
@@ -224,20 +247,143 @@ private func turnEvent(_ kind: EventKind, _ status: TurnStatus) throws -> Adapte
   }
 
   /// The coordinator writes answers and events from two tasks, so an answer can overtake events its
-  /// snapshot already counts. The cursor follows the stream, never the snapshot.
+  /// snapshot already counts. The cursor follows the stream, never the snapshot, and the text in them shows.
   @Test func anEventTheSnapshotOvertookIsStillApplied() async throws {
     let transport = ScriptedTransport()
-    let model = try await connected(transport)
+    let model = try await reading(transport)
+    transport.script(.eventsSnapshot, [.hold])
+    transport.lose()
+    transport.emit(try .threadUpdated(thread("t1", "one")))  // 2
+    try await waitUntil("the repair asks") { transport.heldCount(.eventsSnapshot) == 1 }
+    transport.emit(delta("i1"))  // 3
+    transport.release(
+      .eventsSnapshot,
+      with: try snapshot(
+        at: 4, [thread("t1", "one"), thread("t2", "open")], active: [turn(.running, "u2", of: "t2")]))
+    try await waitUntil("the repair ran") { transport.calls(.usageRead).count == 2 }
+    try await waitUntil("the held event") { model.streams.isStreaming("i1") }
+    transport.emit(delta("i2"))  // 4
+    try await waitUntil("the event it overtook") { model.streams.isStreaming("i2") }
+    await model.disconnect()
+  }
+
+  /// A turn runs, its end is lost, and nothing comes after it: only the repair's snapshot says that the turn
+  /// ended. What the repair held of the turn is older, and no later event would mend it.
+  @Test func aHeldEventDoesNotUndoTheSnapshot() async throws {
+    let transport = ScriptedTransport()
+    let model = try await reading(transport)
+    transport.script(.eventsSnapshot, [.hold])
+    transport.lose()
+    transport.emit(try turnEvent(.turnAcknowledged, .running))  // 2
+    try await waitUntil("the repair asks") { transport.heldCount(.eventsSnapshot) == 1 }
+    // Event 2 may have been applied before the hold. This one is surely held.
+    transport.emit(try turnEvent(.turnStateChanged, .running))  // 3
+    transport.emit(delta("i1"))  // 4
+    transport.lose()  // 5, the turn's end
+    transport.release(
+      .eventsSnapshot,
+      with: try snapshot(
+        at: 5, [thread("t1", "start"), thread("t2", "open")], active: [turn(.running, "u2", of: "t2")]))
+    // The text came last, so once it shows the turn's events have been applied.
+    try await waitUntil("the held text") { model.streams.isStreaming("i1") }
+    #expect(model.activeTurns["t1"] == nil)
+    try await waitUntil("the repair ran") { transport.calls(.usageRead).count == 2 }
+    #expect(model.activeTurns["t1"] == nil)
+    #expect(model.activeTurns["t2"]?.id == "u2")
+    #expect(transport.calls(.eventsSnapshot).count == 2)
+    await model.disconnect()
+  }
+
+  /// The same with nothing held: the answer overtook the events on the socket.
+  @Test func anOvertakenEventDoesNotUndoTheSnapshot() async throws {
+    let transport = ScriptedTransport()
+    let model = try await reading(transport)
+    transport.script(
+      .eventsSnapshot,
+      [
+        try snapshot(
+          at: 5, [thread("t1", "one"), thread("t2", "open")], active: [turn(.running, "u2", of: "t2")])
+      ])
+    transport.lose()
+    transport.emit(try .threadUpdated(thread("t1", "one")))  // 2
+    try await waitUntil("the repair ran") { transport.calls(.usageRead).count == 2 }
+    transport.emit(try turnEvent(.turnStateChanged, .running))  // 3
+    transport.emit(delta("i1"))  // 4, and 5 is the turn's end, which is lost
+    try await waitUntil("the text") { model.streams.isStreaming("i1") }
+    #expect(model.activeTurns["t1"] == nil)
+    await model.disconnect()
+  }
+
+  /// The rows and the connections are held to the same: an old title, a thread that is gone, and a check
+  /// whose end was lost.
+  @Test func aHeldEventChangesNoRowOrConnectionOfTheSnapshot() async throws {
+    let ready = Connection(id: "c1", kind: .codex, label: "Codex", target: "", status: .ready)
+    let transport = ScriptedTransport()
+    let model = try await reading(transport, connections: [ready])
+    transport.script(.eventsSnapshot, [.hold])
+    transport.lose()
+    transport.emit(try .threadUpdated(thread("t1", "one")))  // 2
+    try await waitUntil("the repair asks") { transport.heldCount(.eventsSnapshot) == 1 }
+    transport.emit(try .threadUpdated(thread("t1", "two")))  // 3
+    transport.emit(try .threadUpdated(thread("t3", "gone since")))  // 4
+    transport.emit(
+      .connectionChanged(
+        connectionId: "c1", status: .connecting, authStatus: .unknown, transport: .disconnected, attempt: 1,
+        attempts: 3))  // 5
+    transport.emit(delta("i1"))  // 6
+    transport.lose()  // 7, the newest of them
+    transport.release(
+      .eventsSnapshot,
+      with: try snapshot(
+        at: 7, [thread("t1", "three"), thread("t2", "open")], active: [turn(.running, "u2", of: "t2")],
+        connections: [ready]))
+    try await waitUntil("the held text") { model.streams.isStreaming("i1") }
+    #expect(model.threads.map(\.id) == ["t1", "t2"])
+    #expect(title(model) == "three")
+    #expect(model.connections == [ready])
+    #expect(model.checks.isEmpty)
+    await model.disconnect()
+  }
+
+  /// A guard: the lists are all that such an event leaves alone. A turn's end still ends its Stop, and a
+  /// deletion still forgets the thread, which a snapshot only leaves out.
+  @Test func aHeldEventStillDoesWhatTheSnapshotCannot() async throws {
+    let transport = ScriptedTransport()
+    let model = try await reading(transport)
+    model.stopStates["t1"] = .waiting
+    transport.script(.eventsSnapshot, [.hold])
+    transport.lose()
+    transport.emit(try .threadUpdated(thread("t1", "one")))  // 2
+    try await waitUntil("the repair asks") { transport.heldCount(.eventsSnapshot) == 1 }
+    var deleted = thread("t3", "deleted")
+    deleted.userDeletedAt = "2026-12-31T11:00:00Z"
+    transport.emit(try turnEvent(.turnFinished, .terminal))  // 3
+    transport.emit(try .threadUpdated(deleted))  // 4
+    transport.emit(delta("i1"))  // 5
+    transport.release(
+      .eventsSnapshot,
+      with: try snapshot(
+        at: 5, [thread("t1", "one"), thread("t2", "open")], active: [turn(.running, "u2", of: "t2")]))
+    try await waitUntil("the held text") { model.streams.isStreaming("i1") }
+    #expect(model.stopStates["t1"] == nil)
+    #expect(model.deletedThreadIds == ["t3"])
+    await model.disconnect()
+  }
+
+  /// A guard: the phone's snapshot never lists a running turn, so there it has no last word on one.
+  @Test func aHeldTurnStillRunsOnThePhone() async throws {
+    let transport = ScriptedTransport()
+    transport.set(threads: [thread("t1", "start")])
+    let model = WorkspaceModel(transportProvider: { transport }, accountSource: .host)
+    model.connect()
+    try #require(await model.settledLink() == .ready)
     transport.script(.eventsSnapshot, [.hold])
     transport.lose()
     transport.emit(try .threadUpdated(thread("t1", "one")))  // 2
     try await waitUntil("the repair asks") { transport.heldCount(.eventsSnapshot) == 1 }
     transport.emit(try turnEvent(.turnStateChanged, .running))  // 3
-    transport.release(.eventsSnapshot, with: try snapshot(at: 4, [thread("t1", "one")]))
-    try await waitUntil("the repair ran") { transport.calls(.usageRead).count == 2 }
-    try await waitUntil("the held event") { model.activeTurns["t1"]?.id == "u1" }
-    transport.emit(try turnEvent(.turnFinished, .terminal))  // 4
-    try await waitUntil("the turn ends") { model.activeTurns["t1"] == nil }
+    transport.release(.eventsSnapshot, with: try snapshot(at: 3, [thread("t1", "one")]))
+    try await waitUntil("the turn runs") { model.activeTurns["t1"]?.id == "u1" }
     await model.disconnect()
   }
 

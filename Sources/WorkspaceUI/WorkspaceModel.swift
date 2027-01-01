@@ -754,7 +754,7 @@ public final class WorkspaceModel {
   /// Counts the phone's link coming up, so a lost send's reply can tell it already came back.
   @ObservationIgnored var linkGeneration = 0
   /// Where the latest snapshot left the event stream.
-  @ObservationIgnored private var snapshotPosition: (epoch: String, sequence: Int)?
+  @ObservationIgnored private(set) var snapshotPosition: (epoch: String, sequence: Int)?
   @ObservationIgnored var sendTimer: Task<Void, Never>?
   @ObservationIgnored var phaseTimer: Task<Void, Never>?
 
@@ -2674,8 +2674,8 @@ public final class WorkspaceModel {
 
   /// `covered` is the first snapshot's position: events at or before it are already in the snapshot
   /// (presence too, which the phone's snapshot carries). While a repair's snapshot is out the events wait
-  /// in their stream, and then all of them are applied in order, those the snapshot counts too: a row is
-  /// whole, so the last word on it stands, and a text delta is in no snapshot.
+  /// in their stream, and then all of them are applied in order. Those a later snapshot already counts are
+  /// not skipped, since a text delta is in no snapshot, but they leave its lists alone (`isInSnapshot`).
   private func observe(
     _ client: WorkspaceClient, events: AsyncStream<EventEnvelope>, desync: AsyncStream<DesyncReason>,
     covered: (epoch: String, sequence: Int)
@@ -2694,7 +2694,7 @@ public final class WorkspaceModel {
       // No `await` from here to `apply`. A client replaced meanwhile has nothing more to say.
       if Task.isCancelled || self.client !== client { break }
       if envelope.epoch == covered.epoch, envelope.sequence <= covered.sequence { continue }
-      apply(envelope.event, at: envelope.sequence)
+      apply(envelope.event, at: envelope.sequence, inSnapshot: isInSnapshot(envelope))
     }
     inUse.collect()
     desyncTask.cancel()
@@ -2753,15 +2753,18 @@ public final class WorkspaceModel {
     }
   }
 
-  /// `sequence` is the event's position; without one it is newer than every answer.
-  func apply(_ event: AdapterEvent, at sequence: Int = .max) {
+  /// `sequence` is the event's position; without one it is newer than every answer. With `inSnapshot` the
+  /// shown snapshot already counts the event (`isInSnapshot`), which then changes no row, connection or
+  /// running turn of the lists, and does everything else it does.
+  func apply(_ event: AdapterEvent, at sequence: Int = .max, inSnapshot: Bool = false) {
     if let threadId = event.threadId, deletedThreadIds.contains(threadId) { return }
     inUse.heard(event)
     noteItem(of: event, at: sequence)
     switch event.kind {
     case .threadUpdated:
       if let thread = try? event.payload["thread"]?.decode(ConversationThread.self) {
-        store(thread)
+        // A deletion does more than take the row out of the list.
+        if !inSnapshot || thread.userDeletedAt != nil { store(thread) }
         note(.row(thread), at: sequence)
         if detail?.thread.id == thread.id || selectedThreadId == thread.id {
           reloadRemoteDraftIfIdle(threadId: thread.id)
@@ -2787,6 +2790,7 @@ public final class WorkspaceModel {
     case .usageChanged:
       applyUsage(event)
     case .connectionChanged:
+      if inSnapshot { break }
       noteCheck(event)
       // A change made elsewhere (a rename, a new key) carries the whole connection.
       if let connection = try? event.payload["connection"]?.decode(Connection.self) { merge(connection) }
@@ -2814,7 +2818,7 @@ public final class WorkspaceModel {
         noteTurns([turn], of: threadId)
         note(.turn(turn, threadId: threadId), at: sequence)
         if turn.status != .terminal {
-          activeTurns[threadId] = turn
+          if !inSnapshot { activeTurns[threadId] = turn }
         } else if activeTurns[threadId].map({ $0.id == turn.id }) ?? true {
           // Only a turn's own end clears it: another turn's end (or its open-work update) must not.
           activeTurns[threadId] = nil

@@ -22,7 +22,7 @@ Amended 2027-01-01 for D-439 (pull request 554).
 - A gap still requires a fresh snapshot (roadmap spec, line 308). There is no replay, second buffer or buffer bound. Once D-439 is merged, `heardForSnapshots` remembers rows heard while a snapshot is out. It delays no event. Leave it.
 - A gap never sends `workspace.reconcile`. Wake still does.
 - Only the repair holds events. Every other caller of `refreshSnapshot` still applies events while its request is out.
-- Held events are applied in order, all of them, including those at or before the snapshot's sequence.
+- Held events are applied in order. One at or before the snapshot's sequence changes none of the lists the snapshot gave (rows, connections, running turns; not on the phone), and does everything else it does. *Amended after review on pull request 555: the plan applied all of them in full, as the code and Task 4's `anEventTheSnapshotOvertookIsStillApplied` below still show; see D-441.*
 - Do not add a counter here. Gap and repair reasons belong to F1.
 - Tests use `FakeTransport`, `ScriptedTransport` and `TestClock`, assert counts and state, and never assert time. No test may depend on a real runtime.
 - Run focused tests with `./Scripts/test-swift.sh --filter '...'`, one run at a time. Before each commit run `swift format lint --strict --recursive Sources Tests Apps Package.swift`.

@@ -37,7 +37,7 @@ Not yet run.
 **Events wait while the repair's snapshot is out** (`EventGapTests`, but for the sign-out)
 
 - `aConnectionHeardDuringTheRepairStands` fails: the snapshot puts "ready" back.
-- `anEventTheSnapshotOvertookIsStillApplied` fails at "the held event": the snapshot clears the running turn. With the hold but without the cursor's rule it should still fail, at "the turn ends". CI runs only the finished code and cannot show either.
+- `anEventTheSnapshotOvertookIsStillApplied` is a guard of the cursor's rule. It should fail at "the event it overtook" on the old code, which moves the cursor to the snapshot's sequence and so drops that event, and with the hold but without the rule. CI runs only the finished code and cannot show either.
 - `aCancelledWaitReturns` needs the new type, `EventHold`.
 - `whatTheOldConnectionSaidIsNotPutOverTheNewSnapshot` fails: "heard", said on the old connection, is laid over the new one's snapshot.
 - `aGapWhileEventsKeepComingIsRepairedOnce` and `aTurnsEndDuringTheRepairStands` are guards, as the next section says.
@@ -52,6 +52,9 @@ Not yet run.
 - **The check that the client is still the model's** also stands after the early read of the view settings, which only connecting does.
 - `EventHold.isHeld` is worked out from the one stored value and not stored beside it. `TransportQueue`, a test helper, is now shared by two suites.
 - **After review:** six comments were corrected, `theFirstEventFollowsTheHello` always closes its server, and `aRepairThatFailsIsTriedAgain` also holds that one signal counts as one repair. Two tests were added, `aNewConnectionEndsTheRetry` and `eventsGoOnBeforeTheRepairHasReadTheRest`, and `aNewConnectionDoesNotWaitForTheOldRepair` now looks for what was held before the new snapshot could hide it.
+- **A snapshot has the last word on what it lists.** A review on pull request 555 found, by reading, that a held event older than the repair's snapshot could put back a turn whose end was lost, with nothing after it to signal again. It was traced in the code and not reproduced by a run. The plan applied every held event in full. Now one that the shown snapshot already counts leaves the rows, the connections and the running turns alone, except on the phone, and does everything else.
+  - By reading, `aHeldEventDoesNotUndoTheSnapshot`, `anOvertakenEventDoesNotUndoTheSnapshot` and `aHeldEventChangesNoRowOrConnectionOfTheSnapshot` fail without that rule. `aHeldEventStillDoesWhatTheSnapshotCannot` and `aHeldTurnStillRunsOnThePhone` are guards against a wider one.
+  - `anEventTheSnapshotOvertookIsStillApplied` changed what it waits for. It waited for an older event to start a turn that the snapshot, taken later, did not list, which was the fault itself. It now waits for text, which no snapshot holds, and still shows that the cursor does not move to the snapshot.
 - The plan's run of the whole suite and its two app builds were left to CI.
 
 ### Not shown
