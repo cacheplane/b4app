@@ -198,6 +198,55 @@ private let hello = HelloEnvelope(
     #expect(reason == .gap)
   }
 
+  private func event(_ sequence: Int, epoch: String = "e1") -> ServerEnvelope {
+    .event(
+      EventEnvelope(
+        epoch: epoch, sequence: sequence,
+        event: .connectionChanged(
+          connectionId: "c", status: .ready, authStatus: .unknown, transport: .connected)))
+  }
+
+  /// One hole is one gap, whether or not the client goes on past it (A2).
+  @Test func aHoleIsCountedOnce() async throws {
+    let transport = FakeTransport()
+    let client = WorkspaceClient(transport: transport)
+    try transport.receive(.hello(hello))
+    _ = try await client.ready()
+    let events = await client.events()
+    for sequence in [1, 3, 4] { try transport.receive(event(sequence)) }
+    await transport.close()
+    for await _ in events {}  // ends once every line has been handled
+    #expect(client.faults == ClientFaults(gaps: 1, eventsMissed: 1))
+  }
+
+  @Test func aHoleAfterTheCursorMovedIsAnotherGap() async throws {
+    let transport = FakeTransport()
+    let client = WorkspaceClient(transport: transport)
+    try transport.receive(.hello(hello))
+    _ = try await client.ready()
+    let events = await client.events()
+    var desync = await client.desync().makeAsyncIterator()
+    for sequence in [1, 3] { try transport.receive(event(sequence)) }
+    #expect(await desync.next() == .gap)
+    await client.resetCursor(epoch: "e1", sequence: 3)
+    for sequence in [4, 7] { try transport.receive(event(sequence)) }
+    await transport.close()
+    for await _ in events {}
+    #expect(client.faults == ClientFaults(gaps: 2, eventsMissed: 3))
+  }
+
+  @Test func anEpochChangeIsCountedOnceAndIsNoGap() async throws {
+    let transport = FakeTransport()
+    let client = WorkspaceClient(transport: transport)
+    try transport.receive(.hello(hello))
+    _ = try await client.ready()
+    let events = await client.events()
+    for sequence in [1, 2] { try transport.receive(event(sequence, epoch: "e2")) }
+    await transport.close()
+    for await _ in events {}
+    #expect(client.faults == ClientFaults(epochChanges: 1))
+  }
+
   /// A snapshot answered before events its caller has not got round to yet (it was still awaiting other
   /// reads) must not move the cursor back: the next event would read as a gap and be dropped.
   @Test func aSnapshotOlderThanDeliveredEventsKeepsTheCursor() async throws {
