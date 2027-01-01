@@ -1,0 +1,60 @@
+## 2027-01-01: Event gaps and their repairs, not built or run locally
+
+Live events go on after a gap in the event stream, and one gap costs one repair. Decision: [D-NNN](../decisions/D-NNN-event-gaps-and-repairs.md).
+
+**Nothing was built or run locally.** Other work held the Mac, so no Swift was compiled, no test was run and neither app was built there. The faults were traced in the code and not reproduced. **No test was seen to fail before its fix.** Which tests fail on the old code is known by reading only, and is listed below.
+
+`swift format lint --strict`, `Scripts/docs-index.sh --check`, `Scripts/check_target_dependencies.py`, `Scripts/ci_scope.py` and the tests of `Scripts/test-swift.sh` were run. Neither of those two scripts needs a change. This change selects the package tests, the app builds and the iOS layout tests. `SocketServerHelloTests` runs in the batch with PostgreSQL and `EventGapTests` in the last one.
+
+### CI
+
+Not yet run.
+
+### Which tests fail on the old code, by reading
+
+"Old" is the code just before that part of the change, with the parts above it in place. D-439 was on main before the last part, and not before the others.
+
+**Subscribing and the sequence in one step**
+
+- `EventLogTests.aSubscriptionBeginsRightAfterItsSequence` does not compile: `subscribe()` gave a stream without a sequence.
+- `SocketServerHelloTests.theFirstEventFollowsTheHello` does not prove the fault. It is a race, and may pass on the old code by luck. That `subscribe()` never suspends is the guarantee; the test holds the socket to using it.
+
+**A gap moves the client on**
+
+- `eventsAfterAGapAreDelivered` fails: only event 1 arrives, with three signals.
+- `signalsNobodyHasTakenBecomeOne` fails: only event 1 arrives, with three signals.
+- `RecordingLifecycleTests.aGapEndsTheRecording` is a guard and passes: a recording with a hole in it is refused, before and after.
+
+**One repair, tried again** (`EventGapTests`)
+
+- `aGapBeforeTheFirstSnapshotIsRepaired` times out on "the repair ran": nobody listened for the signal that early.
+- `aRepairThatFailsIsTriedAgain` times out on "the first retry waits": nothing retried.
+- `aGapAsksForNoReconcile` fails: a `workspace.reconcile` is recorded.
+- `gapsDuringARepairMakeOneMore` is a guard here. The client's change had already mended it: four snapshots before that, three after.
+- `aWakeStillReconciles` is a guard.
+
+**Events wait while the repair's snapshot is out** (`EventGapTests`, but for the sign-out)
+
+- `aConnectionHeardDuringTheRepairStands` fails: the snapshot puts "ready" back.
+- `anEventTheSnapshotOvertookIsStillApplied` fails at "the held event": the snapshot clears the running turn. With the hold but without the cursor's rule it should still fail, at "the turn ends". CI runs only the finished code and cannot show either.
+- `aCancelledWaitReturns` needs the new type, `EventHold`.
+- `whatTheOldConnectionSaidIsNotPutOverTheNewSnapshot` fails: "heard", said on the old connection, is laid over the new one's snapshot.
+- `aGapWhileEventsKeepComingIsRepairedOnce` and `aTurnsEndDuringTheRepairStands` are guards, as the next section says.
+- `aNewConnectionDoesNotWaitForTheOldRepair` and `SignInTests.signingOutDuringAHeldRepairLeavesNoThreads` are guards.
+
+### What changed against the plan
+
+- **The plan was amended for D-439** before any code was written. D-439 puts the rows and turns heard since over a late snapshot, which was much of what the hold was for.
+- **Two tests became guards** for that reason: `aGapWhileEventsKeepComingIsRepairedOnce` and `aTurnsEndDuringTheRepairStands` should pass without the hold. `aConnectionHeardDuringTheRepairStands` was added, since a snapshot still assigns the connections outright.
+- **A new connection clears `heardForSnapshots`.** Its numbers carry no epoch, so what an old connection said could be laid over a new one's snapshot. Found by reading. `whatTheOldConnectionSaidIsNotPutOverTheNewSnapshot` was added for it, beyond the amended plan.
+- **The check that the client is still the model's** also stands after the early read of the view settings, which only connecting does.
+- `EventHold.isHeld` is worked out from the one stored value and not stored beside it. `TransportQueue`, a test helper, is now shared by two suites.
+- **After review:** four comments were corrected, `theFirstEventFollowsTheHello` always closes its server, and `aRepairThatFailsIsTriedAgain` also holds that one signal counts as one repair.
+- The plan's run of the whole suite and its two app builds were left to CI.
+
+### Not shown
+
+- **No gap has been counted in real use.** No build with the counters of D-437 has been used yet, so how often gaps happen, and whether this changes it, is not known.
+- Neither app was used by hand, and no gap was made on purpose in a running app.
+- No test covers a retry's wait that is cut short, by a sign-out or a new connection.
+- No test covers `agent-workspace send` going on past a gap.
