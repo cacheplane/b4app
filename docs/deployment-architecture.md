@@ -4,9 +4,88 @@ Date: 2026-11-02. Owner: Brian Love. Status: approved by the owner 2026-11-02 (D
 
 This document is the architecture for running the b4 hub (`Hub/`) as a hosted service at `hub.b4.run` and `hub.test.b4.run`, and for shipping the same image to customers who run it themselves with Docker Compose or Helm. It replaces the generalized reference-platform notes that first occupied this file (summarised in the appendix). It builds on `docs/superpowers/specs/2026-10-31-m8-hub-design.md` (the hub, tenancy, one image for cloud and on-prem), `2026-11-01-m8c-relay-design.md` (D-054 to D-059, the relay and its one-replica constraint), and the sign-in design (`2026-11-01-sign-in-design.md`, D-061 to D-067, whose section "The hosted hubs (a separate project)" is the contract between that project and this one). Research: `docs/research/reports/Managed hosting for the b4 hub.md`, cited below as "the research"; every price and vendor limit in this document comes from it and carries its date (2026-11-01).
 
+Status (2026-12-30): both hosted hubs were inspected live and "Current state" below records what runs today, including where it has moved on from this design.
+
 Status (2026-11-05): the hosted hubs are deployed and the owner has closed the one-time hosted-hub follow-up, with external monitoring explicitly deferred ([D-186](decisions/D-186-hosted-hub-followup-closeout.md), amending D-071). The [gate record](verification/2026-11-02-hosted-hubs.md) preserves the live results and the deferred external-paging component; the [roadmap](roadmaps/Personal_Agent_Workspace_Technical_Spec_and_Roadmap.md) tracks monitoring for later resumption.
 
 This document retains the original dated design and sizing assumptions below. Subsequent decisions and `docs/verification/` distinguish what was designed, what has passed live, and what the owner has deferred; the closeout does not mark deferred monitoring as verified.
+
+## Current state (inspected 2026-12-30)
+
+This section is what runs today, read from both AWS accounts with read-only calls and from this repository at `97999020`. Where it differs from the dated design below, this section is current and the text below is history. The [inventory record](verification/2026-12-30-hosted-hub-inventory.md) has the method and what was not checked.
+
+### What is deployed
+
+| | test (`hub.test.b4.run`) | prod (`hub.b4.run`) |
+| --- | --- | --- |
+| Hub image | `sha256:915bf777…`, service revision 73, deployed 2026-12-25 from `main` | `sha256:89a7710b…` (`hub-v0.8.0`), revision 14, deployed 2026-12-21 |
+| `/readyz` | migrations current, relay ok, minimum client protocol 2 | the same |
+| Tasks | 1 desired, 1 running | 2 desired, 2 running, both targets healthy |
+| Task size | 0.25 vCPU, 0.5 GB, arm64, read-only root | the same |
+| Deploys | rolling (100/200), circuit breaker with rollback | the same |
+| Task network | public subnets, public IP, no NAT gateway | the same |
+| Database | RDS PostgreSQL 17.9, `db.t4g.micro`, single-AZ, 20 GB gp3 (autoscaling to 100), Performance Insights on | the same, plus deletion protection |
+| Point-in-time recovery | 7 days | 14 days |
+| AWS Backup | daily at 06:00 UTC, 35 days, no copy | daily at 06:00 UTC, 35 days, copied to `b4hub-prod-copy` in `us-west-2` |
+| Log retention | 30 days | 90 days |
+| December spend to the 29th | $79 (budget $70, forecast $83) | $95 (budget $80, forecast $102) |
+
+Both accounts otherwise hold the same resources, all named `b4hub-<env>` and all created by `Infra/modules/hub`:
+
+- One VPC (`10.10.0.0/16` test, `10.20.0.0/16` prod) across `us-east-2a` and `us-east-2b`, two public and two private /20 subnets, an S3 gateway endpoint, and four security groups (`-alb`, `-task`, `-db`, `-admin`). The account's default VPC is also present and unused.
+- An internet-facing ALB with a 120 s idle timeout, access logs to `b4hub-<env>-alb-logs`, a 443 listener on `ELBSecurityPolicy-TLS13-1-2-Res-2021-06` and an 80 redirect. The target group checks `/readyz` every 10 s, deregisters in 5 s, and has application-cookie stickiness on `b4hub-instance` for an hour.
+- An issued ACM certificate for the hostname (expires 2027-05-18) and the WAF web ACL with the rate rule (2,000 per IP per 5 minutes) and the IP reputation list.
+- ECS cluster with Container Insights set to `enhanced`, the `-hub` service, and three task definition families (`-hub`, `-hub-migrate`, `-hub-admin`). The admin definition is idle in both accounts and no operator task is running.
+- ECR repository `b4hub` with immutable tags and no lifecycle policy: 335 images in test, 50 in prod.
+- Nine Secrets Manager secrets under `b4hub/` plus the RDS-managed master secret (below).
+- Log groups `/b4hub/<env>/{hub,migrate,admin}`, the `b4hub-<env>-request-latency` metric filter, seven CloudWatch alarms (all `OK`), three EventBridge rules (migration stopped, backup job failed, backup copy failed), one SNS topic with a confirmed email subscription, and the monthly budget.
+- KMS keys `alias/b4hub-<env>-data` and `-tfstate` (and `alias/b4hub-prod-copy` in `us-west-2`), the state bucket, the GitHub OIDC provider, and seven roles: `-plan`, `-infra`, `-deploy`, `-task-exec`, `-task`, `-admin-task`, `-backup`. Neither account has an IAM user.
+
+Nothing else runs in either account: no EC2 instance, Lambda function, API Gateway API or CloudFormation stack. The B4 Projects hosted beta ([D-408](decisions/D-408-isolated-hosted-beta.md), [D-416](decisions/D-416-self-service-beta.md)) is a disposable stack driven from `Preview/hosted/`, outside `Infra/`, and none of it was present on this date.
+
+### Where the design below is out of date
+
+- **Task count and deploys.** The design describes one task per environment and recreate deploys with a 45 to 90 s outage. M8e Part B shipped; both environments are set to `task_count = 2`, so both roll with stickiness on, and production runs two tasks. Test runs one task to save cost ([D-326](decisions/D-326-hosted-hub-backup-pause.md)). Terraform ignores the live desired count, so it is also set on the service.
+- **Still the "now" tier underneath.** Two production tasks did not bring the rest of the "next" tier: tasks are in public subnets with public IPs, there is no NAT gateway, and the database is `db.t4g.micro` single-AZ in both accounts. A database failure or an `us-east-2a`/`2b` outage that takes the instance still takes the hub down.
+- **Secrets.** Nine, not six: `apns-key-id`, `apns-team-id` and `apns-private-key` joined the list ([D-149](decisions/D-149-the-hosted-hubs-get-the-apns-secrets.md)). The serving task also carries `B4HUB_PUSH_SENDER=apns`. The admin definition does not carry the APNs secrets.
+- **Backups.** Paused in both accounts on 2026-12-13 (D-326), resumed for test on 2026-12-19 and for production on 2026-12-20 ([D-337](decisions/D-337-production-hub-recovery.md)). On this date both databases have their designed retention, no pending modification, and a completed recovery point from the 2026-12-30 06:00 UTC run; the `us-west-2` vault holds 30 copies, the newest from the same run.
+- **Protocol floor.** Both hubs enforce minimum client protocol 2 (production since 2026-12-21). `Hub/API.md` still describes protocol 2 as not activated and the production floor as 1.
+- **Cost.** The design estimated about $55 per environment. December is running at $79 and $95. In production the largest lines are RDS $27, the load balancer $16, public IPv4 addresses $15, Fargate $14, CloudWatch $11, WAF $7, Secrets Manager $4 and KMS $3. Both accounts are over their budget amount; the budget only emails at 150 percent, so no alert has fired.
+- **Observability additions.** Performance Insights (7 days), Container Insights `enhanced`, and the request-latency metric filter ([D-196](decisions/D-196-latency-is-measured-from-the-hub-log-and-the-maintenance-window-moves.md)) are live and not described below. The hub still has no metrics endpoint, and external probes, paging and the status page remain deferred (D-186).
+- **Operator access.** The design names IAM Identity Center permission sets. The operator's CLI profiles reach both accounts through `OrganizationAccountAccessRole` from the management account, which is unrestricted administrator access.
+- **CI role trust.** The three CI roles trust the repository's immutable subject form (`repo:cacheplane@<id>/b4app@<id>:…`), not `repo:cacheplane/b4app:…`.
+
+### What the hosted hub is not yet
+
+Facts about the hub and the apps that bound any wider cloud offering, each read from the code:
+
+- **Tenancy.** Every tenant table carries `org_id` under forced row-level security in one shared database. A sign-up creates a personal organisation with one user. Shared organisations exist only through the operator's `seed` command; there is no membership table, role, invitation or organisation management, and account deletion and merge are refused inside a shared organisation.
+- **Sign-up.** `B4HUB_SIGNUP=open` on both hosted hubs: anyone with a passkey or an Apple ID can create an account. There is no email verification, quota, usage metering, plan or billing anywhere in the hub or the apps.
+- **Operator surface.** `seed`, `enroll`, `prune`, `maintenance` and `protocol` are CLI commands run through the admin task with direct database access. There is no admin API.
+- **One operator identity.** One WebAuthn relying party, one Apple team and Services ID, one APNs team, and one `B4HUB_SECRET_KEY` (no rotation) per hub; the apps compile in the hub URL, associated domains and bundle ids per flavour.
+- **Plaintext at the hub.** Transcripts, drafts and titles are stored and relayed unencrypted beyond TLS and RDS encryption at rest.
+- **Scale limits.** A 10-connection pool per task, one advisory lock serialising each organisation's pushes, unpaginated snapshots, per-process rate limits, and best-effort push delivery with no durable outbox.
+
+### Merged since the inspection
+
+The sections above are as inspected on 2026-12-30. These reached `main` on 2026-12-31 and change the code-derived facts; none has been exercised on a hosted hub, and the infrastructure was not inspected again:
+
+- **Entitlements and metering** ([D-424](decisions/D-424-hub-entitlements-and-metering.md), migration 0027). The hub now meters stored bytes per user and resolves assigned allowances; "no quota, usage metering" above no longer holds. There is still no plan or billing.
+- **Recent window** ([D-426](decisions/D-426-hub-recent-window.md), migration 0028). The hub serves recent threads and the phone loads older ones from the Mac through the relay.
+- **Operator commands** ([D-429](decisions/D-429-hub-operator-cli.md), migration 0029). `accounts`, `devices`, `entitlements`, `window` and `report` joined the CLI: find, suspend, sign out and delete accounts. They still run through the admin task; there is still no admin API.
+- **Project library** (`Preview/hub`, [D-427](decisions/D-427-project-library.md)). The project server gained per-owner quotas and a usage endpoint. It remains outside `Infra/`.
+
+The operator's steps are runbooks 14 and 15 in `Infra/README.md`. The "Stale text elsewhere" list below was not rechecked against these merges.
+
+### Stale text elsewhere
+
+Found while reconciling, and not changed here:
+
+- `Infra/README.md`: "First deploy" says both roots start at zero tasks; runbook 3a says `features.env` ships `INCLUDE_APNS_SECRETS=0` (it is `1`); runbook 13 tells production to set `private_tasks = true`, which it does not; the production recovery section still reads as a change awaiting a window.
+- `Infra/envs/prod/main.tf`: the comment above `desired_count = 2` describes starting at zero.
+- `Infra/modules/hub/ecs.tf`: the comment that the sign-in hub "is not on main yet".
+- `Hub/API.md`: the protocol 2 activation text above; the `v1/projects` routes the Mac calls are not documented; `protocol_not_activated` and `orgId` on `GET /v1/me` are missing.
+- `Infra/scripts/compare-recovery.sh` pins migrations 25 and 26 and a production floor of 1.
 
 ## Intent
 
