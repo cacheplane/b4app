@@ -703,11 +703,12 @@
       let scroll: NSScrollView
 
       init(
-        _ detail: ThreadDetail, live: [String: String] = [:], ticker: ManualTicker? = nil
+        _ detail: ThreadDetail, live: [String: String] = [:], ticker: ManualTicker? = nil,
+        initialRows: Int = DenseTranscript.page
       ) throws {
         host = Host(detail, ticker: ticker)
         for (native, text) in live { host.streams.append(text, to: native) }
-        folds = TranscriptFolds()
+        folds = TranscriptFolds(initialRows: initialRows)
         let snapshot = SnapshotWindow(
           rootView: HostView(host: host, folds: folds).frame(width: 720, height: 480),
           untitled: true, size: CGSize(width: 720, height: 480))
@@ -1387,6 +1388,49 @@
       try await view.until("the reply grows again") { view.documentHeight > later + 1 }
       try await view.settle()
       #expect(view.atEnd, "below the viewport: \(view.below)")
+    }
+
+    /// An ended turn whose reply is taller than most of the view.
+    private func tallTurn(_ number: Int) -> [DisplayItem] {
+      let id = "t\(number)"
+      let from = number * 100
+      return [
+        user("u\(number)", turn: id, sequence: from), step("s\(number)", turn: id, sequence: from + 1),
+        message(
+          "a\(number)", turn: id, sequence: from + 2, text: "Turn \(number) is done.\n\n" + lines(12)),
+      ]
+    }
+
+    /// A tab draws twelve rows. Those that arrive below a reader take none away above them.
+    @Test func readingBackOnATabKeepsTheRowBeingReadInPlace() async throws {
+      let detail = ThreadDetail(
+        thread: conversation(), turns: (1...5).map { turn($0) } + [turn(6, .running)],
+        items: (1...5).flatMap(tallTurn) + [
+          user("u6", turn: "t6", sequence: 600), message("m6-0", turn: "t6", sequence: 601, text: "Looking."),
+        ], requests: [])
+      let view = try Hosted(detail, initialRows: DenseTranscript.tabPage)
+      defer { view.close() }
+      try await view.scrollToEnd()
+      try await view.scroll(to: view.origin - 300)
+      #expect(view.folds.holds)
+      func read() -> CGRect? { view.frames { ($0.label ?? "").hasPrefix("Turn 5 is done.") }.first }
+      let before = try #require(read(), "the row being read is not drawn")
+
+      let height = view.documentHeight
+      view.host.detail.items += (1...6).map {
+        message("m6-\($0)", turn: "t6", sequence: 601 + $0, text: "Still looking, \($0).")
+      }
+      try await view.until("the messages are drawn") { abs(view.documentHeight - height) > 1 }
+      try await view.settle()
+      let during = try #require(read(), "the row being read is gone")
+      #expect(abs(during.maxY - before.maxY) <= 0.5, "the messages moved it by \(during.maxY - before.maxY)")
+
+      let grown = view.documentHeight
+      view.host.detail.turns[5] = turn(6)
+      try await view.until("the messages fold") { abs(view.documentHeight - grown) > 1 }
+      try await view.settle()
+      let after = try #require(read(), "the row being read is gone")
+      #expect(abs(after.maxY - before.maxY) <= 0.5, "the end moved it by \(after.maxY - before.maxY)")
     }
 
     /// The turn the reader was not following ends: the view stays where they are reading.

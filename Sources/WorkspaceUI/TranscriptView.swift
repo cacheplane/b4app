@@ -6,11 +6,16 @@ import WorkspaceProtocol
 /// as `@State`, so it is forgotten with the view and never stored.
 @Observable final class TranscriptFolds {
   var open: Set<String>
-  /// From a toggle until the reader returns to the end, sends a message, or another thread is shown:
-  /// the transcript neither pins its bottom edge nor follows the stream, so the opened line stays put.
-  private(set) var holds = false
+  /// The rows the reader had when they stopped following; nil while the transcript follows the thread.
+  private(set) var place: DenseTranscript.Place?
 
-  /// How many of the thread's latest rows are drawn; "Show earlier" adds a page.
+  /// From a toggle or a scroll back until the reader returns to the end of the thread, sends a message, or another
+  /// thread is shown: the transcript neither pins its bottom edge nor follows the stream, and the rows they had stay
+  /// drawn, so the opened line stays put.
+  var holds: Bool { place != nil }
+
+  /// How many of the thread's latest rows are drawn while it is followed; "Show earlier" adds a page, and a hold
+  /// leaves the count at what it drew.
   private(set) var shown: Int
   private let initialRows: Int
 
@@ -24,18 +29,57 @@ import WorkspaceProtocol
     shown = initialRows
   }
 
+  /// The rows last drawn, as a place, and how many were left out below them.
+  private struct Drawn {
+    var place: DenseTranscript.Place
+    var later: Int
+
+    /// Nil for a window with no rows.
+    init?(_ window: DenseTranscript.Window) {
+      guard let first = window.entries.first?.id else { return nil }
+      place = .init(first: first, rows: Set(window.entries.map(\.id)))
+      later = window.later
+    }
+  }
+
+  /// Written as the rows are drawn and read from a press or a scroll, so nothing drawn depends on it.
+  @ObservationIgnored private var drawn: Drawn?
+
+  /// The rows to draw of the thread's `entries`: a reader's own while they hold the view and any is left, else the
+  /// latest. Asked as the rows are drawn.
+  func draw(_ entries: [DenseTranscript.Entry]) -> DenseTranscript.Window {
+    let extent: DenseTranscript.Extent
+    if let place, entries.contains(where: { place.rows.contains($0.id) }) {
+      extent = .held(place)
+    } else {
+      extent = .latest(shown)
+    }
+    let window = DenseTranscript.window(entries, extent)
+    drawn = Drawn(window)
+    return window
+  }
+
+  /// Whether a row was among those last drawn.
+  func draws(_ row: String) -> Bool { drawn?.place.rows.contains(row) ?? false }
+
+  /// The reader has the rows of `drawn` from here on. Nothing when none were drawn.
+  private func take(_ drawn: Drawn?) {
+    if let drawn, place != drawn.place { place = drawn.place }
+  }
+
   /// The reader asked for earlier rows: a page more, and the view is theirs until they return to the end.
   func showEarlier(keeping first: String?) {
-    kept = first
+    hold()
+    place?.earlier += DenseTranscript.page
+    if kept != first { kept = first }
     shown += DenseTranscript.page
-    holds = true
   }
 
   /// An older page of the thread's history came in above the rows drawn. A reader who went back to it
   /// keeps their place, as with "Show earlier"; one still at the end, with a short transcript, stays there.
   func showOlderPage(keeping first: String?) {
     guard !holds else { return showEarlier(keeping: first) }
-    kept = nil
+    if kept != nil { kept = nil }
     shown += DenseTranscript.page
   }
 
@@ -43,7 +87,7 @@ import WorkspaceProtocol
   /// holds the view so the stream does not take it away. `entries` are the thread's entries drawn with
   /// `reveal.groups` open.
   func reveal(_ reveal: DenseTranscript.Reveal, in entries: [DenseTranscript.Entry]) {
-    open.formUnion(reveal.groups)
+    if !reveal.groups.isSubset(of: open) { open.formUnion(reveal.groups) }
     // Here, so the change is not taken for a fold as the rows are drawn and is not animated: the row to go to has
     // to be where it stays.
     unfolded.subtract(reveal.groups)
@@ -52,24 +96,33 @@ import WorkspaceProtocol
     {
       shown += DenseTranscript.page
     }
-    kept = nil
-    holds = true
+    if kept != nil { kept = nil }
+    take(Drawn(DenseTranscript.window(entries, .latest(shown))))
   }
 
+  /// Opens or closes a line or a row, and holds the view. The rows drawn are taken again when they no longer begin
+  /// where the hold did: the line may be one that came in above since, and opening it moves no row above it.
   func toggle(_ group: String) {
     if open.contains(group) { open.remove(group) } else { open.insert(group) }
-    holds = true
+    if place?.first != drawn?.place.first { take(drawn) }
   }
 
   /// The reader scrolled back from the end: the same hold as opening a turn, so neither the stream nor
-  /// a turn's end moves what they are reading.
+  /// a turn's end moves what they are reading, and no row arriving below takes one away above. A hold whose rows are
+  /// all gone begins again from the ones drawn.
   func hold() {
-    if !holds { holds = true }
+    guard let drawn, place?.rows.isDisjoint(with: drawn.place.rows) ?? true else { return }
+    take(drawn)
   }
 
-  /// The bottom pin and the following come back.
+  /// The bottom pin and the following come back. What the hold drew stays drawn, at most `heldLimit` rows of it
+  /// unless more were asked for, so a line opened during it does not go as it ends.
   func release() {
-    if holds { holds = false }
+    guard holds else { return }
+    let count = min(drawn?.place.rows.count ?? 0, DenseTranscript.heldLimit)
+    if shown < count { shown = count }
+    if kept != nil { kept = nil }
+    place = nil
   }
 
   /// The turns whose messages were last drawn unfolded.
@@ -90,19 +143,23 @@ import WorkspaceProtocol
   @ObservationIgnored private(set) var keeps = false
 
   /// The end is in view. Usually the reader has come back to it; but a card that closes brings it up to one who was
-  /// only a little way back, and what they read stays until they go on to the end themselves.
+  /// only a little way back, and what they read stays until they go on to the end themselves. While a hold leaves rows
+  /// out below, this is only the end of what is drawn: the hold goes on from there, and the next ones come in below.
   func reachedEnd(from old: TranscriptEnd, to new: TranscriptEnd) {
-    if !keeps || new.top > old.top + 0.5 { release() }
+    guard !keeps || new.top > old.top + 0.5 else { return }
+    if holds, let drawn, drawn.later > 0 { take(drawn) } else { release() }
   }
 
   /// The last change of `unfolded` let a turn's messages fold, and not because one of its steps was asked for.
   @ObservationIgnored private(set) var isFolding = false
 
+  /// Another thread is shown. Not `release()`, which would keep the last one's count. `drawn` stays: the next
+  /// thread's rows may have been drawn already, and nothing need draw them again.
   func reset() {
     if !open.isEmpty { open = [] }
     if shown != initialRows { shown = initialRows }
-    kept = nil
-    release()
+    if kept != nil { kept = nil }
+    if place != nil { place = nil }
   }
 }
 
@@ -444,11 +501,12 @@ struct TranscriptContent: View {
 
   /// Each turn's work folds into a line, an ended turn's open steps settle, and its note goes with it.
   private func window(_ unfolded: Set<String>) -> DenseTranscript.Window {
-    DenseTranscript.window(
-      DenseTranscript.entries(
-        items: detail.items, turns: detail.turns, open: folds.open,
-        tasks: detail.backgroundTasks, form: card.form, holds: card?.holds, unfolded: unfolded),
-      shown: previewLimit ?? folds.shown)
+    let entries = DenseTranscript.entries(
+      items: detail.items, turns: detail.turns, open: folds.open,
+      tasks: detail.backgroundTasks, form: card.form, holds: card?.holds, unfolded: unfolded)
+    // A preview has no reader: nothing is noted of what it draws.
+    guard let previewLimit else { return folds.draw(entries) }
+    return DenseTranscript.window(entries, shown: previewLimit)
   }
 
   @ViewBuilder private func rows(_ unfolded: Set<String>) -> some View {

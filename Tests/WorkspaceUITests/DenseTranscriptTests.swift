@@ -1071,6 +1071,146 @@ import WorkspaceProtocol
     #expect(DenseTranscript.window(all, .held(gone)) == latest)
   }
 
+  // MARK: a reader's hold
+
+  @Test func anOpenedTurnKeepsItsLineOnATab() {
+    let items = [user("u")] + (1...12).map { command("c\($0)") } + [message("answer", text: "Done.")]
+    let folds = TranscriptFolds(initialRows: DenseTranscript.tabPage)
+    func drawn() -> [String] {
+      ids(folds.draw(entries(items, turns: [turn()], open: folds.open)).entries)
+    }
+    #expect(drawn() == ["u", "steps-t1", "answer"])
+    folds.toggle("t1")
+    #expect(drawn().contains("steps-t1"))
+    folds.release()
+    #expect(drawn().contains("steps-t1"))
+  }
+
+  @Test func rowsArrivingBelowAReaderRemoveNone() {
+    let folds = TranscriptFolds(initialRows: DenseTranscript.tabPage)
+    func draw(_ count: Int) -> DenseTranscript.Window {
+      folds.draw(rows(count))
+    }
+    #expect(draw(40).entries.first?.id == "e28")
+    folds.hold()
+    let after = draw(60)
+    #expect(after.entries.first?.id == "e28")
+    #expect(after.later == 0)
+  }
+
+  private func tab() -> TranscriptFolds { TranscriptFolds(initialRows: DenseTranscript.tabPage) }
+  private func atEnd(_ folds: TranscriptFolds) {
+    let end = TranscriptEnd(height: 1_000, top: 520, reached: true, away: false)
+    folds.reachedEnd(from: end, to: end)
+  }
+
+  /// The turn a reader is in the middle of ends, and its messages fold.
+  private func aFoldUnderAReader() -> (folds: TranscriptFolds, items: [DisplayItem]) {
+    let items = [user("u")] + (1...16).map { message("m\($0)") }
+    let folds = tab()
+    let running = folds.draw(entries(items, turns: [turn("t1", .running, nil)]))
+    #expect(running.entries.first?.id == "m5")
+    folds.hold()
+    return (folds, items)
+  }
+
+  @Test func aHeldWindowWhoseFirstRowFoldedBeginsAtTheNextThatIsLeft() {
+    let (folds, items) = aFoldUnderAReader()
+    #expect(ids(folds.draw(entries(items, turns: [turn()])).entries) == ["u", "steps-t1", "m16"])
+  }
+
+  @Test func openingALineTheLookBackBroughtInKeepsIt() {
+    let (folds, items) = aFoldUnderAReader()
+    _ = folds.draw(entries(items, turns: [turn()]))
+    folds.toggle("t1")
+    let opened = ids(folds.draw(entries(items, turns: [turn()], open: folds.open)).entries)
+    #expect(opened.prefix(2) == ["u", "steps-t1"])
+    #expect(opened.last == "m16")
+  }
+
+  @Test func aHeldWindowStopsAtItsLimitAndGoesOnFromThere() {
+    let folds = tab()
+    _ = folds.draw(rows(40))
+    folds.hold()
+    #expect(folds.draw(rows(1_040)).later == 700)
+    atEnd(folds)
+    #expect(folds.holds)
+    let next = folds.draw(rows(1_040))
+    #expect(next.later == 400)
+    #expect(next.entries.first?.id == "e28" && next.entries.last?.id == "e639")
+  }
+
+  @Test func reachingTheEndAfterShowEarlierDoesNotMoveTheTop() {
+    let folds = tab()
+    _ = folds.draw(rows(400))
+    folds.showEarlier(keeping: "e388")
+    #expect(folds.draw(rows(1_400)).hidden == 238)
+    atEnd(folds)
+    let next = folds.draw(rows(1_400))
+    #expect(folds.holds && next.hidden == 238 && next.later == 400)
+  }
+
+  @Test func earlierRowsAndAnOlderPageMoveAHeldWindowAlike() {
+    let all = rows(400)
+    let (pressed, read) = (tab(), tab())
+    _ = pressed.draw(all)
+    pressed.showEarlier(keeping: "e388")
+    // The other's page comes from the Mac, above the rows it had.
+    _ = read.draw(Array(all.suffix(100)))
+    read.hold()
+    #expect(read.draw(all).hidden == 388)
+    read.showOlderPage(keeping: "e388")
+    for folds in [pressed, read] {
+      #expect(folds.draw(all).hidden == 238)
+      #expect(folds.shown == 162 && folds.kept == "e388" && folds.holds)
+    }
+    // A turn among the earlier rows opens: the first row stays.
+    let steps = (0..<12).map { DenseTranscript.Entry.item(command("s\($0)")) }
+    pressed.toggle("t")
+    #expect(pressed.draw(Array(all.prefix(301)) + steps + Array(all.suffix(99))).entries.first?.id == "e238")
+  }
+
+  @Test func anOlderPageUnderAFollowerHoldsNothing() {
+    let folds = tab()
+    _ = folds.draw(rows(5))
+    folds.showOlderPage(keeping: "e0")
+    #expect(!folds.holds && folds.kept == nil && folds.shown == 162)
+  }
+
+  @Test func aReleaseKeepsWhatIsDrawnUpToTheLimit() {
+    let folds = tab()
+    _ = folds.draw(rows(40))
+    folds.release()
+    #expect(folds.shown == 12)
+    folds.hold()
+    _ = folds.draw(rows(90))
+    folds.release()
+    #expect(!folds.holds && folds.kept == nil && folds.shown == 62)
+    #expect(folds.draw(rows(90)).entries.first?.id == "e28")
+    folds.hold()
+    _ = folds.draw(rows(1_000))
+    folds.release()
+    #expect(folds.shown == DenseTranscript.heldLimit)
+    let latest = folds.draw(rows(1_000))
+    #expect(latest.later == 0 && latest.entries.count == 300)
+    folds.hold()
+    folds.reset()
+    #expect(folds.shown == 12 && !folds.holds)
+    // The rows drawn last are still known, so the next scroll back holds.
+    folds.hold()
+    #expect(folds.holds)
+  }
+
+  @Test func aHoldWhoseRowsAreAllGoneTakesTheOnesDrawn() {
+    func others(_ count: Int) -> [DenseTranscript.Entry] { (0..<count).map { .item(message("z\($0)")) } }
+    let folds = tab()
+    _ = folds.draw(rows(40))
+    folds.hold()
+    #expect(folds.draw(others(40)).entries.first?.id == "z28")
+    folds.hold()
+    #expect(folds.draw(others(50)).entries.first?.id == "z28")
+  }
+
   // MARK: a step's end time
 
   private func ended(_ status: String = "completed", endedAt: JSONValue?) -> DenseTranscript.StepRow {
