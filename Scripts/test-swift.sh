@@ -47,7 +47,7 @@ if [[ $# == 1 && $1 == --ci ]]; then
   # for the sign-out timer and the transcript's layout passes on hosted Macs.
   SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 \
     swift test --skip-build --skip "$already_run" || status=1
-  B4APP_TIMING=1 swift test --skip-build --filter 'ParserTimingTests|CodeColouringTimingTests' || status=1
+  B4APP_TIMING=1 swift test --skip-build --filter 'ParserTimingTests|CodeColouringTimingTests|TranscriptGrowthTimingTests' || status=1
   exit "$status"
 fi
 

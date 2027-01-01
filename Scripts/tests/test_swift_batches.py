@@ -40,7 +40,8 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
         self.assertEqual([line.split(' --', 1)[1].removeprefix('skip-build --') for line in local],
                          [line.split(' --skip-build --')[1] for line in ci[:6]])
         self.assertEqual([line.split()[0] for line in ci], ['8', '4', '1', '1', '2', '4', 'default'])
-        self.assertIn('1 test --skip-build --filter ParserTimingTests|CodeColouringTimingTests', ci[6])
+        self.assertTrue(ci[6].endswith(
+            ' 1 test --skip-build --filter ParserTimingTests|CodeColouringTimingTests|TranscriptGrowthTimingTests'), ci[6])
         self.assertIn('CoordinatorTests', local[0])
         self.assertIn('SessionDiscoveryTests', local[1])
         self.assertTrue(local[2].endswith(r'--filter ^WorkspaceUITests\.ThreadCardViewTests/'))
