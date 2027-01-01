@@ -172,6 +172,8 @@ extension WorkspaceModel {
   }
 
   func noteCheck(_ event: AdapterEvent) {
+    // One thread's process that exited (Claude) ends no check of its connection.
+    guard event.nativeIds["threadId"] == nil else { return }
     if let attempt = event.payload["attempt"]?.numberValue,
       let attempts = event.payload["attempts"]?.numberValue
     {
