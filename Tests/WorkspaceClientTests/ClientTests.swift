@@ -206,7 +206,7 @@ private let hello = HelloEnvelope(
           connectionId: "c", status: .ready, authStatus: .unknown, transport: .connected)))
   }
 
-  /// One hole is one gap, whether or not the client goes on past it (A2).
+  /// One hole is one gap, whether or not the client goes on past it.
   @Test func aHoleIsCountedOnce() async throws {
     let transport = FakeTransport()
     let client = WorkspaceClient(transport: transport)
@@ -228,6 +228,7 @@ private let hello = HelloEnvelope(
     var desync = await client.desync().makeAsyncIterator()
     for sequence in [1, 3] { try transport.receive(event(sequence)) }
     #expect(await desync.next() == .gap)
+    #expect(client.faults == ClientFaults(gaps: 1, eventsMissed: 1))  // counted before its signal
     await client.resetCursor(epoch: "e1", sequence: 3)
     for sequence in [4, 7] { try transport.receive(event(sequence)) }
     await transport.close()

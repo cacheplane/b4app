@@ -66,6 +66,7 @@ import Testing
     "DenseTranscript.swift": ["command": "a payload key"],
     "GlassComposer.swift": ["capsule": "a glass effect's id", "plus": "a glass effect's id"],
     "HostedProjectGuide.swift": ["building": "the Hub's preview job state"],
+    "InUseSection.swift": ["character": "a count's noun"],
     "PasskeyCeremony.swift": ["signature": "a payload key"],
     "RuntimeRequestView.swift": ["command": "a payload key"],
     "StepRowView.swift": ["command": "a payload key"],

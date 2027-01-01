@@ -59,6 +59,13 @@ nonisolated final class CountingPreferences: LocalPreferences {
     #expect(recorder.faults.turns == 100)
     // The next launch reads them.
     #expect(InUseRecorder(preferences: preferences, clock: clock).faults.turns == 100)
+    // A count after the write waits for a write of its own.
+    recorder.turnEnded()
+    try await waitUntil("the next write waits") { clock.sleepingCount == 1 }
+    #expect(preferences.writes(of: "inUse") == 1)
+    clock.advance(by: .seconds(30))
+    try await waitUntil("written again") { preferences.writes(of: "inUse") == 2 }
+    #expect(recorder.faults.turns == 101)
   }
 
   @Test func flushWritesAtOnce() {

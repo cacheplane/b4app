@@ -36,7 +36,7 @@ struct InUseSection: View {
       }
       .buttonStyle(.llaOutline)
       .disabled(shown?.report.builds.isEmpty ?? true)
-      Text("Kept on this device. The app never sends it. Main thread only.")
+      Text("Kept on this device. The app never sends it.")
         .llaSmallMuted().fixedSize(horizontal: false, vertical: true)
     }
     .onAppear { read() }
@@ -50,7 +50,7 @@ struct InUseSection: View {
     _ name: String, _ id: BuildIdentity, _ faults: InUseReport.Faults?, coordinatorVersion: String?
   ) -> some View {
     VStack(alignment: .leading, spacing: LLA.Space.s) {
-      Text(name).font(LLAFont.bodyStrong).foregroundStyle(LLA.Color.ink)
+      Text(name).font(LLAFont.bodyStrong).foregroundStyle(LLA.Color.ink).accessibilityAddTraits(.isHeader)
       Text(Self.title(id)).llaSmallMuted().textSelection(.enabled)
       LLAFacts {
         ForEach(Self.facts(faults, coordinatorVersion: coordinatorVersion), id: \.label) { fact in

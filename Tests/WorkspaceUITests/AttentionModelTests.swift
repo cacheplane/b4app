@@ -2045,8 +2045,8 @@ private struct AttentionDocument: Decodable {
   }
 }
 
-/// The counts of broken rules (F1). They must mean the same before and after the connection fix (A2)
-/// and the read fix (A3), so a repair is seen here as a second `events.snapshot`, true of both.
+/// The counts of broken rules. They must mean the same before and after the gap fix and the stale-read
+/// fix, so a repair is seen here as a second `events.snapshot`, true of both.
 @Suite(.serialized) @MainActor struct InUseCountTests {
   private func turnEvent(_ id: String, in threadId: String) throws -> AdapterEvent {
     AdapterEvent(
@@ -2154,7 +2154,7 @@ private struct AttentionDocument: Decodable {
     transport.release(method, with: .result(try JSONValue(encoding: read(thread("t1")))))
     try #require(reading != nil)
     await reading?.value
-    // Not judged by the rows: today the read removes the item, and A3 keeps it.
+    // Not judged by the rows: today the read removes the item, and the stale-read fix keeps it.
     #expect(model.inUse.faults.reads == 2 && model.inUse.faults.readsOvertaken == 1)
     await model.disconnect()
   }
@@ -2191,6 +2191,26 @@ private struct AttentionDocument: Decodable {
     await model.disconnect()
   }
 
+  /// A peek never lands in the open thread. `observing` leaves t2 a refetch that waits an hour, which a
+  /// second would join, so t2 is the open thread here and t1 the peeked one.
+  @Test func aPeekCountsNoRead() async throws {
+    let transport = ScriptedTransport()
+    let model = try await observing(transport)
+    transport.setRead(read(thread("t1")))
+    transport.setRead(read(thread("t2")))
+    await model.openThread(id: "t2")
+    try #require(model.detail?.thread.id == "t2")
+    let sent = transport.recorded(.threadRead).count
+    model.refetchDelay = .zero
+    model.scheduleRefetch(threadId: "t1")
+    let peek = try #require(model.refetchTasks["t1"])
+    await peek.value
+    #expect(transport.recorded(.threadRead).count == sent + 1)
+    #expect(model.inUse.faults.reads == 1)
+    await model.disconnect()
+  }
+
+  /// Only the open thread's count: another thread's text does not stream.
   @Test func cutTextTurnsAndBurstsAreCounted() async throws {
     let transport = ScriptedTransport()
     transport.set(threads: [thread("t1")])
@@ -2204,9 +2224,11 @@ private struct AttentionDocument: Decodable {
     await model.openThread(id: "t1")
     model.apply(try item(.messageCompleted, "i1", in: "t1", unfinished: true))
     model.apply(try item(.messageCompleted, "i1", in: "t1"))
+    model.apply(try item(.messageCompleted, "i2", in: "t2", unfinished: true))
     #expect(model.inUse.faults.liveTextCut == 1)
     model.apply(delta("t1"))
     model.apply(try finished(turn("u1", in: "t1")))
+    model.apply(try finished(turn("u9", in: "t2")))
     #expect(model.inUse.faults.turns == 1)
     #expect(model.inUse.faults.endBursts == .init(count: 1, sum: 1, largest: 1))
     await model.disconnect()

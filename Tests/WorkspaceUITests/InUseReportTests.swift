@@ -107,6 +107,12 @@ import Testing
     #expect(report.builds.first?.faults.staleReadsRefused == nil)
   }
 
+  @Test func aBuildThatLacksEveryFieldStillReads() {
+    let report = InUseReport.load(from: Data(#"{"schema":1,"builds":[{}]}"#.utf8))
+    #expect(report.platform == .current)
+    #expect(report.builds == [InUseReport.Build(id: .unknown, firstDay: 0, faults: InUseReport.Faults())])
+  }
+
   @Test func theBinaryIsReadFromItsLoadCommands() throws {
     let uuid = try #require(UUID(uuidString: "5E3C9C0E-6C0B-4B0E-9B0B-2F6F3F1D7A11"))
     // mach_header_64, one 16-byte command to step over, then LC_UUID (0x1b, 24 bytes).
