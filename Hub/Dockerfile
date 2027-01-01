@@ -69,8 +69,10 @@ RUN apt-get update \
     && apt-get install --no-install-recommends --yes ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 b4hub \
-    && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin b4hub
+    && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin b4hub \
+    && mkdir -p /usr/share/doc/b4hub
 LABEL org.opencontainers.image.licenses="MIT"
+# The directory is made above: a directory that COPY --chmod creates takes the file's mode, and 0444 cannot be entered.
 COPY --chmod=0444 LICENSE /usr/share/doc/b4hub/copyright
 COPY --from=builder --chmod=0555 /b4hub /usr/local/bin/b4hub
 COPY --from=rdsca --chmod=0444 /rds-global-bundle.pem /etc/ssl/certs/rds-global-bundle.pem
