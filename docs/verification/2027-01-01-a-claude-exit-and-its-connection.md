@@ -6,7 +6,7 @@ The exit of one Claude thread's process no longer changes its connection's statu
 
 ### Run on a Mac, with fixtures and fake runtimes
 
-- 837 tests in 83 suites passed: Claude's adapter, the protocol and client, the connection, attention, sidebar and card models of `WorkspaceUITests`, and the coordinator's sessions (with fake Claude processes that crash), runtime turns, background tasks, usage and relay.
+- 837 tests in 88 suites passed: Claude's adapter, the protocol and client, the connection, attention, sidebar and card models of `WorkspaceUITests`, and the coordinator's sessions (with fake Claude processes that crash), runtime turns, background tasks, usage and relay.
 - Each half of the change taken out by itself made a test fail: the adapter's, the sign-in and status; the model's, the check.
 - A separate review found no fault in the code, and two wrong statements in D-445, since corrected.
 
