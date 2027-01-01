@@ -16,7 +16,7 @@ The steps for the recent window and the operator commands already exist in their
 ### Blockers found while writing this
 
 1. **The test hub could not take a new image; fixed.** The hub image run for `ea64f132` (2027-01-01 02:07 UTC) failed its `Image contract` job, so its deploy to test was skipped. The licence file's directory had been created with mode `0444`, which the hub's user could not enter. `80fb94b1` creates the directory first and makes `Hub/scripts/check-image.sh` name the assertion that fails. Confirm in part 0.1 that the deploys for `80fb94b1` and `92e32243` reached the test hub.
-2. **The recount must skip organisations recounted recently** before a default is set or accounts grow ([runbook 14](../../Infra/README.md#14-entitlements-usage-the-storage-ceiling-and-the-recent-window)). It is not built. It does not block this run, which sets no default.
+2. **The recount must skip organisations recounted recently** before a default is set or accounts grow ([runbook 14](../../Infra/README.md#14-entitlements-usage-the-storage-ceiling-and-the-recent-window)). It was not built when this run began; [D-443](../decisions/D-443-a-pass-spares-what-was-recounted-lately.md) builds it. It does not block this run, which sets no default.
 
 ### What the test hub runs now
 

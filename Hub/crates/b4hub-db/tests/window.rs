@@ -4,6 +4,8 @@
 
 mod common;
 
+use std::time::Duration;
+
 use b4hub_core::change::{
     Change, Page, StoredChange, TranscriptPage, WindowEntry, MAX_PAGE_BYTES, MAX_PULL_LIMIT,
 };
@@ -789,6 +791,47 @@ async fn recompute_marks_its_org_measured(pool: PgPool) {
     assert!(orgs::is_measured(&admin, one.org_id).await.unwrap());
     assert!(!orgs::is_measured(&admin, two.org_id).await.unwrap());
     assert_eq!(orgs::unmeasured(&admin).await.unwrap(), ["two"]);
+}
+
+/// The hub's own pass: an org recomputed within the time given is left alone, and one recomputed
+/// longer ago, or never measured, is recomputed.
+#[sqlx::test(migrations = false)]
+async fn a_recompute_if_stale_leaves_a_fresh_org_alone(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    push(&app, &d, &aged(1, "a", now(), 1)).await;
+    overwrite(&admin, &d, "a", "transcript_bytes = 7").await;
+    let hour = Duration::from_secs(3600);
+    let age = async |sql: &str| {
+        sqlx::query(&format!("UPDATE orgs SET window_recomputed_at = {sql}"))
+            .execute(&admin.pool)
+            .await
+            .unwrap();
+    };
+
+    // A new org starts measured, just now: nothing is read, so the wrong size stays.
+    assert!(window::recompute_if_stale(&app, d.org_id, now(), hour)
+        .await
+        .unwrap()
+        .is_none());
+
+    age("now() - interval '2 hours'").await;
+    let stale = window::recompute_if_stale(&app, d.org_id, now(), hour)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stale.drift.len(), 1);
+    assert_eq!(stale.drift[0].recorded_bytes, 7);
+    // Which made it fresh again.
+    assert!(window::recompute_if_stale(&app, d.org_id, now(), hour)
+        .await
+        .unwrap()
+        .is_none());
+
+    age("NULL").await;
+    let unmeasured = window::recompute_if_stale(&app, d.org_id, now(), hour).await;
+    assert_eq!(unmeasured.unwrap(), Some(Recomputed::default()));
+    assert!(orgs::is_measured(&admin, d.org_id).await.unwrap());
 }
 
 /// The drift is found before the size it is corrected to is refused, so the failure is a late one.

@@ -61,6 +61,23 @@ async fn show(db: &Db, args: &ShowArgs) -> Result<Report, CliError> {
     }
     let threads = window::explain(db, org_id, user_id, days, bytes, unix_seconds()).await?;
     let AccountArgs { org, user } = &args.account;
+    // With no limit set the hub records every thread as served, deleted ones too, and the rule
+    // agrees. No device shows a deleted thread, so it is reported as withheld all the same.
+    let threads: Vec<Explained> = threads
+        .into_iter()
+        .map(|thread| match thread {
+            Explained {
+                deleted: true,
+                verdict: Verdict::Served,
+                ..
+            } => Explained {
+                served: false,
+                verdict: Verdict::Deleted,
+                ..thread
+            },
+            thread => thread,
+        })
+        .collect();
     if let Some(id) = &args.thread {
         let reason = || format!("no thread {id} for user {user} in org {org}");
         let thread = threads

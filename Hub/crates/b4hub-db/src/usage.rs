@@ -3,6 +3,8 @@
 //! module reads it and recounts it from the rows. It also reads the totals the project server
 //! keeps.
 
+use std::time::Duration;
+
 use b4hub_core::change::SYNCED_TABLES;
 use sqlx::types::Uuid;
 use sqlx::{Postgres, Transaction};
@@ -132,6 +134,28 @@ pub(crate) async fn stored_bytes_in(
 /// Takes the org's push lock for its one transaction, so no push moves a number, or a row, while
 /// it counts.
 pub async fn recount(db: &Db, org_id: Uuid) -> Result<Vec<Drift>> {
+    Ok(recount_unless(db, org_id, None).await?.unwrap_or_default())
+}
+
+/// [`recount`], unless the org was recounted within `fresh_for`: then `None`, and nothing is read
+/// or written. The age is read after the push lock is taken, so of two instances that start
+/// together the second waits for the first's recount and then skips its own.
+///
+/// An org is as old as its newest `recounted_at`. One with no usage row has never been recounted
+/// and is always counted, which costs little: it has no synced row either, or it would have one.
+pub async fn recount_if_stale(
+    db: &Db,
+    org_id: Uuid,
+    fresh_for: Duration,
+) -> Result<Option<Vec<Drift>>> {
+    recount_unless(db, org_id, Some(fresh_for)).await
+}
+
+async fn recount_unless(
+    db: &Db,
+    org_id: Uuid,
+    fresh_for: Option<Duration>,
+) -> Result<Option<Vec<Drift>>> {
     // The same sum the triggers keep: `b4hub_row_bytes` of every row, soft-deleted ones included.
     let per_table = SYNCED_TABLES
         .map(|table| {
@@ -161,19 +185,34 @@ pub async fn recount(db: &Db, org_id: Uuid) -> Result<Vec<Drift>> {
     );
     let mut tx = db.tenant_tx(org_id).await?;
     lock_org(&mut tx, org_id).await?;
+    if let Some(fresh_for) = fresh_for {
+        let fresh: bool = sqlx::query_scalar(
+            "SELECT COALESCE(max(recounted_at) > now() - make_interval(secs => $2), false) \
+             FROM user_usage WHERE org_id = $1",
+        )
+        .bind(org_id)
+        .bind(fresh_for.as_secs_f64())
+        .fetch_one(&mut *tx)
+        .await?;
+        if fresh {
+            return Ok(None);
+        }
+    }
     let drift: Vec<(Uuid, i64, i64)> = sqlx::query_as(&sql)
         .bind(org_id)
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(drift
-        .into_iter()
-        .map(|(user_id, recorded, actual)| Drift {
-            user_id,
-            recorded,
-            actual,
-        })
-        .collect())
+    Ok(Some(
+        drift
+            .into_iter()
+            .map(|(user_id, recorded, actual)| Drift {
+                user_id,
+                recorded,
+                actual,
+            })
+            .collect(),
+    ))
 }
 
 /// The `limit` users the hub stores the most for, largest first. Each org is read in its own

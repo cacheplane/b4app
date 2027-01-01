@@ -898,6 +898,7 @@ async fn the_prune_loop_prunes_and_stops_promptly_on_shutdown(pool: PgPool) {
         Duration::from_secs(86_400),
         Duration::from_secs(20),
         Duration::from_secs(3600),
+        Duration::ZERO,
         state.shutdown.clone(),
     ));
     // The first pass runs at once: the cursor behind the horizon starts to resync.
@@ -1255,13 +1256,24 @@ async fn drift(pool: &PgPool, user_id: Uuid, bytes: i64) {
     assert_eq!(changed.rows_affected(), 1);
 }
 
-/// Runs the maintenance loop's first pass until `done`, then stops it.
-async fn one_pass(state: &AppState, mut done: impl AsyncFnMut() -> bool) {
+/// Runs the maintenance loop's first pass until `done`, then stops it. Every org is recounted,
+/// however lately it was.
+async fn one_pass(state: &AppState, done: impl AsyncFnMut() -> bool) {
+    one_pass_sparing(state, Duration::ZERO, done).await;
+}
+
+/// [`one_pass`], leaving alone the orgs recounted or recomputed within `fresh_for`.
+async fn one_pass_sparing(
+    state: &AppState,
+    fresh_for: Duration,
+    mut done: impl AsyncFnMut() -> bool,
+) {
     let task = tokio::spawn(serve::prune_loop(
         state.db.clone(),
         Duration::from_secs(86_400),
         Duration::from_secs(20),
         Duration::from_secs(3600),
+        fresh_for,
         state.shutdown.clone(),
     ));
     let started = Instant::now();
@@ -1375,6 +1387,48 @@ async fn maintenance_pass_recomputes_every_orgs_window(pool: PgPool) {
             (&json!(recorded), &json!(actual))
         );
     }
+}
+
+/// A pass leaves alone an org that was recounted lately, as every org is when a second instance
+/// starts after the first, and still recounts the one that was not.
+#[sqlx::test(migrations = false)]
+async fn a_pass_spares_the_orgs_recounted_lately(pool: PgPool) {
+    let (admin, state) = migrated(&pool).await;
+    let mut macs = Vec::new();
+    for org in ["spare-a", "spare-b"] {
+        let seeded = orgs::seed(&admin, org, org, org, org, &format!("{org}@example.test"))
+            .await
+            .unwrap();
+        let ttl = Duration::from_secs(600);
+        let code = devices::create_enrollment_code(&admin, seeded.org_id, seeded.user_id, ttl)
+            .await
+            .unwrap();
+        let mac = devices::redeem(&state.db, &code, "Mac", "macos")
+            .await
+            .unwrap();
+        push_fixture(&state, &mac.token).await;
+        usage::recount(&state.db, mac.org_id).await.unwrap();
+        macs.push(mac);
+    }
+    // The org the loop visits first stays fresh, so it has been passed over by the time the other,
+    // recounted a day ago, is corrected.
+    let (first, _) = orgs::list(&state.db).await.unwrap()[0].clone();
+    let fresh = macs.iter().find(|mac| mac.org_id == first).unwrap();
+    let stale = macs.iter().find(|mac| mac.org_id != first).unwrap();
+    let right = stored_bytes(&state, stale).await;
+    sqlx::query("UPDATE user_usage SET recounted_at = now() - interval '1 day' WHERE org_id = $1")
+        .bind(stale.org_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    drift(&pool, fresh.user_id, 7).await;
+    drift(&pool, stale.user_id, 7).await;
+
+    one_pass_sparing(&state, serve::RECOUNT_FRESH_FOR, async || {
+        stored_bytes(&state, stale).await == right
+    })
+    .await;
+    assert_eq!(stored_bytes(&state, fresh).await, 7);
 }
 
 #[sqlx::test(migrations = false)]
