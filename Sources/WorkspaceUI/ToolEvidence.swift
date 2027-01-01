@@ -35,6 +35,7 @@ enum ToolEvidence {
   static let rawLimit = 2_000
 
   static func detail(of item: DisplayItem) -> Detail {
+    RenderWork.note(.evidence, in: item.threadId)
     let payload = item.payload
     let changes = (payload["changes"]?.arrayValue ?? []).map {
       Change(path: $0["path"]?.stringValue ?? "", diff: $0["diff"]?.stringValue)

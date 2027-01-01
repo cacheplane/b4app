@@ -207,6 +207,7 @@ struct WorkCard: Equatable, Sendable, Identifiable {
   static func of(
     _ detail: ThreadDetail, isSending: Bool = false, open: Set<String> = [], asking: Asking = Asking()
   ) -> WorkCard? {
+    RenderWork.note(.cards, in: detail.thread.id)
     let held = CardProblem.heldTurn(in: detail, facts: asking.facts)
     let turn = turn(in: detail.turns, holding: held)
     let pending = Pending(detail, isReadOnly: asking.facts.isReadOnly)

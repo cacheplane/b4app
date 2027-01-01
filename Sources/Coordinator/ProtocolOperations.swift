@@ -191,7 +191,7 @@ extension SessionService {
   /// Explicit read-only reconciliation by durable ID. This path cannot create or resend a command.
   func checkStagedProtocolOperation(
     _ prepared: StagedProtocolProjection, id: UUID, via link: StagedProtocolLink,
-    stopTarget: StopTarget? = nil
+    verifiedSnapshot: VerifiedSnapshot? = nil
   ) async throws -> ProtocolOperationState {
     guard !closing, prepared.session == ObjectIdentifier(self) else { throw Self.operationRefusal }
     let stored = try db.protocolInquiry(prepared.precondition, id: id, admission: prepared.admission)
@@ -205,12 +205,12 @@ extension SessionService {
     default: throw Self.operationRefusal
     }
     return try await stagedProtocolOperation(
-      prepared, id: id, action: action, attempt: .check, via: link, stopTarget: stopTarget)
+      prepared, id: id, action: action, attempt: .check, via: link, verifiedSnapshot: verifiedSnapshot)
   }
 
   func stagedProtocolOperation(
     _ prepared: StagedProtocolProjection, id: UUID, action: AgentProtocol.Action,
-    attempt: ProtocolAttempt, via link: StagedProtocolLink, stopTarget: StopTarget? = nil
+    attempt: ProtocolAttempt, via link: StagedProtocolLink, verifiedSnapshot: VerifiedSnapshot? = nil
   ) async throws -> ProtocolOperationState {
     let state = prepared.precondition
     let owner = state.owner
@@ -256,7 +256,7 @@ extension SessionService {
           (link.receiptSeconds ?? 0) >= 604_800
         else { throw Self.operationRefusal }
       }
-      return try operationTransport(staged, link, stopDeadline: stopTarget?.deadline)
+      return try operationTransport(staged, link, stopDeadline: verifiedSnapshot?.deadline)
     }
     func commit(_ resolution: ProtocolResolution) async throws -> ProtocolOperationState {
       guard !closing else { throw Self.operationRefusal }
@@ -273,13 +273,15 @@ extension SessionService {
       let peer = try transport()
       if let generation {
         let recovery: AgentProtocol.Recovery
-        // Reuse Stop's validated image and deadline when checking a reply that finished first.
+        // A settled observation already supplied the verified Thread. Check its Run
+        // directly, even if the next Thread read would stall or see a later turn.
         // Replaying an existing Stop still needs a fresh read of its outcome.
-        if let stopTarget, cancel || attempt == .check {
-          guard stopTarget.thread == thread, stopTarget.image.generation.rawValue == generation else {
+        if let verifiedSnapshot, cancel || attempt == .check {
+          guard verifiedSnapshot.thread == thread, verifiedSnapshot.image.generation.rawValue == generation
+          else {
             return saved
           }
-          recovery = stopTarget.image
+          recovery = verifiedSnapshot.image
         } else {
           guard let snapshot = try? await peer.thread(id: thread), snapshot.threadID == thread,
             let fresh = try? Self.recovery(snapshot, generation: generation)

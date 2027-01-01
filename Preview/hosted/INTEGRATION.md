@@ -11,22 +11,82 @@ Merging the app changes does not activate the service.
 
 ## Estimate the incremental cost
 
-Use a new estimate and owner approval before activation. The existing
-$70 monthly test budget is an alert threshold, not evidence of unused funds.
+Refresh the rates and the test account’s actual spend before launch. The
+existing $70 monthly target emails above 150% ($105). Billing can lag.
+Keep this four-hour trial separate and leave the monthly budget unchanged.
 
-| Item | Estimate in USD |
-| --- | --- |
-| One 0.25 vCPU, 0.5 GiB [Linux ARM Fargate task](https://aws.amazon.com/fargate/pricing/) | About $7.21 for 730 hours using the US East example rates. Check Ohio before launch. |
-| One [public IPv4 address](https://aws.amazon.com/vpc/pricing/) for task egress | $0.005/hour, or $3.65/month. The service only accepts the load balancer on port 8080. |
-| One attended [t4g.medium worker](https://aws-pricing.com/t4g.medium.html), IPv4, 20 GiB [gp3](https://aws.amazon.com/ebs/pricing/) | About $0.041/hour at $0.0336 compute, $0.005 address and $1.60/month prorated disk. Termination timer at 210 minutes. Verify termination independently. |
-| [Private LangSmith preview](https://docs.langchain.com/langsmith/usage-and-billing) | The operator estimates $0.05 per submission and $0.10 per started hour. Reserve $0.15 per attempt, at most $0.30 for two. Verify plan and rates. No model key. |
+| Increment | Planning estimate in USD |
+| --- | ---: |
+| Four hours of [ARM Fargate](https://aws.amazon.com/fargate/pricing/) in Ohio at 0.25 vCPU and 0.5 GB including [IPv4](https://aws.amazon.com/vpc/pricing/) | $0.060 |
+| Up to four 15-minute operator sessions at the same size | $0.015 |
+| One [t4g.medium](https://aws.amazon.com/ec2/pricing/on-demand/) for 210 minutes, IPv4 and 20 GB [gp3](https://aws.amazon.com/ebs/pricing/) | $0.143 |
+| Two 30-minute [Small Serverless previews](https://docs.langchain.com/langsmith/billing) at [one dollar per LSU](https://www.langchain.com/pricing), assuming 0.072 LSU/hour | $0.072 |
+| **Modeled total** | **$0.29** |
 
-A four-hour service check with a 3.5-hour worker is roughly **$0.20 in
-compute, IPv4 and disk**, plus the **$0.30** admission estimate. The service
-alone would add approximately **$10.86/month** if kept running. Exclude
-variable load balancer, storage, versions, ECR, traffic, requests, telemetry,
-provider plan fees and delayed cleanup. Reuse the existing listener, network,
-database, registration, DNS and certificate. Do not create another Hub.
+Use a **$2 trial budget**. Stop new work at $1 estimated incremental
+spend or on any unexplained charge. Keep the balance for cleanup. Include
+ECR, requests, storage versions, traffic, load balancer use and telemetry
+when tracking the total. The worker reserves $0.30 for two submissions.
+That conservative reservation covers the same previews as the $0.072
+estimate. Neither amount caps the invoice. Verify the actual data plane,
+plan and rate before any transfer. No model calls, new seats or plan change.
+The web task alone costs about $10.86 per 730 hours if left running.
+
+## Rehearse locally
+
+From a clean checkout, install the Preview dependencies using Node 24.
+Prepare the [Mac and local project approval rehearsal](MAC.md#rehearse-project-approval-offline),
+[temporary login and revocation](OPERATOR.md#prepare-offline),
+[separate restore and version cleanup](OBJECTS.md) and
+[credential syntax check](CREDENTIAL.md). The credential check uses
+only the selected root file. Leave staging for the attended live run.
+
+The following builds use public dependency registries and a pinned RDS
+trust bundle. They contact no customer services. The image probes and
+both project builds run with container networking disabled. Supply a
+private, empty `review` directory outside the checkout. For Docker Desktop,
+set `B4_PREVIEW_DOCKER_SOCKET` to the local Unix socket if needed.
+
+```bash
+set -eu
+umask 077
+mkdir "$review/web" "$review/worker"
+npm ci --prefix Preview --ignore-scripts --no-audit --no-fund
+bash Preview/hosted/package.sh "$review/web" --shared-web
+bash Preview/hosted/package.sh "$review/worker" --beta "$PWD/Preview/example/project"
+node Preview/hosted/rehearse-images.mjs "$review/web/shared-web.id" "$review/worker/images"
+python3 -B Preview/hosted/infra/recovery.py
+```
+
+Expect three graphs and two sealed stages from a synthetic project with a
+renamed nested entry and then a prompt edit. The nonroot Caddy probe checks
+the beta marker and refuses an unrelated route. The worker imports its
+supervisor and refuses to operate without settings. This does not test
+ECS, database TLS, IAM, real S3 or the provider. The trial must use the
+exact reviewed project lock, image and report.
+
+To keep an unmodified synthetic folder and a separate operator report for
+the attended test, run the following once in the same private directory.
+Keep the review directory outside every watched folder.
+
+```bash
+export B4_PREVIEW_BUILD_IMAGE=$(awk '{print $2}' "$review/worker/images")
+node --input-type=module - "$review" <<'JS'
+import { syntheticProject } from './Preview/hosted/rehearse-images.mjs'
+import { buildProject } from './Preview/build/index.mjs'
+const root = process.argv[2]
+const source = root + '/Review Team'
+await syntheticProject(source)
+await buildProject({ source, output: root + '/pack' })
+JS
+node Preview/hosted/project-policy.mjs "$review/pack/report.json"
+```
+
+Select only `Review Team` on the Mac. Compare the reported tree to the
+first backup. Use `$review/pack/report.json` wherever the example below
+refers to `$review/report.json`. The permitted nested edit for this copy is
+in `src/app/ops/review_queue/index.ts`. Change the prompt there only after
+the first preview is ready.
 
 ## Inspect and render
 
@@ -43,11 +103,15 @@ python3 -B Preview/hosted/infra/integration.py check
 
 Keep the following review outputs in an owner-only directory outside the
 repository. Supply one unique resource prefix `b4-preview-<12 lowercase hex>`
-for all three templates. Use the synthetic account's organization and user
+for all four templates. Use the synthetic account's organization and user
 UUIDs from an operator-managed, nonpersonal test organization. Review a
 single SSH public key, the pinned **projects image** digest URI in the test
 Hub repository and the offline builder image ID. A local Docker image ID
 cannot replace a registry manifest digest. The running Hub image is rejected.
+Generate a dedicated commentless Ed25519 key with
+`ssh-keygen -t ed25519 -C '' -f "$review/id"` and verify the public
+fingerprint with `ssh-keygen -lf "$review/id.pub"`. Only the public file
+goes into the template.
 
 ```bash
 umask 077
@@ -57,25 +121,58 @@ python3 -B Preview/hosted/infra/worker.py "$prefix" "$review/inventory.json" \
   "$review/id.pub" > "$review/worker.json"
 python3 -B Preview/hosted/infra/integration.py render "$prefix" "$review/inventory.json" \
   "$projects_digest_uri" "$org" "$owner" > "$review/projects.json"
-python3 -B Preview/hosted/window.py --inventory "$review/inventory.json" \
-  --org "$org" --owner "$owner" --workspace "$b4run_workspace" \
-  --builder "$builder_id" --out "$review/window"
+python3 -B Preview/hosted/infra/operator_access.py prepare "$prefix" \
+  "$review/inventory.json" "$projects_digest_uri" "$org" "$owner" "$review/operator"
 ```
 
 Use `package.sh` with `--shared-web` and `--beta` in separate empty private
 directories for the Linux arm64 images. Build from the reviewed commit.
 The web task uses the shared-web image, no worker or Hub server. The worker
-uses the supervised beta runtime and offline builder. The three templates
+uses the supervised beta runtime and offline builder. The four templates
 default to disabled and check the test account and region. Their scopes are
-storage and IAM roles, an attended worker without inbound network access,
+storage and IAM roles, a temporary operator task, an attended worker without inbound network access,
 and a single service for `/hosted-beta`, `/v1/projects/*` and
 `/v1/phone/status` on the test host. No other paths change.
+
+## Review each change set
+
+Use a new stack and change set named `$prefix-$kind` for each of
+`storage`, `operator`, `projects` and `worker`. Renderers default to
+disabled. Review the intended enabled changes before execution. Require
+a `CREATE` request, no service role or tags, and `CAPABILITY_NAMED_IAM`
+only for storage and operator. Check the original request independently.
+The change description alone cannot prove the request type or role. Obtain
+the original template body and complete change description using the
+**same immutable change-set ARN** on the verified test account. Record
+their provenance. Export the original JSON body alone, with no wrapper.
+Save the full `DescribeStacks` response for that exact `StackId` in
+`$stack_json`. It must contain one new stack in `REVIEW_IN_PROGRESS`.
+The command below reads files only. This example checks the projects service.
+
+```bash
+python3 -B Preview/hosted/infra/review.py projects "$prefix" \
+  "$review/inventory.json" "$original_json" "$description_json" \
+  --stack "$stack_json" --change-set-id "$arn" \
+  --image "$projects_digest_uri" --org "$org" --owner "$owner"
+```
+
+For storage omit the image, organization and owner. For the operator
+supply only the image. For the worker supply only `--public-key "$review/id.pub"`.
+Keep `--stack` and `--change-set-id` for all four. The check regenerates the expected
+template and requires every expected resource to be an addition. Stop
+on any discrepancy, update, replacement, deletion, unexpected role or
+truncated result. Independently review the resolved worker AMI and
+execution identity. Local files cannot prove their own origin. Recheck
+the full ARN and original body from the service immediately before any
+authorized action. No automated deployment follows a passing comparison.
+
+Install the [guarded schema](OPERATOR.md) before the first backup. Keep
+the trial owner isolated. Never use a starter offer to obtain install SQL.
 
 ## General project review
 
 Use Node 24 and run `npm ci --prefix Preview --ignore-scripts --no-audit --no-fund`
-before compiling the policy or running the hosted tests. The original
-starter uses the command above. For another supported
+before compiling the policy or running the hosted tests. For a supported
 [B4 project](../PROJECTS.md), prepare a separate window after saving its
 source. Review the same tree and the private, operator-generated pack v2
 report. Use a fresh private directory per project. Build the offline image
@@ -88,6 +185,9 @@ python3 -B Preview/hosted/window.py --inventory "$review/inventory.json" \
   --report "$review/report.json" --max-submissions "$approved_count"
 ```
 
+Use the [operator access procedure](OPERATOR.md) to bind the temporary
+login to that grant. Compare both copies of the template and installation
+SQL before opening. Transfer only the [reviewed control key](CREDENTIAL.md).
 The 45-minute window starts at preparation. Choose one submission for
 an initial private preview or two for an initial preview and one replacement
 or rollback. Count US$0.15 per submission against the planned allowance.
@@ -101,9 +201,11 @@ using their absolute private paths and a total reservation limit in cents.
 
 ```sh
 python3 -B Preview/hosted/beta_ops.py windows --budget-cents "$approved_cents" \
-  "$review/first" "$review/second"
+  "$review/first"
 ```
 
+For this trial use `approved_cents=30` with one window. Include every
+other window for the same owner if a later test covers multiple projects.
 This command reads only the supplied files. It reports totals, retains
 removed submissions in spend and exits unsuccessfully for mismatched
 owners, duplicate grants, uncertain jobs, overdue removal, excess planned
@@ -139,8 +241,8 @@ The existing Hub health and backup checks remain separate.
    workspace. An earlier v1 role needs explicit cleanup and retirement
    before the first general-project worker is installed. Closed grants
    reserve their project IDs. This beta has no same-project renewal.
-   Review a separate, temporary worker login procedure
-   before enabling it. Do not delete or replace the owner, writer or grant
+   Use the [temporary worker procedure](OPERATOR.md)
+   only for the first general-project grant. Do not delete or replace the owner, writer or grant
    until all provider receipts have been reconciled.
 4. Verify the exact dedicated US `b4run` workspace and an empty inventory.
    Preserve the build seed privately for recovery. The attended worker uses
@@ -215,12 +317,17 @@ generated CLI files and a simulated provider. It never needs a cloud key.
 ```bash
 python3 -B -m unittest discover -s Preview/hosted -p 'test_*.py'
 npm test --prefix Preview
-export CARGO_TARGET_DIR="$PWD/Hub/target"
-source <(./Hub/scripts/test-db.sh)
-cargo test --locked --manifest-path Preview/hub/Cargo.toml
-cargo build --locked --manifest-path Preview/hub/Cargo.toml --example fixture
-B4_SUPERVISOR_TEST=local-only node --test Preview/test/supervisor.test.mjs
-./Hub/scripts/test-db.sh --stop
+(
+  set -eu
+  export CARGO_TARGET_DIR="$PWD/Hub/target"
+  db=$(./Hub/scripts/test-db.sh)
+  trap './Hub/scripts/test-db.sh --stop' EXIT
+  export DATABASE_URL="${db#export DATABASE_URL=}"
+  [[ "$DATABASE_URL" == postgres://postgres@127.0.0.1:*/postgres ]] || exit 1
+  cargo test --locked --manifest-path Preview/hub/Cargo.toml
+  cargo build --locked --manifest-path Preview/hub/Cargo.toml --example fixture
+  B4_SUPERVISOR_TEST=local-only node --test Preview/test/supervisor.test.mjs
+)
 ```
 
 The seven files in `Preview/test/fixtures/release-team` are generated by

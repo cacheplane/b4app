@@ -127,6 +127,12 @@ enum ProtocolRuntimeCheck {
     }
     let pending = try database.pendingRuntimeRequests(threadId: thread)
     guard pending.count == 1, let request = pending.first else { throw Failure.permission }
+    // Reopen the observer while a settled Run still needs a permission decision.
+    // The explicit read and the observer must agree without answering or resubmitting.
+    _ = try await sessions.threadReconcile(.init(threadId: thread))
+    guard try database.pendingRuntimeRequests(threadId: thread).map(\.id) == [request.id],
+      try database.turn(operationId: operation)?.status == .waitingForUser
+    else { throw Failure.permission }
     _ = try await sessions.requestRespond(.init(requestId: request.id, decision: decision))
     try await waitForTurn(database, operation: operation, outcome: .completed)
     guard try database.pendingRuntimeRequests(threadId: thread).isEmpty else { throw Failure.permission }

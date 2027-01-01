@@ -4,6 +4,7 @@ import Observation
 import SwiftUI
 import Synchronization
 import Testing
+import WorkspaceClient
 import WorkspaceProtocol
 import WorkspaceSync
 
@@ -644,7 +645,8 @@ extension MirrorModelTests {
   /// The phone's model with its Mac online, thread-1 withheld (unless `window` says otherwise), and
   /// nothing open. thread-2 is a thread of the same Mac with no turns.
   private func older(
-    _ window: [WindowEntry] = [WindowEntry(threadId: "thread-1", served: false, hasTranscript: true)]
+    _ window: [WindowEntry] = [WindowEntry(threadId: "thread-1", served: false, hasTranscript: true)],
+    through late: LateRead? = nil
   ) async throws -> Older {
     let store = try MirrorStore.inMemory()
     let fixture = try fixtureAsStored()
@@ -665,7 +667,12 @@ extension MirrorModelTests {
         protocol: 1, minClientProtocol: 1, deviceId: "phone-1", role: .client, heartbeatSeconds: 10,
         hubTime: Timestamp.now()))
     let transport = MirrorTransport(store: store, version: "0.2.0", relay: relay)
-    let model = WorkspaceModel(transportProvider: { transport }, accountSource: .host)
+    var reached: any WorkspaceTransport = transport
+    if let late {
+      late.wrap(transport)
+      reached = late
+    }
+    let model = WorkspaceModel(transportProvider: { [reached] in reached }, accountSource: .host)
     model.refetchDelay = .milliseconds(5)
     model.connect()
     try #require(await model.settledLink() == .ready)
@@ -918,8 +925,8 @@ extension MirrorModelTests {
   // MARK: Reading the newest page again
 
   /// thread-1 open with items 5 and 6 of its history read, and older ones left.
-  private func loadedOlder() async throws -> Older {
-    let older = try await older()
+  private func loadedOlder(through late: LateRead? = nil) async throws -> Older {
+    let older = try await older(through: late)
     await older.model.openThread(id: "thread-1")
     try await older.answer([5, 6], next: 5)
     try await waitUntil("loaded") { older.model.remoteHistory == .loaded(more: true) }
@@ -1006,6 +1013,29 @@ extension MirrorModelTests {
     try await expectNoRead(older)
     #expect(older.ids == ["old-5", "old-6", "old-7", "item-9"])
     await model.disconnect()
+  }
+
+  /// The same end told again by a read: one asked for while the turn ran lands after its end was heard, and
+  /// the read after it says the turn ended. The page is read once.
+  @Test func aLateReadOfTheThreadDoesNotAskForThePageAgain() async throws {
+    let late = LateRead()
+    let older = try await loadedOlder(through: late)
+    older.socket.deliver(try turnEvent(.turnStateChanged, turn(.running)))
+    func status() -> TurnStatus? { older.model.detail?.turns.first { $0.id == "turn-live" }?.status }
+    try await waitUntil("the turn runs") { status() == .running }
+    while let task = older.model.refetchTasks["thread-1"] { await task.value }
+
+    late.holdNext()
+    older.model.scheduleRefetch(threadId: "thread-1")
+    try await waitUntil("the read is answered, and late") { late.isHolding }
+    older.socket.deliver(try turnEvent(.turnFinished, turn(.terminal)))
+    #expect(try await older.answer([7], next: 7) == nil)
+    try await waitUntil("the missed item") { older.ids == ["old-5", "old-6", "old-7"] }
+    late.release()
+    while let task = older.model.refetchTasks["thread-1"] { await task.value }
+    #expect(status() == .terminal)
+    try await expectNoRead(older)
+    await older.model.disconnect()
   }
 
   /// More was missed than one page holds: the pages between are read before any is shown.
@@ -1176,5 +1206,64 @@ extension MirrorModelTests {
     let neighbour = try #require(model.neighbourDetails["thread-1"])
     #expect(neighbour.history == .onMac && !TranscriptContent.saysEmpty(neighbour, pending: nil))
     await model.disconnect()
+  }
+}
+
+/// A phone transport that can keep back the answer to one `thread.read`, as its caller can be slower to take
+/// it than the model is to hear the events that came after it.
+private final class LateRead: WorkspaceTransport {
+  let incoming: AsyncStream<Data>
+  private let continuation: AsyncStream<Data>.Continuation
+  private struct State {
+    var inner: MirrorTransport?
+    var pump: Task<Void, Never>?
+    var armed = false
+    var requestId: String?
+    var line: Data?
+  }
+  private let state = Mutex(State())
+
+  init() { (incoming, continuation) = AsyncStream.makeStream(of: Data.self) }
+
+  func wrap(_ inner: MirrorTransport) {
+    let pump = Task { [weak self] in
+      for await line in inner.incoming { self?.pass(line) }
+      self?.continuation.finish()
+    }
+    state.withLock { ($0.inner, $0.pump) = (inner, pump) }
+  }
+
+  /// The next `thread.read` is answered by `release`.
+  func holdNext() { state.withLock { $0.armed = true } }
+
+  var isHolding: Bool { state.withLock { $0.line != nil } }
+
+  func release() {
+    if let line = state.withLock({ $0.line.take() }) { continuation.yield(line) }
+  }
+
+  private func pass(_ line: Data) {
+    let held = state.withLock { state -> Bool in
+      guard let id = state.requestId, String(decoding: line, as: UTF8.self).contains(id) else { return false }
+      (state.requestId, state.line) = (nil, line)
+      return true
+    }
+    if held { ConditionNudge.post() } else { continuation.yield(line) }
+  }
+
+  func send(_ line: Data) async throws {
+    let command = try JSONCoding.decoder.decode(CommandEnvelope.self, from: line)
+    let inner = state.withLock { state in
+      if state.armed, command.method == WorkspaceProtocol.Method.threadRead.rawValue {
+        (state.armed, state.requestId) = (false, command.requestId)
+      }
+      return state.inner
+    }
+    try await inner?.send(line)
+  }
+
+  func close() async {
+    await state.withLock { $0.inner }?.close()
+    state.withLock { $0.pump }?.cancel()
   }
 }

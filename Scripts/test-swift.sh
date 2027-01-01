@@ -20,12 +20,14 @@ discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)
 
 # These tests follow the Mac card frame by frame. Even the bounded discovery
 # batch kept its main thread busy for an entire animation on a hosted Mac.
-motion='^WorkspaceUITests\.ThreadCardViewTests/'
+# TranscriptWorkTests lays out whole threads on the main thread: on a hosted Mac it took
+# 239 s in the larger batch and 52 s here, one test at a time.
+motion='^WorkspaceUITests\.(ThreadCardViewTests|TranscriptWorkTests)/'
 # These turn motion on for their whole process (SystemMotion.on), so they have one of their own.
 movement='^WorkspaceUITests\.(CalloutEdgeWindowTests|LayerMotionTests|NewThreadHorizonTests|ProjectCapsulesViewTests)/'
 # These fixtures need prompt main actor turns for network replies and layout.
 # Keep them away from the sidebar press loop and the larger UI batch.
-deadlines='^WorkspaceSyncTests\.PhonePreviewStatusTests/|^WorkspaceUITests\.(PhoneListViewsTests/|TranscriptScrollTests/openingAStepLeavesItsRowWhereItWas)'
+deadlines='^WorkspaceSyncTests\.PhonePreviewStatusTests/|^WorkspaceUITests\.(PhoneListViewsTests/|TranscriptScrollTests/(openingAStepLeavesItsRowWhereItWas|reachingTheTopAsksForOneOlderPageAndKeepsTheReadersPlace))'
 # Both version probes must fire a 200 ms timer before a five-second fake CLI exits.
 deadlines+='|^(ClaudeAdapterTests\.ClaudeInspectorTests|CodexAdapterTests\.CodexInspectorTests)/aVersionThatDoesNotAnswerIsNotIncompatible\('
 database='^(WorkspaceStorageTests|CoordinatorTests)\.'
@@ -47,7 +49,7 @@ if [[ $# == 1 && $1 == --ci ]]; then
   # for the sign-out timer and the transcript's layout passes on hosted Macs.
   SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 \
     swift test --skip-build --skip "$already_run" || status=1
-  B4APP_TIMING=1 swift test --skip-build --filter 'ParserTimingTests|CodeColouringTimingTests' || status=1
+  B4APP_TIMING=1 swift test --skip-build --filter 'ParserTimingTests|CodeColouringTimingTests|TranscriptGrowthTimingTests' || status=1
   exit "$status"
 fi
 

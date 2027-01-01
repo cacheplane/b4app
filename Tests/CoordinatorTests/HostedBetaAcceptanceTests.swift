@@ -7,7 +7,8 @@ import WorkspaceSync
 
 @testable import Coordinator
 
-/// Explicit operator exercise only. Uses two separate Mac registrations on the same synthetic account.
+/// Legacy isolated HTTPS operator exercise only. The shared beta requires a reviewed offer.
+/// Uses two separate Mac registrations on the same synthetic account.
 /// A successful run requests one preview. An interrupted run resumes the same writer session.
 struct HostedBetaAcceptanceTests {
   private static let env = ProcessInfo.processInfo.environment
@@ -128,17 +129,25 @@ struct HostedBetaAcceptanceTests {
     #expect(throws: Failure.self) { try run.invite("writer") }
   }
 
-  @Test(.enabled(if: enabled)) func twoMacsAndPhone() async throws {
-    guard let pin = Self.env["B4_HOSTED_ORIGIN"], let origin = HubURL.hostedOrigin(pin),
-      let raw = Self.env["B4_PROJECT_TEST_ID"], let project = UUID(uuidString: raw),
-      let path = Self.env["B4_HOSTED_INVITES"], let source = Self.env["B4_PROJECT_TEST_SOURCE"]
-    else { throw Failure.input }
-    let run = try Run(path)
-    defer { close(run.directory) }
-    let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    try FileManager.default.createDirectory(
-      at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-    defer { try? FileManager.default.removeItem(at: scratch) }
+  // Refuse the shared service before reading any invite or enrolling either Mac.
+  private static func isolatedOrigin(_ pin: String) -> URL? {
+    guard pin != "https://hub.test.b4.run" else { return nil }
+    return HubURL.hostedOrigin(pin)
+  }
+
+  @Test func legacyTrialRefusesTheSharedBetaOffline() {
+    #expect(Self.isolatedOrigin("https://hub.test.b4.run") == nil)
+    #expect(Self.isolatedOrigin("https://hub.b4.run") == nil)
+    #expect(Self.isolatedOrigin("https://preview.test.b4.run") != nil)
+  }
+
+  // The edited copy has a pinned, nonstarter tree. It can also serve as a
+  // general project before its first save in the local shared-beta rehearsal.
+  static func editedSample(
+    _ source: String, in scratch: URL
+  ) async throws -> (
+    ProjectSourceRoot.Snapshot, ProjectSourceRoot, ProjectSourceRoot.Snapshot
+  ) {
     let folder = scratch.appending(path: "Writer")
     let original = try await ProjectSourceRoot(path: source).capture()
     guard original.tree == Self.baseline else { throw Failure.input }
@@ -156,6 +165,21 @@ struct HostedBetaAcceptanceTests {
     let root = try ProjectSourceRoot(path: folder.path)
     let edit = try await root.capture()
     guard edit.tree == Self.edit else { throw Failure.input }
+    return (original, root, edit)
+  }
+
+  @Test(.enabled(if: enabled)) func twoMacsAndPhone() async throws {
+    guard let pin = Self.env["B4_HOSTED_ORIGIN"], let origin = Self.isolatedOrigin(pin),
+      let raw = Self.env["B4_PROJECT_TEST_ID"], let project = UUID(uuidString: raw),
+      let path = Self.env["B4_HOSTED_INVITES"], let source = Self.env["B4_PROJECT_TEST_SOURCE"]
+    else { throw Failure.input }
+    let run = try Run(path)
+    defer { close(run.directory) }
+    let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(
+      at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let (original, root, edit) = try await Self.editedSample(source, in: scratch)
 
     var stage = Failure.enroll
     do {

@@ -457,6 +457,7 @@ struct TranscriptContent: View {
       Text("No messages yet. Say something below.").llaMuted()
     }
     let window = window(unfolded)
+    let _ = RenderWork.note(.rowsDrawn, window.entries.count, in: detail.thread.id)
     if window.hidden > 0 {
       Button("Show earlier") { folds.showEarlier(keeping: window.entries.first?.id) }
         .buttonStyle(.llaLink)
@@ -859,7 +860,8 @@ struct TranscriptRow: View {
         // The parser drops blank lines at either end, so nothing is trimmed here.
         MarkdownText(
           document: streams.document(for: item),
-          streaming: item.nativeItemId.map(streams.isStreaming) ?? false
+          streaming: item.nativeItemId.map(streams.isStreaming) ?? false,
+          thread: item.threadId
         )
         .equatable()
         if let note = Self.note(for: item) { Text(note).llaCaption() }

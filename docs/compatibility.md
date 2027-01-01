@@ -9,6 +9,15 @@ report `apiKey` on reads and `apikey` in update notifications. No account
 identifier is available for keys. The minimum version is unchanged.
 See [setup and limitations](reference.md#codex-authentication-and-billing).
 
+## Existing beta rehearsal (2027-01-01)
+
+Use Node 24, Python 3.11 or later and the matching project schema with Hub
+migrations through 0029. The [operator rehearsal](../Preview/hosted/OPERATOR.md)
+uses PostgreSQL 17 and can exercise the matching psql client. The optional
+image pass uses local Linux ARM64 images and Docker. The older automated
+starter invitation test refuses the shared host before enrollment.
+No app, CLI or phone protocol change is required.
+
 ## Project library and reviewed previews (2026-12-31)
 
 Upgrade the app, CLI and coordinator together for local discovery, review,
