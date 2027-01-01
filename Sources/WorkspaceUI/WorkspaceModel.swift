@@ -793,7 +793,7 @@ public final class WorkspaceModel {
   @ObservationIgnored var threadReadsOut: [Int: ThreadReadOut] = [:]
   @ObservationIgnored var threadReadCount = 0
   /// Where this model is in the client's event stream: the last event `observe` took, or the hello's place
-  /// before the first, and the epoch those numbers belong to.
+  /// before the first, and the epoch those numbers belong to. 0 and nil before the client's hello.
   @ObservationIgnored private(set) var appliedSequence = 0
   @ObservationIgnored private(set) var streamEpoch: String?
   /// How many snapshots are out, and what was said meanwhile, for them.
@@ -974,8 +974,13 @@ public final class WorkspaceModel {
         }
         let client = WorkspaceClient(transport: transport)
         self.client = client
-        // Numbers of the old stream say nothing of the new one.
+        // Numbers of the old stream say nothing of the new one. Forgotten here and not at the hello: a read or
+        // a page can be asked for through this client before its hello, and is then placed before all of it.
         heardForSnapshots = []
+        streamEpoch = nil
+        appliedSequence = 0
+        liveRows = LiveRows()
+        forgetPagePlaces()
         inUse.watch(client)
         let hello = try await client.ready()
         // From the hello, not from `covered`: a reconnect reads the open thread before `observe` begins.
@@ -983,9 +988,6 @@ public final class WorkspaceModel {
         if self.client === client {
           streamEpoch = hello.epoch
           appliedSequence = hello.sequence
-          // Nor must the old stream's numbers judge this one's events and reads.
-          liveRows = LiveRows()
-          forgetPagePlaces()
         }
         // Subscribed before the first snapshot, so nothing emitted after it is lost (presence
         // included); the events the snapshot already covers are skipped in `observe`.

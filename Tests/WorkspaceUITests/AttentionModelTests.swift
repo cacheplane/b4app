@@ -14,6 +14,7 @@ final class ScriptedTransport: WorkspaceTransport {
   let incoming: AsyncStream<Data>
   private let continuation: AsyncStream<Data>.Continuation
   let epoch = "scripted-epoch"
+  private let hello: HelloEnvelope
   private let state = Mutex(State())
 
   struct Call: Sendable {
@@ -53,15 +54,18 @@ final class ScriptedTransport: WorkspaceTransport {
     case hold
   }
 
-  init(guardedImport: Int? = nil, preview: Int? = nil) {
+  /// Without `greets`, the hello comes only with `greet()`.
+  init(guardedImport: Int? = nil, preview: Int? = nil, greets: Bool = true) {
     (incoming, continuation) = AsyncStream.makeStream(of: Data.self)
-    let hello = HelloEnvelope(
+    hello = HelloEnvelope(
       epoch: epoch, sequence: 0, coordinator: CoordinatorIdentity(version: "t", pid: 1),
       guardedSessionImportVersion: guardedImport, sessionPreviewVersion: preview)
-    continuation.yield(try! NDJSON.encodeLine(hello))
+    if greets { greet() }
   }
 
   // Scripting
+
+  func greet() { continuation.yield(try! NDJSON.encodeLine(hello)) }
 
   func set(
     connections: [Connection]? = nil, threads: [ConversationThread]? = nil,

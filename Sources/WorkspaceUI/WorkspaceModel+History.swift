@@ -68,7 +68,7 @@ extension WorkspaceModel {
     if remoteHistory != .none { remoteHistory = .none }
   }
 
-  /// The event stream began again: the pages held were asked for before all of it.
+  /// The event stream begins again: the pages held were asked for before all of it.
   func forgetPagePlaces() {
     guard let held = loadedHistory else { return }
     loadedHistory = LoadedHistory(
