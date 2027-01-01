@@ -343,7 +343,7 @@ private final class ClockBox: @unchecked Sendable {
         .hasPrefix("Connected since "))
     #expect(
       AccountNotices.shown(in: model).map(\.text) == [
-        "The hub is not accepting more history from this account. Work on this Mac is unaffected, and history not yet at the hub stays here."
+        "The hub is not accepting more history from this account. Work on this Mac is unaffected."
       ])
 
     // A refusal a newer coordinator names, and none at all.

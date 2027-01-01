@@ -159,7 +159,7 @@ struct AccountNotices: View {
       notices.append(Notice(kind: .host, text: note, actionTitle: model.hostActionTitle))
     }
     if let refusal = model.hubRefusal, model.link == .ready {
-      notices.append(Notice(kind: .hub, text: HubRefusalCopy.notice(refusal)))
+      notices.append(Notice(kind: .hub, text: HubRefusalCopy.footer(refusal)))
     }
     if let failure = model.logOutFailure {
       notices.append(Notice(kind: .logOutFailure, text: failure, actionTitle: "OK"))
