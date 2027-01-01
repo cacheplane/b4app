@@ -1,5 +1,15 @@
 import Foundation
 
+/// A place in the event stream. Sequences compare only within one epoch.
+public struct EventPosition: Codable, Sendable, Equatable {
+  public var epoch: String
+  public var sequence: Int
+  public init(epoch: String, sequence: Int) {
+    self.epoch = epoch
+    self.sequence = sequence
+  }
+}
+
 /// Event kinds from spec section 6.1 plus `thread.updated` so viewers refresh without polling.
 public enum EventKind: String, Codable, Sendable, CaseIterable {
   case connectionChanged = "connection.changed"

@@ -1,4 +1,4 @@
-## 2027-01-01: The transcript's window under a reader, not built or run locally
+## 2027-01-01: The transcript's window under a reader, built and tested on CI only
 
 A reader who scrolled back keeps the rows they had, a line they opened stays, and "Show in Transcript" reports what became of it. Decision: [D-438](../decisions/D-438-the-transcripts-window-under-a-reader.md).
 
@@ -8,11 +8,15 @@ A reader who scrolled back keeps the rows they had, a line they opened stays, an
 
 ### CI
 
-Not yet run.
+The first run, [53173393552](https://github.com/cacheplane/b4app/actions/runs/53173393552) on `ce2e322e`, was the first time this code was compiled. Both apps built. In the package tests every test passed but two, both in `TranscriptScrollTests`: `jumpToLatestAfterMoreThanTheLimitArrivedEndsAtTheEnd` and `aSendAfterMoreThanTheLimitArrivedEndsAtTheEnd` ended short of the end.
 
-### Undecided until CI runs
+The second run, [53177508368](https://github.com/cacheplane/b4app/actions/runs/53177508368) on `2c89bddd`, has the fix below. Its Swift package tests passed, with `DenseTranscriptTests`, `StepRowTests`, `TurnLineTests`, `TranscriptScrollTests`, `ThreadCardViewTests`, `BackgroundTasksModelTests` and `TranscriptWorkTests` among them, and both apps built. Its iOS layout tests had not reported when this was written.
 
-**Whether the scroll to the end has to wait a turn.** "Jump to latest" and a send end the hold and ask for the scroll in one update, as before. A hold can now have rows waiting below, so ending it can change the rows in that same update, and the scroll may then read the old layout. Two tests in `TranscriptScrollTests` decide it: `jumpToLatestAfterMoreThanTheLimitArrivedEndsAtTheEnd` and `aSendAfterMoreThanTheLimitArrivedEndsAtTheEnd`. The scroll was not moved. If either test ends away from the end, both places will end the hold at once and scroll on the next main-actor turn, and this record will say so.
+CI ran the tests only with the change in place, so it does not show that the others fail without it.
+
+### The scroll to the end waits a turn
+
+"Jump to latest" and a send ended the hold and asked for the scroll in one update. With rows waiting below, ending the hold changes the rows in that update, and the scroll read the layout from before it: the two tests above failed on the first run. Both now go through `returnToEnd`, which lets go of the hold at once and asks for the scroll again on the main actor's next turn. The two tests passed on the second run.
 
 ### Not measured
 

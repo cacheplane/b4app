@@ -13,7 +13,7 @@ import WorkspaceProtocol
 final class ScriptedTransport: WorkspaceTransport {
   let incoming: AsyncStream<Data>
   private let continuation: AsyncStream<Data>.Continuation
-  private let epoch = "scripted-epoch"
+  let epoch = "scripted-epoch"
   private let state = Mutex(State())
 
   struct Call: Sendable {
@@ -130,6 +130,9 @@ final class ScriptedTransport: WorkspaceTransport {
     continuation.yield(line)
     return true
   }
+
+  /// The newest event's position: what the Mac says of a read it takes now.
+  var position: EventPosition { EventPosition(epoch: epoch, sequence: state.withLock { $0.sequence }) }
 
   /// How many requests for `method` wait for `release`.
   func heldCount(_ method: WorkspaceProtocol.Method) -> Int {
@@ -300,6 +303,30 @@ private func read(
   _ thread: ConversationThread, turns: [Turn] = [], requests: [RuntimeRequest] = []
 ) -> ThreadRead.Result {
   ThreadRead.Result(thread: thread, turns: turns, items: [], requests: requests)
+}
+
+/// A snapshot taken when the stream was at `sequence`.
+private func snapshot(
+  _ threads: [ConversationThread], active: [Turn], at sequence: Int, of transport: ScriptedTransport
+) throws -> ScriptedTransport.Reply {
+  .result(
+    try JSONValue(
+      encoding: EventsSnapshot.Result(
+        epoch: transport.epoch, sequence: sequence, connections: [], threads: threads, activeTurns: active)))
+}
+
+private func message(_ text: String, id: String = "m1", at sequence: Int = 1) -> DisplayItem {
+  DisplayItem(
+    id: id, threadId: "t1", turnId: "u1", nativeItemId: "n-\(id)", role: .assistant, type: "agentMessage",
+    payload: .object(["text": .string(text)]), sequence: sequence, provenance: .live, createdAt: minutes(2))
+}
+
+private func said(
+  _ item: DisplayItem, _ kind: EventKind = .messageCompleted
+) throws -> AdapterEvent {
+  AdapterEvent(
+    kind: kind, connectionId: "c1", threadId: item.threadId, turnId: item.turnId,
+    nativeIds: ["itemId": item.nativeItemId ?? ""], payload: ["displayItem": try JSONValue(encoding: item)])
 }
 
 private func request(
@@ -736,6 +763,267 @@ private struct AttentionDocument: Decodable {
     #expect(transport.release(.threadRead, with: .result(try JSONValue(encoding: new))))
     await open.value
     #expect(model.detail?.turns == [u0])
+    await model.disconnect()
+  }
+
+  /// Messages that a late read does not know: one that completed while it was out, whether or not the
+  /// answer has it as it began, stays as it was heard.
+  @Test(arguments: [true, false], [true, false])
+  func aLateReadKeepsAMessageThatCompleted(opening: Bool, knowsItsStart: Bool) async throws {
+    let transport = ScriptedTransport()
+    let (model, running, _, row) = try await openWithHeldReads(transport)
+    let u0 = turn("u0", in: "t1", at: 1)
+    let first = message("First", id: "m0", at: 0)
+    transport.emit(try said(first))
+    try await waitUntil("the first message is in") { model.detail?.items == [first] }
+    let open = opening ? Task { await model.openThread(id: "t1") } : nil
+    if !opening { model.scheduleRefetch(threadId: "t1") }
+    try await waitUntil("the read is out") { transport.heldCount(.threadRead) == 1 }
+    var late = read(row, turns: [u0, running])
+    late.items = knowsItsStart ? [first, message("")] : [first]
+    late.position = transport.position
+
+    transport.emit(try said(message("Done")))
+    try await waitUntil("the message is heard") { model.detail?.items.last == message("Done") }
+    // The answer says something of its own too, so that it is seen to land.
+    late.turns[0].updatedAt = minutes(5)
+    #expect(transport.release(.threadRead, with: .result(try JSONValue(encoding: late))))
+    await open?.value
+    try await waitUntil("the late read is in") { model.detail?.turns == late.turns }
+    #expect(model.detail?.items == [first, message("Done")])
+    await model.disconnect()
+  }
+
+  /// What was heard before the answer was taken is in the answer: the answer's own copy is the newer one,
+  /// and a message it no longer has is gone.
+  @Test func aReadTakenAfterAMessageWasSaidWins() async throws {
+    let transport = ScriptedTransport()
+    let (model, running, _, row) = try await openWithHeldReads(transport)
+    model.scheduleRefetch(threadId: "t1")
+    try await waitUntil("the read is out") { transport.heldCount(.threadRead) == 1 }
+    transport.emit(try said(message("Half"), .messageStarted))
+    transport.emit(try said(message("Gone", id: "m2", at: 2)))
+    try await waitUntil("both are heard") { model.detail?.items.count == 2 }
+    var newer = read(row, turns: [turn("u0", in: "t1", at: 1), running])
+    newer.items = [message("Whole")]
+    newer.position = transport.position
+    #expect(transport.release(.threadRead, with: .result(try JSONValue(encoding: newer))))
+    try await waitUntil("the read is in") { model.detail?.items.count == 1 }
+    #expect(model.detail?.items == [message("Whole")])
+    await model.disconnect()
+  }
+
+  /// Two reads of one thread answered in the wrong order: the message only the newer one knows stays.
+  @Test func anOlderReadDoesNotTakeAMessageANewerOneBrought() async throws {
+    let transport = ScriptedTransport()
+    let (model, running, _, row) = try await openWithHeldReads(transport)
+    let turns = [turn("u0", in: "t1", at: 1), running]
+    model.scheduleRefetch(threadId: "t1")
+    try await waitUntil("the first read is out") { transport.heldCount(.threadRead) == 1 }
+    let open = Task { await model.openThread(id: "t1") }
+    try await waitUntil("the second read is out") { transport.heldCount(.threadRead) == 2 }
+    var old = read(row, turns: turns)
+    old.position = transport.position
+    var new = old
+    new.items = [message("Done")]
+    new.position?.sequence += 1
+    #expect(transport.release(.threadRead, with: .result(try JSONValue(encoding: new)), newest: true))
+    await open.value
+    #expect(transport.release(.threadRead, with: .result(try JSONValue(encoding: old))))
+    await model.refetchTasks["t1"]?.value
+    #expect(model.detail?.items == [message("Done")])
+    #expect(model.threadReadsOut.isEmpty)
+    await model.disconnect()
+  }
+
+  /// A connected model whose thread t2, not the open one, runs u2, with its next snapshot held.
+  private func withHeldSnapshot(
+    _ transport: ScriptedTransport
+  ) async throws -> (model: WorkspaceModel, row: ConversationThread, running: Turn) {
+    let row = thread("t2", activity: activity(turn: "u2", status: .running, at: 2))
+    let running = turn("u2", in: "t2", status: .running, at: 2)
+    transport.set(threads: [row])
+    let model = try await connected(transport)
+    // No read of the thread: only the snapshot and the events are judged.
+    model.refetchDelay = .seconds(600)
+    transport.emit(
+      AdapterEvent(
+        kind: .turnStateChanged, connectionId: "c1", threadId: "t2", turnId: "u2",
+        payload: ["turn": try JSONValue(encoding: running)]))
+    try await waitUntil("u2 runs") { model.activeTurns["t2"] == running }
+    transport.script(.eventsSnapshot, [.hold, .hold])
+    return (model, row, running)
+  }
+
+  /// A snapshot taken while a turn ran lands after the turn's end was heard: the thread, which is not
+  /// open, does not run again, in the turns nor in its row.
+  @Test func aLateSnapshotDoesNotUndoATurnsEnd() async throws {
+    let transport = ScriptedTransport()
+    let (model, row, running) = try await withHeldSnapshot(transport)
+    let refresh = Task { try await model.refreshSnapshot() }
+    try await waitUntil("the snapshot is out") { transport.heldCount(.eventsSnapshot) == 1 }
+    let taken = transport.position.sequence
+    var ended = turn("u2", in: "t2", at: 2)
+    ended.updatedAt = minutes(3)
+    transport.emit(try finished(ended))
+    try await waitUntil("the end is heard") { model.activeTurns["t2"] == nil }
+    let late = try snapshot([row, thread("t3")], active: [running], at: taken, of: transport)
+    #expect(transport.release(.eventsSnapshot, with: late))
+    try await refresh.value
+    #expect(model.threads.map(\.id) == ["t2", "t3"])
+    #expect(model.activeTurns["t2"] == nil)
+    #expect(model.threads.first.map(model.state(of:)) != .working)
+    await model.disconnect()
+  }
+
+  /// A row heard of while the snapshot was out stays as it was heard, and so does a thread made meanwhile.
+  @Test func aLateSnapshotKeepsTheRowsThatWereHeard() async throws {
+    let transport = ScriptedTransport()
+    let (model, row, running) = try await withHeldSnapshot(transport)
+    let refresh = Task { try await model.refreshSnapshot() }
+    try await waitUntil("the snapshot is out") { transport.heldCount(.eventsSnapshot) == 1 }
+    let taken = transport.position.sequence
+    var done = row
+    done.title = "Renamed"
+    done.activity = activity(turn: "u2", status: .terminal, outcome: .completed, at: 3)
+    let made = thread("t3")
+    transport.emit(try .threadUpdated(done))
+    transport.emit(try .threadUpdated(made))
+    try await waitUntil("both are heard") { model.threads == [done, made] }
+    let late = try snapshot([row], active: [running], at: taken, of: transport)
+    #expect(transport.release(.eventsSnapshot, with: late))
+    try await refresh.value
+    #expect(model.threads == [done, made])
+    await model.disconnect()
+  }
+
+  /// What was heard before the snapshot was taken is in it: an end that was missed is told by it.
+  @Test func aSnapshotTakenAfterWhatWasHeardWins() async throws {
+    let transport = ScriptedTransport()
+    let (model, row, running) = try await withHeldSnapshot(transport)
+    let refresh = Task { try await model.refreshSnapshot() }
+    try await waitUntil("the snapshot is out") { transport.heldCount(.eventsSnapshot) == 1 }
+    var later = running
+    later.updatedAt = minutes(3)
+    transport.emit(
+      AdapterEvent(
+        kind: .turnStateChanged, connectionId: "c1", threadId: "t2", turnId: "u2",
+        payload: ["turn": try JSONValue(encoding: later)]))
+    try await waitUntil("heard") { model.activeTurns["t2"] == later }
+    var done = row
+    done.activity = activity(turn: "u2", status: .terminal, outcome: .completed, at: 4)
+    let now = try snapshot([done], active: [], at: transport.position.sequence, of: transport)
+    #expect(transport.release(.eventsSnapshot, with: now))
+    try await refresh.value
+    #expect(model.activeTurns.isEmpty)
+    #expect(model.threads == [done])
+    await model.disconnect()
+  }
+
+  /// Two snapshots answered in the wrong order: the older one says nothing.
+  @Test func anOlderSnapshotSaysNothingAfterANewerOne() async throws {
+    let transport = ScriptedTransport()
+    let (model, row, running) = try await withHeldSnapshot(transport)
+    let first = Task { try await model.refreshSnapshot() }
+    try await waitUntil("the first is out") { transport.heldCount(.eventsSnapshot) == 1 }
+    let second = Task { try await model.refreshSnapshot() }
+    try await waitUntil("the second is out") { transport.heldCount(.eventsSnapshot) == 2 }
+    var done = row
+    done.activity = activity(turn: "u2", status: .terminal, outcome: .completed, at: 3)
+    let taken = transport.position.sequence
+    let new = try snapshot([done], active: [], at: taken + 1, of: transport)
+    // The newer one's refresh is still going on when the older answer comes.
+    transport.script(.serverList, [.hold])
+    #expect(transport.release(.eventsSnapshot, with: new, newest: true))
+    try await waitUntil("the newer one is shown") { transport.heldCount(.serverList) == 1 }
+    let old = try snapshot([row], active: [running], at: taken, of: transport)
+    #expect(transport.release(.eventsSnapshot, with: old))
+    try await first.value
+    #expect(model.activeTurns.isEmpty)
+    #expect(model.threads == [done])
+    #expect(transport.release(.serverList, with: .failure(WorkspaceError(.internalError, "stop here"))))
+    try await second.value
+    #expect(model.heardForSnapshots.isEmpty)
+    await model.disconnect()
+  }
+
+  /// A read of the thread taken after the snapshot was shown before it: the row it brought stays, whether the
+  /// thread was opened or read in the background.
+  @Test(arguments: [true, false])
+  func aLateSnapshotKeepsTheRowAReadBrought(opening: Bool) async throws {
+    let transport = ScriptedTransport()
+    let (model, row, running) = try await withHeldSnapshot(transport)
+    let refresh = Task { try await model.refreshSnapshot() }
+    try await waitUntil("the snapshot is out") { transport.heldCount(.eventsSnapshot) == 1 }
+    var done = row
+    done.activity = activity(turn: "u2", status: .terminal, outcome: .completed, at: 3)
+    var answer = read(done)
+    answer.position = transport.position
+    answer.position?.sequence += 1
+    transport.setRead(answer)
+    if opening {
+      await model.openThread(id: "t2")
+    } else {
+      model.refetchDelay = .milliseconds(1)
+      model.refetchTasks["t2"]?.cancel()
+      model.refetchTasks["t2"] = nil
+      model.scheduleRefetch(threadId: "t2")
+    }
+    try await waitUntil("the read is in") { model.threads.first?.activity == done.activity }
+    // The snapshot's own reading of the open thread stays out, so only the snapshot is judged.
+    transport.script(.serverList, [.hold])
+    let late = try snapshot(
+      [row, thread("t3")], active: [running], at: transport.position.sequence, of: transport)
+    #expect(transport.release(.eventsSnapshot, with: late))
+    try await waitUntil("the snapshot is in") { transport.heldCount(.serverList) == 1 }
+    #expect(model.threads.map(\.id).contains("t3"))
+    #expect(model.threads.first?.activity == done.activity)
+    #expect(transport.release(.serverList, with: .failure(WorkspaceError(.internalError, "stop here"))))
+    try await refresh.value
+    await model.disconnect()
+  }
+
+  /// A thread deleted here while the snapshot was out stays deleted, though the snapshot still lists it.
+  @Test func aLateSnapshotDoesNotBringBackADeletedThread() async throws {
+    let transport = ScriptedTransport()
+    let (model, row, running) = try await withHeldSnapshot(transport)
+    let refresh = Task { try await model.refreshSnapshot() }
+    try await waitUntil("the snapshot is out") { transport.heldCount(.eventsSnapshot) == 1 }
+    model.forget(threadId: "t2")
+    let late = try snapshot(
+      [row, thread("t3")], active: [running], at: transport.position.sequence, of: transport)
+    #expect(transport.release(.eventsSnapshot, with: late))
+    try await refresh.value
+    #expect(model.threads.map(\.id) == ["t3"])
+    #expect(model.activeTurns.isEmpty)
+    await model.disconnect()
+  }
+
+  /// The agents a row counts as running follow every word on its turn, once each.
+  @Test func aLateSnapshotCountsATurnsAgentsAsTheyEnded() async throws {
+    let transport = ScriptedTransport()
+    let (model, row, running) = try await withHeldSnapshot(transport)
+    let refresh = Task { try await model.refreshSnapshot() }
+    try await waitUntil("the snapshot is out") { transport.heldCount(.eventsSnapshot) == 1 }
+    let taken = transport.position.sequence
+    var busy = running
+    busy.openWork = 2
+    var known = row
+    known.activity?.openWork = 2
+    var ended = turn("u2", in: "t2", at: 2)
+    for (left, at) in [(1, 3), (0, 4)] {
+      ended.openWork = left
+      ended.updatedAt = minutes(at)
+      transport.emit(try finished(ended))
+    }
+    transport.emit(try .threadUpdated(thread("t3")))
+    try await waitUntil("both are heard") { model.threads.contains { $0.id == "t3" } }
+    let late = try snapshot([known], active: [busy], at: taken, of: transport)
+    #expect(transport.release(.eventsSnapshot, with: late))
+    try await refresh.value
+    let shown = try #require(model.threads.first { $0.id == "t2" })
+    #expect(shown.activity?.openWork == 0)
+    #expect(model.state(of: shown) != .working)
     await model.disconnect()
   }
 

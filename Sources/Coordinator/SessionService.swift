@@ -894,12 +894,15 @@ public actor SessionService {
   }
 
   private func readResult(_ thread: ConversationThread) throws -> ThreadRead.Result {
-    ThreadRead.Result(
+    // Before the rows are read: a row is written before its event is published.
+    let position = context.eventLog.position
+    return ThreadRead.Result(
       thread: try db.thread(id: thread.id) ?? thread, turns: try db.turns(threadId: thread.id),
       items: try db.displayItems(threadId: thread.id),
       requests: try db.pendingRuntimeRequests(threadId: thread.id),
       backgroundTasks: try db.backgroundTasks(
-        threadId: thread.id, endedSince: Timestamp.string(from: Date().addingTimeInterval(-taskRetention))))
+        threadId: thread.id, endedSince: Timestamp.string(from: Date().addingTimeInterval(-taskRetention))),
+      position: position)
   }
 
   /// A thread created under one native identity never continues under another (spec 5.1).
