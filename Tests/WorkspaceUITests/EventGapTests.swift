@@ -117,6 +117,8 @@ private func turnEvent(_ kind: EventKind, _ status: TurnStatus) throws -> Adapte
     try await waitUntil("repaired") { title(model, "t2") == "missed" }
     #expect(transport.calls(.eventsSnapshot).count == 4)
     #expect(clock.sleepingCount == 0)
+    // One signal is one repair, however often it was tried.
+    #expect(model.inUse.faults.repairs == 1)
     await model.disconnect()
   }
 

@@ -24,19 +24,23 @@ import WorkspaceProtocol
       }
     }
     defer { publishing.cancel() }  // also when a connect throws, or it would spin for the rest of the run
-    for _ in 0..<50 {
-      let peer = try await UnixSocketTransport.connect(path: server.socketPath)
-      var lines = peer.incoming.makeAsyncIterator()
-      let first = await lines.next().flatMap(ServerEnvelope.decode)
-      let second = await lines.next().flatMap(ServerEnvelope.decode)
-      if case .hello(let hello)? = first, case .event(let next)? = second {
-        #expect(next.sequence == hello.sequence + 1)
-      } else {
-        Issue.record("expected a hello and then an event")
+    var failure: (any Error)?
+    do {
+      for _ in 0..<50 {
+        let peer = try await UnixSocketTransport.connect(path: server.socketPath)
+        var lines = peer.incoming.makeAsyncIterator()
+        let first = await lines.next().flatMap(ServerEnvelope.decode)
+        let second = await lines.next().flatMap(ServerEnvelope.decode)
+        if case .hello(let hello)? = first, case .event(let next)? = second {
+          #expect(next.sequence == hello.sequence + 1)
+        } else {
+          Issue.record("expected a hello and then an event")
+        }
+        await peer.close()
       }
-      await peer.close()
-    }
+    } catch { failure = error }
     await server.close()
+    if let failure { throw failure }
   }
 
   /// A short path, since a socket's is limited to 104 bytes.

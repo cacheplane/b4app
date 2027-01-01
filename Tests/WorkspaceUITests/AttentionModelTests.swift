@@ -2482,7 +2482,7 @@ private struct AttentionDocument: Decodable {
       payload: ["turn": try JSONValue(encoding: turn(id, in: threadId, status: .running))])
   }
 
-  /// Connected, and past the point where `observe` has asked for desync signals.
+  /// Connected, with `observe` applying events: it has applied one.
   private func observing(_ transport: ScriptedTransport) async throws -> WorkspaceModel {
     transport.set(threads: [thread("t1"), thread("t2")])
     let model = try await connected(transport)

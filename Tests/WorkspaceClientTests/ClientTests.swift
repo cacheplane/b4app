@@ -285,7 +285,8 @@ private let hello = HelloEnvelope(
   }
 
   /// A snapshot answered before events its caller has not got round to yet (it was still awaiting other
-  /// reads) must not move the cursor back: the next event would read as a gap and be dropped.
+  /// reads) must not move the cursor back: the next event would read as a gap. It would still be
+  /// delivered, but the false gap would cost a repair nobody needs.
   @Test func aSnapshotOlderThanDeliveredEventsKeepsTheCursor() async throws {
     let transport = FakeTransport()
     let client = WorkspaceClient(transport: transport)
