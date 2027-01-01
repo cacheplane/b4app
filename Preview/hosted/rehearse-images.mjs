@@ -62,11 +62,27 @@ async function rehearsal(webPath, workerPath) {
       test -s /etc/ssl/certs/rds-global-bundle.pem
       test -x /usr/local/bin/b4-project-hub
       test -x /usr/bin/sleep
-      node -e "import('./storage.mjs')"
       if bash hosted/shared-web.sh; then exit 1; fi
-      HOME=/tmp caddy run --config hosted/Shared.Caddyfile --adapter caddyfile &
-      proxy=$!
-      trap 'kill "$proxy" || true' EXIT
+      source hosted/shared-web.sh
+      isolate
+      # Run config discovery as the actual task UID. Importing storage
+      # alone skips the SDK's home lookup. No credentials or requests.
+      node --input-type=module <<'JS'
+        import assert from 'node:assert/strict'
+        import { stat } from 'node:fs/promises'
+        import { S3Client } from '@aws-sdk/client-s3'
+        import './storage.mjs'
+        const home = await stat(process.env.HOME)
+        assert.ok(home.isDirectory())
+        assert.equal(home.uid, process.getuid())
+        assert.equal(home.mode & 0o777, 0o700)
+        const s3 = new S3Client({ region: 'us-east-2', ignoreConfiguredEndpointUrls: true })
+        assert.equal(await s3.config.useFipsEndpoint(), false)
+        s3.destroy()
+JS
+      proxy &
+      proxy_pid=$!
+      trap 'kill "$proxy_pid" || true' EXIT
       test "$(curl --silent --fail --retry 6 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/hosted-beta)" = b4-isolated-preview-v1
       test "$(curl --silent -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/readyz)" = 404
     `)

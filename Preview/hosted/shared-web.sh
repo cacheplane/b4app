@@ -29,6 +29,10 @@ isolate() {
         export -n "${key?}"
     done < <(compgen -e)
     export PATH=/usr/local/bin:/usr/bin:/bin
+    # The image runs as a numeric UID without a passwd entry. The AWS SDK
+    # and Caddy need a home even when neither reads a user configuration.
+    HOME=$(mktemp -d /tmp/b4-web.XXXXXXXX)
+    export HOME
 }
 
 storage() {

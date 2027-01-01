@@ -334,6 +334,41 @@ test('Shared web startup requires the actual storage rejection and authenticated
   await assert.rejects(checkReady(hub, storage))
 })
 
+test('Shared web isolation gives the SDK a private home without forwarding ambient settings', async () => {
+  // A numeric container UID may have no passwd entry. Check the exported
+  // environment in a child, since unexported values remain in the shell.
+  await promisify(execFile)('/bin/bash', [
+    '-c', `
+      source hosted/shared-web.sh
+      isolate
+      [[ "$HOME" == /tmp/b4-web.???????? ]]
+      trap 'rmdir "$HOME"' EXIT
+      [[ "$DATABASE_URL" == synthetic ]]
+      "$1" --input-type=module -e "$2"
+    `, 'probe', process.execPath, `
+      import assert from 'node:assert/strict'
+      import { stat, access, constants } from 'node:fs/promises'
+      import { S3Client } from '@aws-sdk/client-s3'
+      const home = process.env.HOME
+      const dir = await stat(home)
+      assert.ok(dir.isDirectory())
+      assert.equal(dir.uid, process.getuid())
+      assert.equal(dir.mode & 0o777, 0o700)
+      await access(home, constants.W_OK | constants.X_OK)
+      for (const name of ['DATABASE_URL', 'AWS_PROFILE', 'AWS_CONFIG_FILE', 'XDG_CONFIG_HOME'])
+        assert.equal(process.env[name], undefined)
+      const s3 = new S3Client({ region: 'us-east-2', ignoreConfiguredEndpointUrls: true })
+      assert.equal(await s3.config.useFipsEndpoint(), false)
+      s3.destroy()
+    `,
+  ], {
+    cwd: fileURLToPath(new URL('../', import.meta.url)),
+    env: { PATH: process.env.PATH, HOME: '/unused', DATABASE_URL: 'synthetic', AWS_PROFILE: 'unused',
+      AWS_CONFIG_FILE: '/unused', XDG_CONFIG_HOME: '/unused' },
+    timeout: 10000,
+  })
+})
+
 // Run through the real SDK, version checks, write-only HTTP gateway, Hub
 // transaction, restricted worker role and server-side request authentication.
 async function companion(t, offer = false, restore = false) {
