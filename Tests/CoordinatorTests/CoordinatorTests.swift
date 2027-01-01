@@ -375,6 +375,14 @@ private func connect(_ coordinator: RunningCoordinator) async throws -> Workspac
       #expect(await events.next()?.sequence == subscription.sequence + 1)
     }
   }
+
+  @Test func thePositionIsThatOfTheNewestEvent() async {
+    let log = EventLog(epoch: "e")
+    #expect(log.position == EventPosition(epoch: "e", sequence: 0))
+    let event = AdapterEvent(kind: .sessionCreated, connectionId: "c", payload: ["nativeSessionId": "s"])
+    for _ in 0..<3 { await log.publish(event) }
+    #expect(log.position == EventPosition(epoch: "e", sequence: 3))
+  }
 }
 
 private final class AdoptionProbe: @unchecked Sendable {
