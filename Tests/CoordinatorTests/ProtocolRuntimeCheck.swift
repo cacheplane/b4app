@@ -130,6 +130,19 @@ enum ProtocolRuntimeCheck {
     _ = try await sessions.requestRespond(.init(requestId: request.id, decision: decision))
     try await waitForTurn(database, operation: operation, outcome: .completed)
     guard try database.pendingRuntimeRequests(threadId: thread).isEmpty else { throw Failure.permission }
+    // The proxy withheld an accepted continuation. Even a settled transcript
+    // cannot substitute for a matching receipt in the private operation ledger.
+    while try database.read({ connection in
+      try connection.execute(
+        """
+        SELECT 1 FROM "protocolOperations" WHERE "threadId"=$1 AND kind='input.respond'
+          AND status='accepted' AND receipt IS NOT NULL AND "acceptedRunId" IS NOT NULL
+        """, [thread]
+      ).rows.count != 1
+    }) {
+      guard ContinuousClock.now < deadline else { throw Failure.permission }
+      try await Task.sleep(for: .milliseconds(50))
+    }
     // The transcript is mirrored. Neither the tool's arguments nor its result belong in this row.
     let tools = try database.displayItems(threadId: thread).filter { $0.role == .tool }
     let status: JSONValue = decision == .allowOnce ? "completed" : "declined"

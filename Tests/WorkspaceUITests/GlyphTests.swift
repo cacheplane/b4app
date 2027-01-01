@@ -172,7 +172,7 @@ import Testing
     "ImportSheet.swift": (1, "a bordered button, as tall as its symbol: 14 pt would grow it"),
     "NewThreadDock.swift": (1, "Send, which `ComposerCircleStyle` sizes"),
     "SidebarActions.swift": (1, "New thread's plus, which starts over the tiles' marks (D-365)"),
-    "TabMenu.swift": (1, "the system: a tab's menu, which UIKit makes (D-429)"),
+    "TouchMenu.swift": (1, "the system: a tab's menu, which UIKit makes (D-429)"),
     "TaskBadge.swift": (1, "the iPhone's bar item, which the system sizes"),
   ]
 

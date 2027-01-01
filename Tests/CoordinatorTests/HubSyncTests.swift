@@ -500,14 +500,15 @@ private struct HubHarness {
     let accounts = h.coordinator.accounts
     // Quiet first, so no push still in flight can sync the row below.
     try await h.untilSyncQuiet(db)
-    // Unsynced rows written straight to the store (no event, so no write push); the 401 then arrives on
-    // the pull's long poll, which `setFailNextPull` wakes, or on the 30 s timer's push if that fires
-    // first, so neither can sync the row. Aimed at the sync calls, not at whichever call comes next: a
-    // plain `setFailNext` could go to a late profile read, which signs out without the link recording
-    // it, and under the full suite's load the timer's push synced the row before the 401.
+    // The push's 401 is armed before the row is written, so a push that is late, or the 30 s timer's,
+    // can never sync the row first: with nothing unsynced a push sends nothing and leaves the 401 armed.
+    // The row goes straight to the store (no event, so no write push), and the 401 then arrives on the
+    // pull's long poll, which `setFailNextPull` wakes, unless such a push meets it sooner. Aimed at the
+    // sync calls, not at whichever call comes next: a plain `setFailNext` could go to a late profile
+    // read, which signs out without the link recording it.
+    await h.fake.setFailNextPush(unauthorized)
     _ = try db.insertConnection(
       Connection(id: "c-after", kind: .claude, label: "After", target: "/bin/claude"))
-    await h.fake.setFailNextPush(unauthorized)
     await h.fake.setFailNextPull(unauthorized)
     // Polled: HubSync records the 401 on the link, and the account manager signs out, with no event
     // or later hub call after it.

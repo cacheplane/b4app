@@ -513,6 +513,10 @@ Hub migration `0022_density.sql`, the Mac's store migration `0015_density.sql` a
 
 Hub migration `0023_turn_open_work.sql`, the Mac's store migration `0016_turn_open_work.sql` and mirror schema 11 add `openWork` and `origin` to `turns`. Deploy the hub first, for each flavour: run `migrate` before `serve`. A hub from before `0023` does not have the columns in its `turns` table spec, so an insert's extra keys are not stored; the hub's notification rule and band rule need `0023` and read open work as 0 until a Mac writes it. Both columns are nullable on the hub and in the mirror (a null `openWork` reads as 0); the Mac's column is `NOT NULL DEFAULT 0`. No Mac writes either field yet. While two hub tasks run side by side during a deploy, a task still on code from before `0023` skips an `openWork` change the same way while the Mac's accepted position advances past it, so the Mac never sends it again. A lost change to 0 leaves the hub's row holding open work, and the thread reads working on the phone and in the badge until the turn is next written. Both hub tasks must run `0023` code before a Mac build that writes `openWork` ships.
 
+### Agent Protocol conversations (D-430)
+
+The coordinator uses Run creation, observation, receipt search and cancellation with the B4 recovery and permission metadata in server 0.15.19. A negotiated server can disable Thread commands and Thread streams. The app uses the B4 server's `stream_mode` option on Run creation to request message and value events. The signed 0.1.6 release predates this change. See [Run verification](verification/2026-12-31-conversation-runs.md).
+
 ### Agent Protocol client staging (D-240)
 
 The [Thread stream reader](verification/2026-12-24-thread-stream-compatibility.md) accepts the 0.0.20 baseline, 0.0.21 answer IDs and 0.0.22 message finish details. Negotiated B4 v1 observers send `B4-Stream-CDDL: 0.0.22`. Servers can keep their existing event set. See D-355.

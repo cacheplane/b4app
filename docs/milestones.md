@@ -2,11 +2,16 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## Agent Protocol conversations on Run resources (2026-12-31)
+
+- `fixture-tested` · The coordinator starts and observes Runs, interrupts the exact segment and answers permissions with Thread commands and streams unavailable. [Verification](verification/2026-12-31-conversation-runs.md) includes a stream outage and a lost permission acknowledgement against 0.15.19.
+- Signed and remote qualification remain open.
+
 ## Mac project library and per-project previews (2026-12-31)
 
 - `implemented` · [Local discovery and inspection](../Preview/PROJECTS.md), explicit backup, menu-bar status and separate per-project preview settings.
 - `fixture-tested` · [Project offers, quotas and recovery](verification/2026-12-31-project-library.md) on disposable services with simulated provider responses.
-- `blocked` · A specific live budget, credential approval and service activation are pending. Signed installation and independent recovery remain open.
+- `blocked` · A specific live budget, credential approval and service activation are pending. Signed installation and hosted recovery remain open.
 
 ## Existing beta integration (2026-12-30)
 

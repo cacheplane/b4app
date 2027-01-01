@@ -9,6 +9,11 @@ struct BackgroundTaskTile: View {
   var now: @Sendable () -> Date = { Date() }
   var stop: () -> Void
   var showInTranscript: (() -> Void)? = nil
+  #if os(iOS)
+    /// The menus of the scroll view the tile is in.
+    var menus = TouchMenus()
+    @State private var lift = MenuLift()
+  #endif
 
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.openURL) private var openURL
@@ -30,14 +35,14 @@ struct BackgroundTaskTile: View {
         RoundedRectangle(cornerRadius: LLA.Radius.tile, style: .continuous)
           .strokeBorder(LLA.Color.rule, lineWidth: 1 / pixelScale)
       )
+    let held = withMenu(card, menu(model))
       .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
-      .contextMenu { menu(model) }
     // An open task's spoken "running for" is read again each minute; an ended one's words do not move
     // by the minute ("3 min. ago" is re-read whenever the tile is drawn).
     if task.isOpen {
-      TimelineView(.everyMinute) { _ in accessible(card, model) }
+      TimelineView(.everyMinute) { _ in accessible(held, model) }
     } else {
-      accessible(card, model)
+      accessible(held, model)
     }
   }
 
@@ -165,17 +170,40 @@ struct BackgroundTaskTile: View {
       .minimumScaleFactor(0.8).truncationMode(.middle)
   }
 
-  @ViewBuilder private func menu(_ model: BackgroundTaskTileModel) -> some View {
-    Button("Copy Command") { Clipboard.copy(model.command) }
+  /// The tile with its long-press menu, or on the Mac its right click's. On iOS it is UIKit's, which keeps a
+  /// finger that slides to an item (`TouchMenuAnchor`).
+  private func withMenu(_ card: some View, _ items: [TouchMenuItem]) -> some View {
+    #if os(iOS)
+      card
+        .modifier(GivesWayToPicture(lift: lift))
+        .background {
+          TouchMenuAnchor(face: card, items: items, lift: lift, menus: menus)
+        }
+    #else
+      card.contextMenu {
+        ForEach(items, id: \.title) { item in
+          Button(item.title, action: item.choose).disabled(!item.isEnabled)
+        }
+      }
+    #endif
+  }
+
+  private func menu(_ model: BackgroundTaskTileModel) -> [TouchMenuItem] {
+    var items = [TouchMenuItem(title: "Copy Command") { Clipboard.copy(model.command) }]
     if let url = model.url {
-      Button("Copy URL") { Clipboard.copy(url.absoluteString) }
+      items.append(TouchMenuItem(title: "Copy URL") { Clipboard.copy(url.absoluteString) })
       #if os(macOS)
-        if LinkPolicy.opens(url) { Button("Open URL") { openURL(url) } }
+        if LinkPolicy.opens(url) { items.append(TouchMenuItem(title: "Open URL") { openURL(url) }) }
       #endif
     }
-    if let showInTranscript { Button("Show in Transcript", action: showInTranscript) }
+    if let showInTranscript {
+      items.append(TouchMenuItem(title: "Show in Transcript") { showInTranscript() })
+    }
     // A stopping row's Stop is already asked for: only a running row offers it.
-    if task.state == .running { Button("Stop", action: stop).disabled(!canStop) }
+    if task.state == .running {
+      items.append(TouchMenuItem(title: "Stop", isEnabled: canStop) { stop() })
+    }
+    return items
   }
 }
 

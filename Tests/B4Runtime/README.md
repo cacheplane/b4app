@@ -23,6 +23,8 @@ Closing stdin or sending SIGTERM cancels startup/current readiness polling, seri
 
 Run this opt-in check from the app root on macOS. It starts the published server with aimock, runs only the Swift coordinator probe and checks the provider and tool counts. The Swift test uses an isolated workspace, simulated account and the local coordinator bundle identity. It checks streaming, reopening without resending, interruption during a held tool and interactive permission decisions. Only this fixture enables prompts for the guarded tool. The ledger must contain one approved call and no denied call.
 
+The coordinator check places a loopback proxy in front of the published server. It refuses Thread commands and both Thread stream methods, returns 503 on the first Run stream and withholds the first successful permission continuation response. It requires reattachment, exactly six Run submissions and a durable receipt for each answer. The separate Node runtime and owner tests above continue to exercise Thread compatibility.
+
 ```bash
 ./Scripts/fetch-postgres.sh
 npm ci --prefix Tests/B4Runtime --ignore-scripts --no-audit --no-fund

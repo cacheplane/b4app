@@ -1,0 +1,9 @@
+## 2026-12-30 (continuous integration)
+
+- **D-425 Every package target depends on all the modules it reaches.** SwiftPM recompiles a target when a module it lists as a dependency changes. One it reaches only through another module can change without that, and the target keeps object files compiled against the old one. When a type's layout or an initialiser had changed, the tests crashed or did not link on a build restored in CI, and the way out was a new version of the cache's key, `v12` by pull request 527. That latest case was reproduced; the earlier ones fit the same cause but were not run again. `declareEverythingBeneath` at the end of `Package.swift` now adds to each target what is beneath it, so the build recompiles what a change reaches.
+  - **The check.** `Scripts/check_target_dependencies.py` reads the package as SwiftPM does and fails when a target does not depend on a module it reaches, or imports one of ours that is not beneath it. It runs in the package job and on the Queue Mac, before the build. 19 of the 32 targets failed it before this.
+  - **Imports are not enough.** A target can hold a type whose field comes from a module it never imports, and it went stale too. So the rule is everything beneath, not everything imported.
+  - **Not chosen.** Guessing in CI when to drop the cache would compile everything again, and would miss a case or fire too often. SwiftPM's own `--explicit-target-dependency-import-check` said nothing about the gap in Swift 6.3.3.
+  - **What it costs.** A change low in the package recompiles more test files than before, which are those that needed it. A build with no change still compiles none of our modules.
+  - **What it does not cover.** The Xcode jobs' caches are another build system's, and have not shown this fault. The key's version stays, for a cause we have not met.
+  - [Measurements](../verification/2026-12-30-stale-restored-builds.md).
