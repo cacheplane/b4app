@@ -1,6 +1,6 @@
 ## 2027-01-01: A late snapshot keeps a connection's status
 
-A snapshot that lands late no longer puts back a connection's old status, name or sign-in state, and no longer drops a connection just added or a check in progress. Decision: [D-441](../decisions/D-441-a-late-snapshot-keeps-connections.md).
+A snapshot that lands late no longer puts back a connection's old status, name or sign-in state, and no longer drops a connection just added or a check in progress. Decision: [D-442](../decisions/D-442-a-late-snapshot-keeps-connections.md).
 
 **Reproduced first.** `ScriptedTransport` holds the snapshot, emits `connection.changed` and then releases the old answer. Before the change three tests failed: a lost connection read as ready, a check in progress was gone, and a rename and a new connection were undone.
 
@@ -8,7 +8,10 @@ A snapshot that lands late no longer puts back a connection's old status, name o
 
 ### Run on a Mac, with fixtures and fake runtimes
 
-RESULTS
+- On the committed version, 932 tests in 106 suites of `WorkspaceUITests` passed: the model, its connections, sidebar, sign-in, requests, import and the phone's model.
+- 558 tests of the phone's mirror, the protocol and the client passed before the review's correction, which touches none of them.
+- The late-snapshot tests passed 10 runs out of 10.
+- With a part of the fix taken out, the test for that part failed, for each part. One test is a guard on the other side (a snapshot taken after the event wins) and passed both times.
 
 ### Not shown
 
