@@ -268,7 +268,9 @@ jobs:
   app-builds:
     name: App builds
     runs-on: macos-26
-    timeout-minutes: 35
+    timeout-minutes: 120
+    env:
+      B4APP_LAYOUT_PART: apps
     permissions: *pr-read
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.superseded != 'true' && github.event_name != 'merge_group' && needs.scope.outputs.apps != 'false' }}
@@ -276,6 +278,7 @@ jobs:
       ios-app: ${{ steps.ios-app.outcome }}
       macos-app: ${{ steps.macos-app.outcome }}
       smoke: ${{ steps.smoke.outcome }}
+      layout-tests: ${{ steps.layout-tests.outcome }}
     steps:
       - *checkout-mac
       - *retry-head
@@ -369,30 +372,8 @@ jobs:
             .build/macOSSmoke/DerivedData/Build
             .build/macOSSmoke/DerivedData/ModuleCache.noindex
           key: dd-macos-smoke-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
-
-  # The fixture app builds from the package, not from the app builds, so it runs beside them.
-  # "ios-layout-result" below reports it under the name the branch protection requires.
-  # Main at 50f5b638 took 55 and 56 minutes in the test step, 66 for the job. A branch that added 15 minutes of
-  # tests (measured on a Mac; more on a hosted one) was cancelled at 75, the limit then (2026-12-27). Since then the
-  # tests take 75 to 78 minutes on main and the job 88, and two runs were cancelled at 90 (D-420).
-  ios-layout:
-    name: iOS layout tests
-    runs-on: macos-26
-    timeout-minutes: 120
-    permissions: *pr-read
-    needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.superseded != 'true' && github.event_name != 'merge_group' && needs.scope.outputs.layout != 'false' }}
-    outputs:
-      layout-tests: ${{ steps.layout-tests.outcome }}
-    steps:
-      - *checkout-mac
-      - *retry-head
-      - *select-xcode
-      - *install-xcodegen
-      - *xcode-deps
-      - *file-times
       - &restore-layout
-        name: Restore DerivedData
+        name: Restore layout DerivedData
         if: github.event_name != 'push' && needs.scope.outputs.layout != 'false'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -471,13 +452,41 @@ jobs:
         if: (github.event_name != 'pull_request' || !cancelled()) && needs.scope.outputs.layout != 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-layout-results
+          name: ${{ github.job == 'app-builds' && 'ios-layout-app-results' || 'ios-layout-results' }}
           # Store the full result including screenshots and recordings without recompressing it.
           compression-level: 0
           path: |
             .build/iOSLayout/Results-*.xcresult
             .build/iOSLayout/layout-trace.log
           retention-days: 7
+
+  # Both Macs use the same harness. When the app builds are out of scope this Mac
+  # runs the entire bundle. The queue always runs the entire bundle on its one Mac.
+  ios-layout:
+    name: iOS layout tests
+    env:
+      B4APP_LAYOUT_PART: ${{ needs.scope.outputs.apps == 'false' && 'all' || 'rest' }}
+    runs-on: macos-26
+    timeout-minutes: 120
+    permissions: *pr-read
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.superseded != 'true' && github.event_name != 'merge_group' && needs.scope.outputs.layout != 'false' }}
+    outputs:
+      layout-tests: ${{ steps.layout-tests.outcome }}
+    steps:
+      - *checkout-mac
+      - *retry-head
+      - *select-xcode
+      - *install-xcodegen
+      - *xcode-deps
+      - *file-times
+      - *restore-layout
+      - *boot-simulator
+      - *build-layout
+      - *warm-symbols
+      - *layout-tests
+      - *layout-trace
+      - *upload-layout
       - name: Save DerivedData
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -630,7 +639,7 @@ jobs:
     name: iOS navigation and banner regression tests
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [scope, ios-layout, queue-mac]
+    needs: [scope, ios-layout, app-builds, queue-mac]
     if: always()
     permissions: {}
     steps:
@@ -644,6 +653,12 @@ jobs:
           QUEUE_STEPS: "${{ needs.queue-mac.outputs.layout-tests }}"
           EXPECTED: "success"
         run: *apple-gate
+      - name: Require the layout tests on the app Mac when split
+        if: github.event_name != 'merge_group' && needs.scope.outputs.apps != 'false' && needs.scope.outputs.layout != 'false'
+        env:
+          WORKER: ${{ needs.app-builds.result }}
+          TESTS: ${{ needs.app-builds.outputs.layout-tests }}
+        run: test "$WORKER/$TESTS" = success/success
 
   hub:
     name: Hub checks

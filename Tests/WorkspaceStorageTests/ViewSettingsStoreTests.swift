@@ -368,8 +368,7 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
     #expect(!localChanges.isEmpty)
     var clocks: [String: String] = [:]
     for column in ["arrangement", "showArchived", "updatedAt"] {
-      clocks[column] = try #require(
-        try target.columnClock(table: "viewSettings", rowId: "view", column: column))
+      clocks[column] = try target.columnClock(table: "viewSettings", rowId: "view", column: column)
     }
     #expect(try target.restore(from: path).rows == summary.rows)
     #expect(try target.viewSettings() == local)

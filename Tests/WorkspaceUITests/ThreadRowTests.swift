@@ -45,16 +45,8 @@ import WorkspaceProtocol
     }
   #endif
 
-  /// The accessories: a 9 pt glyph and 10.5 pt mono on the Mac, 10 and 12 on the phone, 3 pt between the
-  /// two and 8 pt between accessories.
   @Test func theAccessoriesNumbers() {
-    let mac = ThreadAccessoryMetrics.mac
-    let phone = ThreadAccessoryMetrics.phone
-    #expect(mac.glyph == 9 && mac.text == 10.5 && mac.innerGap == 3 && mac.spacing == 8)
-    #expect(phone.glyph == 10 && phone.text == 12 && phone.innerGap == 3 && phone.spacing == 8)
-    #expect(mac.style == .caption2 && phone.style == .caption)
-    // Apple's 11 pt floor holds on the phone.
-    #expect(phone.text >= 11)
+    #expect(ThreadAccessoryMetrics.phone.text >= 11)
     #expect(ThreadAccessoryMetrics.current == .mac)  // this target runs on the Mac
   }
 

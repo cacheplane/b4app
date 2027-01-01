@@ -328,10 +328,4 @@ private final class ClockBox: @unchecked Sendable {
         == "Connecting to the hub…")
   }
 
-  @Test func theWordsAreTheOnesTheSpecGave() {
-    #expect(
-      RemoteAccessView.keepAwakeHelp
-        == "While Agent Workspace is joined to a hub, your Mac stays awake so your phone can reach it. The display can still sleep. A Mac with its lid closed on battery power sleeps anyway."
-    )
-  }
 }

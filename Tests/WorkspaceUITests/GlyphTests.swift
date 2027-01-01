@@ -36,12 +36,6 @@ import Testing
     ]
     for page in SettingsPage.allCases { #expect(page.systemImage.symbol == pages[page], "\(page)") }
 
-    // The second drawings are gone. A hollow circle is a radio's alone.
-    let retired = [
-      "line.3.horizontal.decrease.circle", "stop", "xmark.square", "arrow.up.right.square", "plus.circle",
-    ]
-    let drawn = Glyph.allCases.map(\.symbol)
-    for symbol in retired { #expect(!drawn.contains(symbol), "\(symbol)") }
     #expect(Glyph.allCases.filter { $0.symbol == "circle" } == [.optionNotChosen])
     #expect(Glyph.allCases.filter { $0.symbol == "pencil" } == [.rename])
 

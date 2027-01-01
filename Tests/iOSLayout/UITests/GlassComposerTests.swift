@@ -439,11 +439,14 @@ final class GlassComposerTests: XCTestCase {
       stuck = abs(now - top) < 1 ? stuck + 1 : 0
       if left.isEmpty || stuck == 2 || rows.isEmpty { return left }
       top = now
-      // Centre the stroke in the room so a longer drag still starts and ends inside the list.
-      let from = point(app, room.midX, room.midY - step / 2)
+      // At the largest text size the long stroke starts right at a row boundary.
+      // If it did not scroll, try the shorter stroke inside the row before declaring
+      // the list stuck. Both strokes stay inside the list.
+      let distance = stuck == 0 ? step : step / 2
+      let from = point(app, room.midX, room.midY - distance / 2)
       // Held at its end, so the rows stop where the finger does.
       from.press(
-        forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: step)), withVelocity: .slow,
+        forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: distance)), withVelocity: .slow,
         thenHoldForDuration: 0.1)
       rows = slashRows(app)
     }
@@ -618,7 +621,8 @@ final class GlassComposerTests: XCTestCase {
     let rows = checkStackedRows(app, card, room: room, count: 3 + 2, "The commands")
     let labels = rows.map(\.label)
     XCTAssertEqual(
-      unreached(labels, in: room, whole: false, by: -room.height * 0.8, app), [], "Out of reach in \(room)")
+      unreached(labels, in: room, whole: false, by: -room.height * 0.8, app, startingWith: rows), [],
+      "Out of reach in \(room)")
     checkSlashList(app, card, room: room, "The commands, at their end")
     let last = slashRow(app, labels.last ?? "")
     XCTAssertTrue(hittable(last), "The last can be tapped")

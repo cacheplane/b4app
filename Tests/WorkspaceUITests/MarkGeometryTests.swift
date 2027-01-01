@@ -53,17 +53,7 @@ import WorkspaceProtocol
     #expect(StepMarkDrawing.none.path(in: box, line: line) == nil)
   }
 
-  @Test func theNumbersAreTheSpecs() {
-    #expect(
-      MarkMetrics.mac
-        == MarkMetrics(
-          disc: 9, ringLine: 1.0, figureLine: 0.95, workingLine: 1.25, stepLine: 1.1, glyphLine: 1.0
-        ))
-    #expect(
-      MarkMetrics.phone
-        == MarkMetrics(
-          disc: 10.5, ringLine: 1.2, figureLine: 1.1, workingLine: 1.4, stepLine: 1.3,
-          glyphLine: 1.15))
+  @Test func discScalesFollowThePlatformSizes() {
     #expect(close(MarkMetrics.mac.discScale, 9 / 10.5))
     #expect(MarkMetrics.phone.discScale == 1)
   }

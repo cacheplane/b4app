@@ -208,6 +208,8 @@ final class TabStripTests: XCTestCase {
   @MainActor func testStripExpandsTheSelectedTab() {
     let app = launch()
     open(app, first)
+    XCTAssertTrue(element(app, "tab-strip").appears(within: 10), "The strip shows with one tab")
+    XCTAssertTrue(element(app, "tab-current").exists)
     back(app)
     open(app, second)
     back(app)
@@ -324,17 +326,6 @@ final class TabStripTests: XCTestCase {
       shot(app, dark ? "new-thread-starting-dark" : "new-thread-starting-light")
       app.terminate()
     }
-  }
-
-  /// A single open thread still shows the strip, with itself as the current tab (so the owner sees
-  /// where they are).
-  @MainActor func testCurrentTabIsDrawn() {
-    let app = launch()
-    open(app, first)
-    XCTAssertTrue(element(app, "tab-strip").appears(within: 10), "The strip shows with one tab")
-    XCTAssertTrue(element(app, "tab-current").exists, "The thread on screen is drawn as the current tab")
-    shot(app, "tab-strip-current")
-    app.terminate()
   }
 
   /// A choice in a tab's menu is taken whenever it comes. The strip rests 2.5 s after the finger leaves it,

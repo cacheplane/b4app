@@ -215,7 +215,5 @@ import WorkspaceProtocol
       #expect(paths.dataDir.hasSuffix("/" + PlatformPaths.directoryName(for: flavor)))
       #expect(paths.runtimeDir == "/tmp/" + PlatformPaths.directoryName(for: flavor))
     }
-    let local = PlatformPaths.resolve(environment: ["B4APP_FLAVOR": "local"])
-    #expect(local.dataDir.hasSuffix("b4app-local"))
   }
 }

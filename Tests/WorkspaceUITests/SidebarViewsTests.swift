@@ -161,8 +161,9 @@
     }
 
     /// Pictures of the strip in the rows, with `B4APP_SNAPSHOT_DIR` set.
-    @Test func planPictures() async throws {
-      guard let directory = ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] else { return }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] != nil))
+    func planPictures() async throws {
+      let directory = try #require(ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"])
       let model = try await ListFixture.model()
       let long = "Compare the timings with last month's and write them down"
       let rows: [(PlanProgress?, String, Int)] = [

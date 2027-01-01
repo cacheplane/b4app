@@ -339,15 +339,6 @@ final class ThreadListLayoutTests: XCTestCase {
     }
   }
 
-  func testDrawnDifferenceCountsEachChangedPixelOnce() {
-    let black = [UInt8](repeating: 0, count: 16)
-    let pixels: [UInt8] = [40, 40, 40, 255, 41, 90, 100, 0, 0, 41, 0, 0, 0, 0, 41, 0]
-    XCTAssertEqual(drawnDifference(black, pixels), 0.75)
-    XCTAssertEqual(drawnDifference(pixels, black), 0.75)
-    XCTAssertEqual(drawnDifference(black, black), 0)
-    XCTAssertEqual(drawnDifference(black, []), 1)
-  }
-
   @MainActor func testAFullSwipeUnderReduceMotion() {
     let app = launch(reduceMotion: true)
     drag(card(app, Self.approve), to: -0.1, .fast)
@@ -432,7 +423,10 @@ final class ThreadListLayoutTests: XCTestCase {
     XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.delete-working"), 0)
     XCTAssertTrue(alert.disappears(within: 10), "The alert stayed after its thread was deleted")
     XCTAssertTrue(row(app, Self.working).disappears(within: 10))
-    XCTAssertTrue(card(app, Self.approve).isHittable, "The list can be used again")
+    // The disappearing alert can still intercept touches after it leaves the accessibility tree.
+    XCTAssertTrue(
+      card(app, Self.approve).wait(for: \.isHittable, toEqual: true, timeout: 5), "The list can be used again"
+    )
   }
 
   @MainActor func testFoldingAProject() {

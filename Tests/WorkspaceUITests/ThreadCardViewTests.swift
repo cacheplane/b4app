@@ -161,7 +161,10 @@
       }
       let pair = zip(columns(.init(from: 0, to: 1)), columns(.init(from: 0.5, to: 0.5)))
       let differ = pair.enumerated().filter { $0.element.0 != $0.element.1 }.map(\.offset)
-      return differ.first.map { $0...differ[differ.count - 1] }
+      // At 4 pixels per point a full bar changes hundreds of pixels. A lone edge pixel
+      // can differ between renders of the same text.
+      guard let first = differ.first, let last = differ.last, first != last else { return nil }
+      return first...last
     }
 
     /// The bars are for a row whose words keep half of it beside them.

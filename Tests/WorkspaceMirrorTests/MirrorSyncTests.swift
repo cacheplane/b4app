@@ -1150,8 +1150,12 @@ extension MirrorSyncTests {
     let bench = try await Bench()
     await bench.hub.setTranscript([page([item("a", 1, text: "one")])], threadId: "thread-1")
     await bench.hub.changeWindow([Self.served])
-    await bench.hub.setOnTranscript { call in
-      if call == 1 { try? await Task.sleep(for: .seconds(60)) }
+    // Wake the observer after the fake records the call. The probe can fire before that.
+    // The first page stays in flight until suspend cancels it.
+    await bench.hub.setOnTranscript { [signal = bench.signal] call in
+      guard call == 1 else { return }
+      signal.fire()
+      try? await Task.sleep(for: .seconds(60))  // Safety bound if cancellation breaks.
     }
     let running = Task { await bench.sync.run() }
     try await bench.signal.until("the fetch") { await bench.hub.transcriptCalls.count == 1 }

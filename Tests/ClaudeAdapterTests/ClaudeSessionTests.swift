@@ -172,7 +172,7 @@ func values(of flag: String, in argv: [String]) -> [String] {
   /// The rig's environment reaches the policy: its CLAUDE_CONFIG_DIR is the folder read.
   @Test func theRigsConfigDirSettingsReachThePolicy() async throws {
     let rig = try Rig()
-    let config = try #require(rig.projects.split(separator: "/").dropLast().joined(separator: "/"))
+    let config = rig.projects.split(separator: "/").dropLast().joined(separator: "/")
     try #"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#.write(
       toFile: "/" + config + "/settings.json", atomically: true, encoding: .utf8)
     _ = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))

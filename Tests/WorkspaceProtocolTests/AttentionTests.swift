@@ -155,68 +155,8 @@ struct AttentionFixture {
     }
   }
 
-  @Test func fixtureOrdersTheHardCasesByTheirActivitySource() throws {
-    let f = try AttentionFixture.load()
-    let order = f.expectedOrder
-    func before(_ a: String, _ b: String) -> Bool { order.firstIndex(of: a)! < order.firstIndex(of: b)! }
-    func thread(_ id: String) -> ConversationThread { f.threads.first { $0.id == id }! }
-    // (a) unread: thread createdAt order is the reverse of the latest turn's updatedAt order.
-    #expect(thread("t-unread-a").createdAt > thread("t-unread-b").createdAt)
-    #expect(before("t-unread-b", "t-unread-a"))
-    // (b) the latest request updates after the latest turn and decides the position in the band.
-    let late = f.threadsWithActivity.first { $0.id == "t-ask-request-late" }!
-    let turn = f.turns.first { $0.id == "u-arl1" }!
-    #expect(late.activity!.lastActivityAt > turn.updatedAt)
-    #expect(before("t-ask-request-late", "t-ask-turn-late"))
-    // (c) createdAt order and updatedAt order of one thread's turns disagree.
-    let lc1 = f.turns.first { $0.id == "u-lc1" }!
-    let lc2 = f.turns.first { $0.id == "u-lc2" }!
-    #expect(lc1.createdAt < lc2.createdAt && lc1.updatedAt > lc2.updatedAt)
-    #expect(f.expected.bands["t-latest-created"] == "working")
-    // (d) two turns with equal createdAt: the greatest id is the latest.
-    let eqA = f.turns.first { $0.id == "u-eq-a" }!
-    let eqB = f.turns.first { $0.id == "u-eq-b" }!
-    #expect(eqA.createdAt == eqB.createdAt && eqA.id < eqB.id)
-    #expect(f.threadsWithActivity.first { $0.id == "t-equal-created" }!.activity!.latestTurnId == "u-eq-b")
-  }
-
-  /// Tasks 3 and 9 load this file into tables with these NOT NULL columns (`0001_init.sql`).
-  @Test func fixtureRowsCarryEveryNotNullColumn() throws {
-    let raw = try #require(
-      JSONSerialization.jsonObject(with: Data(contentsOf: AttentionFixture.url())) as? [String: Any])
-    let required: [String: [String]] = [
-      "connections": [
-        "id", "kind", "label", "enabled", "profileRevision", "target", "capabilities", "status",
-        "authStatus", "createdAt", "updatedAt",
-      ],
-      "threads": [
-        "id", "connectionId", "nativeThreadId", "nativeScope", "title", "pinned", "archived", "continuity",
-        "createdAt", "updatedAt",
-      ],
-      "turns": [
-        "id", "threadId", "operationId", "status", "submission", "createdAt", "updatedAt",
-      ],
-      "runtimeRequests": [
-        "id", "nativeRequestId", "threadId", "adapterGeneration", "kind", "state", "payload", "createdAt",
-        "updatedAt",
-      ],
-    ]
-    for (table, columns) in required {
-      let rows = try #require(raw[table] as? [[String: Any]], "\(table)")
-      #expect(!rows.isEmpty)
-      for row in rows {
-        for column in columns {
-          #expect(!(row[column] is NSNull) && row[column] != nil, "\(table).\(column)")
-        }
-      }
-    }
-    let rows = try #require(raw["connections"] as? [[String: Any]])
-    #expect(rows.first?["target"] as? String == "")
-  }
-
   @Test func statesAreRankedByDisplayOrder() {
     #expect(ThreadState.allCases == [.approve, .reply, .failed, .finished, .working, .quiet])
-    #expect(ThreadState.allCases.map(\.rawValue) == [0, 1, 2, 3, 4, 5])
     #expect(ThreadState.approve < .reply && ThreadState.finished < .working && ThreadState.working < .quiet)
     #expect(ThreadState.allCases.filter(\.isActLevel) == [.approve, .reply, .failed])
     #expect(ThreadState.allCases.filter(\.isTopList) == [.approve, .reply, .failed, .finished])

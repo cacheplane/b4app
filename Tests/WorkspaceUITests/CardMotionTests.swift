@@ -407,7 +407,9 @@
       var seen = try await follow(
         screen, for: 0, stands: 0, until: { $0["card"].map { $0.minY < rest.minY - 5 } ?? false }, read)
       try #require(seen.last?["card"].map { $0.minY < rest.minY - 5 } == true, "\(samples(seen))")
-      if ContinuousClock.now - start >= .seconds(CardMotion.move) || isUnseen("card", in: seen) {
+      // A gap between samples before the press does not mean we missed the opening.
+      // We have measured movement and can still answer before the spring reaches its target.
+      if ContinuousClock.now - start >= .seconds(CardMotion.move) {
         await model.disconnect()
         return samples(seen)
       }
@@ -422,15 +424,9 @@
       #expect(highest < rest.minY - 5 && tops.last == rest.minY, "\(tops)")
       // Up, then down again, and never the other way in either.
       let turn = try #require(tops.firstIndex(of: highest))
-      let (there, back) = (Array(seen[...turn]), Array(seen[turn...]))
-      #expect(
-        isUnseen("card", in: there)
-          || zip(tops[...turn], tops[...turn].dropFirst()).allSatisfy { $1 <= $0 + 1 },
-        "\(tops)")
-      #expect(
-        isUnseen("card", in: back)
-          || zip(tops[turn...], tops[turn...].dropFirst()).allSatisfy { $1 >= $0 - 1 },
-        "\(tops)")
+      let back = Array(seen[turn...])
+      #expect(zip(tops[...turn], tops[...turn].dropFirst()).allSatisfy { $1 <= $0 + 1 }, "\(tops)")
+      #expect(zip(tops[turn...], tops[turn...].dropFirst()).allSatisfy { $1 >= $0 - 1 }, "\(tops)")
       #expect(passes("card", in: back), "\(samples(seen))")
       await model.disconnect()
       return nil

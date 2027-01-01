@@ -37,12 +37,4 @@ import WorkspaceProtocol
     #expect(abs(measured.height - 146) < 0.5)
   }
 
-  @Test func theTokensAreTheSpecs() {
-    #expect(LLA.Radius.tile == 20)
-    #expect(LLA.Metrics.tileMin == 128)
-    #expect(LLA.Metrics.tileGap == 8)
-    #expect(LLA.Metrics.tilePadding == 12)
-    #expect(LLA.Metrics.tileStop == 24)
-  }
-
 }

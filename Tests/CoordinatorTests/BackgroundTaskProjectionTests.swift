@@ -245,7 +245,7 @@ private func storedRow(
     let (turn, _) = try await r.launch()
     try await r.deliverAll([r.event(.turnFinished, turn: "rt-1", payload: ["outcome": "completed"])])
     #expect(try r.db.turn(id: turn.id)?.openWork == 0)
-    let thread = try #require(try await r.h.read(r.thread).thread)
+    let thread = try await r.h.read(r.thread).thread
     #expect(thread.activity?.openWork == 0)
     #expect(thread.activity?.runningTasks == 1)
     #expect(Attention.state(of: thread) == .finished)

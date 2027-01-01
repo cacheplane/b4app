@@ -1,0 +1,101 @@
+## 2027-01-01: Test audit and CI wall time
+
+### What changed
+
+The audit found 6,662 declarations on `ea64f132`. Each parameterized function counts once. The inventory includes Swift Testing, XCTest, Rust, JavaScript, Python, shell, Bats, Helm and Terraform. It counts declarations in source, including opt-ins. Runtime case counts can differ.
+
+| Decision | Baseline declarations | Disposition |
+| --- | ---: | --- |
+| Keep | 6,610 | Preserve distinct inputs, observable outcomes, independent fixtures and compatibility checks. Repair eight flaky scenarios in place. |
+| Trim | 28 | Remove redundant assertions and report two opt-in picture generators as skipped when disabled. |
+| Delete | 24 | Retire duplicates and checks of types, fixtures or old features. |
+| Added | 1 | Exercise the layout gate with both worker and step failures. |
+
+The net change is 23 fewer declarations, leaving 6,639 on the measured tree. The reviews used small agents working by subsystem, followed by a second pass over the proposed deletions, historical failures and recorded regressions. No quota was applied. Examples of decisions that needed a closer look follow.
+
+- The removed Display settings page had an absence test left over from the change itself. Older clients can still send fields for obsolete settings, so the wire compatibility tests stay.
+- The character split sweep repeated a subset of the Unicode scalar splits. The scalar sweep still includes cuts inside CRLF. The attention fixture's raw column and ordering checks repeated what the SQL imports and deliberate faulty variants exercise.
+- Several tests encoded and decoded a value with the same synthesized codec. Independent payload examples and old wire shapes stay. The nonoptional values the compiler identified no longer go through `#require`.
+- The tab strip's single-tab assertions moved to the first step of the longer journey. The dedicated launch and a check of static pixel arrays went away. The Background page layout counter stays because it reproduced a real freeze.
+- Removed assertions that copied workflow text, including checks for long-deleted shard variables. The tests exercise the wrapper with a recording executable, the actual readiness shell with both outcomes, and the gate with absent or failed workers. The retry classifier still checks the workflow's dependency graph.
+
+### Local measurements
+
+Ten repetitions on a shared Mac, run serially by family before changing the tested code. Each total adds the nth run of each family. Build-only preparation and measured database maintenance are excluded. The Swift driver ran the CI batches plus parser and colouring timing tests. The other commands covered Hub and Preview Rust, Preview and runtime JavaScript, script and hosted Python, hosted Mac and tag scripts, Bats, Helm, both mock Terraform suites, desktop recovery, iOS layout, and the standalone status phone harness. Paid live sessions, signing, deployments and cluster provisioning were outside this exercise.
+
+| Family | Median before | Failed before | First run after |
+| --- | ---: | ---: | ---: |
+| Swift package including timings | 14m55s | 5/10 | 18m17s |
+| Hub | 4m02s | 0/10 | 2m30s |
+| Desktop recovery | 4m45s | 7/10 | 6m07s |
+| iOS layout | 35m44s | 3/10 | 50m33s |
+| Standalone status phone | 1m47s | 0/10 | 5m42s |
+| Other eleven families | 3m48s | 0/10 | 3m22s |
+| First fifteen without the standalone phone | 63m54s | 9/10 | 80m49s |
+| All sixteen | 65m54s | 9/10 | 86m30s |
+
+The measured post-change pass was slower. The shared machine's one-minute load average rose above 400 during the layout run. This comparison cannot isolate a speed difference caused by the patch. The desktop and phone alert regressions each passed ten targeted repetitions, then both passed again in their full suites. All Swift batches passed. The layout run passed 134 of 135 tests. Its recording showed two identical drags at large text that never scrolled. The subsequent test change varies the second drag when the first leaves the list stationary. The two-drag limit and every command's visibility check remain. Retesting time is outside the table. See the PR for the hosted rerun and focused results.
+
+- Seven additional desktop starts failed to enter UI automation and produced no useful test run. The ten desktop runs in the table all reached the suite.
+- On repetition ten the relay size test exceeded its one-minute limit under heavy host contention. Its child was waiting for a manual clock when the test exited. After 30 minutes without progress the stuck process was stopped. The timing batch ran and the entire interrupted batch was rechecked unchanged. The total includes time lost to the stall and excludes the separate recheck. The stall counts as a failure.
+- The desktop test clicked a row while the brief above it changed height. The iPhone test looked for a hittable card immediately after an alert left the accessibility tree. Both retain the original end-state assertions. The other fixes wait for closed work, signal the start of a transcript fetch, measure height before scrolling, check observed animation reversals, exclude a lone edge pixel from bar detection, and keep a manual-clock relay call from blocking test teardown.
+- While the measurements ran, main independently fixed the scroll ordering and the relay child lifetime in #539 and #548. The local comparison includes the matching changes. The PR's hosted run also includes intervening changes on main.
+
+### Pull requests over 30 days
+
+The window covers runs created between 2026-12-02 03:08:55 and 2027-01-01 03:08:55 UTC. It includes 579 PR workflow runs, of which 564 were CI, nine Infra and six Hub chart. The review covered 713 CI attempts and 724 failed job records across all three workflows, including dependent gates. All nine Infra runs passed. Three chart runs failed. The rate below uses the primary CI workflow and counts one first attempt per run.
+
+| Measure | Count | Rate |
+| --- | ---: | ---: |
+| First attempt passed | 258 / 385 | 67.0% |
+| First attempt failed | 127 / 385 | 33.0% |
+| Only confirmed runner acquisition failures and their gates | 24 / 385 | 6.2% |
+| Failed, then passed on the same commit | 63 / 385 | 16.4% |
+| Either signal, counting 18 overlapping runs once | 69 / 385 | 17.9% |
+
+The other 179 first attempts were cancelled. Two pending runs in the original extract were subsequently confirmed cancelled. The final observed outcomes were 328 passed, 54 failed and 182 cancelled. The two signals account for 54.3% of first failures. A same-commit recovery can include an intermittent product defect. The confirmed runner-only rate is the firmer measure. No cause is assumed for the remaining 58 first failures. One new PR cannot establish a new long-term rate.
+
+For a comparable recent wall time, use every successful first attempt since December 31 in the window that ran all three Mac workers. In all 13 the iOS layout Mac finished last. Median creation-to-last-job time was **83m48s**, including queueing. The layout job took 66m57s at the median, its test step 58m46s, and its wait for a runner 13m42s. The package and app Macs ran for 27m41s and 9m54s respectively. Component medians need not sum to the median wall time.
+
+The 13 run IDs were 53070456003, 53068731764, 53059212531, 53041554874, 53036191017, 53022331184, 53014926306, 53003156555, 52903000577, 52899944286, 52891873342, 52885996387 and 52879023206.
+
+The result bundles for [53022331184](https://github.com/cacheplane/b4app/actions/runs/53022331184), [53041554874](https://github.com/cacheplane/b4app/actions/runs/53041554874) and [53070456003](https://github.com/cacheplane/b4app/actions/runs/53070456003) gave median class times of 659 s for Background, 481 s for the glass composer and 111 s for tab swipes. These classes move to the existing app Mac on a full parallel run. Each Mac builds the harness, so this trades some runner minutes for lower wall time. The PR description records the resulting hosted measurements.
+
+### Good tests
+
+The local review matched repository working directories in 211 agent sessions, including nested logs, and checked runner failures against fixes and verification records. Direct GitHub fetches were excluded from the local evidence. The 63 flagged declarations include both suites with a test named `aRefusedAnswerIsSpokenOnce`. The table distinguishes PR catches, reproduced defects, regressions covered after review and injected faults. A failure line alone did not qualify a test. No transcripts, user messages, credentials or local session identifiers are included.
+
+The two direct PR product catches came from [51991023697](https://github.com/cacheplane/b4app/actions/runs/51991023697) and [52221170793, attempt 2](https://github.com/cacheplane/b4app/actions/runs/52221170793/attempts/2). In the first, the exact incoming window event was inferred from the reproduction.
+
+| Evidence | Good tests | Failure detected or guarded against |
+| --- | --- | --- |
+| [PR catch](2026-12-27-covered-list-window-news.md) | `aCoveredListDoesNotFollowTheSelection` | A covered list redrew when window state changed. |
+| [Regression](2026-12-27-covered-list-window-news.md) | `aCoveredListIgnoresNewsThatChangesNothing` | Reproduces redraws from environment changes while the list is covered. |
+| [PR catch](2026-12-28-card-growth-in-a-slow-app.md) | `testANewCardGrowsOnceTheRowsHaveMoved` | An expanding card overlapped rows that were still moving. |
+| [Regression](2026-12-28-card-growth-in-a-slow-app.md) | `testANewCardDrawnLateGrowsOnceTheRowsHaveMoved` | Delaying layout reproduced the overlap twice without the fix. |
+| [Regression](2026-12-26-background-page-freeze.md) | `testPushingThePageSettles` | The Background page entered a layout loop in four of four pre-fix runs. |
+| [Regression](2026-12-26-iphone-press-and-hold.md) | `testASecondHoldSaysAndAnswersWhatIsAskedNow` | A second long press showed stale preview content. |
+| [Regression](2026-12-23-iphone-list-shape.md) | `testRenameOutlivesTheRow`, `testDeleteOutlivesTheRow` | A row changing state discarded a rename in progress or a delete confirmation. |
+| [Regression](2026-12-20-status-marks-and-step-glyphs.md) | `theAgentsDotsJoinTheirLinesWithoutANotch` | Transparent notches appeared where the agent glyph dots met their lines. |
+| [Regression](2026-12-15-stable-session-import.md) | `initialReadsReleaseTheirWriterOnFailureAndSuccess`, `rejectedSecondRowRollsBackTheWholeImportAndCanBeRetried`, `overlappingClientsLearnTheSameOwner` | Failed imports left partial state, leaked a writer or lost the existing owner under contention. |
+| [Regression](2026-12-15-stable-session-import.md) | `aRetryCannotClearAnUnresolvedRuntimeIdentityChange`, `aShortenedTranscriptCannotReopenAFinishedToolOrResyncUnchangedRows`, `recoveryBeforeFirstSendSurvivesRestartAndPreservesLastGoodHistory` | A refresh could lose history, reopen finished work or clear a runtime identity conflict. |
+| [Regression](2026-12-17-session-import-release-audit.md) | `differentFolderBytesAreAmbiguous`, `replayRequiresTheSameFolderBytes` | Two visually identical paths with different bytes were treated as the same folder. |
+| [Regression](2026-12-29-approval-read-by-what-it-asks.md) | `aHeadingThatFillsTheViewIsNotWhatItAsks`, `aLongCommandIsReadByTheViewful`, `whatItAskedStaysSeen`, `lessRoomMovesNothing`, `aQuestionsFieldIsNotWhatItAsks`, `noButtonsComeWithoutTheirWordsOrUnderAFingerOnAnothers` | An approval could count as read while its request was offscreen. |
+| [Fault injection](2026-12-29-card-under-a-thread-at-any-speed.md) | `testACardGrownUnderAThreadDoesNotEase` | Disabling the catch-up rule caused a covered card to animate on Back. |
+| [Fault injection](2026-12-11-voiceover-hears-requests-and-turn-ends.md) | `theOpenThreadIsHeardOnceAndOthersNotAtAll` | Negative controls exposed missing or duplicate VoiceOver announcements. |
+| [Regression](2026-12-28-soft-glow.md) | `aLitCardLightsNoNeighbour` | The light around a card bled into a neighbouring card. |
+| [Review regression](2026-12-28-protocol-tool-rows.md) | `protocolToolRecoveryMirrorsOnlyNameAndOutcome` | Recovered tool results showed the wrong information on the phone. |
+| [Review regression](2026-12-26-phone-error-notice-room.md) | `testAnErrorOnAShortPhoneLeavesTheFieldOverTheKeyboard` | The keyboard covered part of the field on a short phone. |
+| [Review regression](2026-12-28-mac-thread-card-problems.md) | `aTurnThatFailedWhileItsAgentsWorkSaysWhy`, `anErrorBesideAStandingProblemIsInTheList`, `checkingAMissingSessionSaysWhatCameOfIt`, `aSignedOutTurnIsNotHeldUnderAnotherProblem`, `anErrorTheCardLeavesOutIsSaidElsewhere`, `openingConnectionsSaysNothingOfAnOlderError`, `aGoneFolderIsShown`, `tryingAgainIsTheCommandsRow` | Review found silent or misleading errors, including a failed turn with running agents and an older error attributed to a new action. |
+| [Fault injection](2026-12-10-the-app-starts-a-stopped-launch-agent.md) | `aLoadedJobThatIsNotRunningMustBeStarted` | A stub reporting the loaded launch agent as not running made the test fail before the start rule was added. |
+| [Regression](2026-12-10-a-never-sent-message-is-hidden-once-a-later-turn-exists.md) | `aNeverSentTurnIsHiddenOnceALaterTurnExists` | Before the change, the transcript drew the obsolete unsent message and note before the later turn. |
+| [Regression](2026-12-10-send-during-turn.md) | `aSteerThatTimesOutAfterItsEchoIsTaken` | A steer that threw after its runtime echo was linked failed before the fix and could leave the item marked unsent. |
+| [Regression](2026-12-10-send-during-turn.md) | `aSteerThatTimesOutAfterItsTurnStartedNamesThatTurn` | A steer that threw after a runtime turn took its item failed before the fix instead of returning it as taken. |
+| [Regression](2026-12-15-background-tasks-mac-panel.md) | `aSeenStampKeepsTheStoredEndStringItself` | Date parsing and reformatting changed a stored task end by one millisecond, leaving the failure unseen. |
+| [Regression](2026-12-19-clean-shutdown-disconnect.md) | `shutdownOwnsDisconnectReturnedAfterCancellation` | With a gated disconnect returned after reader cancellation, the pre-fix shutdown let it win and recorded a runtime-exit loss instead of a clean stop. |
+| [Regression](2026-12-26-queue-test-waits.md) | `aSaveAnsweredAfterTheIdleTimeStillBringsTheRemoteDraft`, `leavingForAnotherPaneAndBackKeepsTheRemoteDraftComing`, `theEnvironmentFormKeepsTheRemoteDraftComing`, `aRemoteDraftThatLandsWhileTheThreadOpensIsShown`, `aSnapshotTakenOnTheNewThreadPageBringsTheRemoteDraft`, `aSnapshotTakenWhileTheFirstThreadOpensBringsTheRemoteDraft`, `aSnapshotTakenWhileAnotherThreadOpensBringsItsRemoteDraft`, `aSecondLoadOfTheThreadNeverReplacesTextSavedSince`, `aDraftReadThatFailsWhileTheThreadOpensIsMadeAgain`, `textTypedAfterAFailedDraftReadIsNeverReplaced`, `aThreadReopenedOverAnUnansweredSaveStillGetsTheRemoteDraft` | Different orders of saves, snapshots and thread opening lost remote drafts. All eleven failed against the earlier model. |
+| [Regression](2026-12-26-refused-answers-and-sign-out.md) | `PhoneCardAnswerTests.aRefusedAnswerIsSpokenOnce`, `SidebarAnswerTests.aRefusedAnswerIsSpokenOnce`, `signingOutForgetsQuestionDraftsAndSeenThreads`, `notConnectedDropsAnEarlierFailure` | Two suites caught silent refusals. Sign-out left an answer in memory and disconnection showed an earlier error. |
+| [Regression](2026-12-26-refused-answers-and-sign-out.md) | `aRefusedAnswerAndItsFailedTurnAreSpokenOnce`, `anAnswerToARequestThatHasEndedIsNotSpoken` | A refusal sounded twice or a finished request still announced an unconfirmed answer. |
+| [Regression](2026-12-26-thread-in-front-after-launch.md) | `testTheThreadIsInFrontAfterALaunchIntoItsPage`, `testTheThreadIsInFrontAfterASwipeBackFromThePageItLaunchedInto` | After a notification opened the Background page, Back and swipe-back both left the visible thread counted as hidden. |
+| [CI tooling](2026-12-30-layout-log-copy.md) | `test_every_layout_test_launches_without_xcodes_copy_of_the_log` | Caught 18 direct launches that copied 597 MB of fixture logging to stderr in one run. |
+| [CI tooling](2026-12-26-queue-boots-simulator-early.md) | `test_queue_reuses_the_full_parallel_step_set_in_order` | Caught the old boot order and six deliberately misplaced queue steps. |

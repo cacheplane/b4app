@@ -1026,6 +1026,7 @@ One row per checklist item above as audited, in order (280 items at the audit; 2
 | CI test performance follow-up | Validate the combined prototype in hosted CI | Superseded | `docs/verification/2026-11-05-ios-journey-consolidation.md`; D-244 |
 | CI test performance follow-up | Consolidate the iOS journeys | Superseded | PR #142; replaced by D-244 (#220) |
 | CI test performance follow-up | Accept the consolidation as a speedup | Superseded | `docs/verification/2026-11-17-ci-under-ten-minutes.md`; D-244 |
+| CI and test infrastructure | Run complementary iOS layout classes on the existing app and layout Macs | Fixture-tested | [Test audit and measurements](verification/2027-01-01-test-audit.md) |
 | CI and test infrastructure | Publish the clean Swift test build before the full suite (D-388) | Fixture-tested | [Incremental build replay](verification/2026-12-28-swift-cache.md) |
 | CI and test infrastructure | The Queue Mac boots its Simulator before the app builds (amends D-348) | Implemented only | [Measured times and what is not yet run](verification/2026-12-26-queue-boots-simulator-early.md) |
 | CI and test infrastructure | Single hosted Mac per merge group (D-348) | Fixture-tested | [Routing, retries and timing baseline](verification/2026-12-23-queue-mac.md) |

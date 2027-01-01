@@ -35,7 +35,7 @@ import WorkspaceProtocol
     #expect(opens.allSatisfy { $0 == 0 })
     #expect(await rig.openWorkSeries(first.id).isEmpty)
     // The row is still running, and the thread reads finished, not working.
-    let thread = try #require(try await rig.h.read(rig.thread).thread)
+    let thread = try await rig.h.read(rig.thread).thread
     #expect(thread.activity?.openWork == 0)
     #expect(thread.activity?.runningTasks == 1)
     #expect(Attention.state(of: thread) == .finished)

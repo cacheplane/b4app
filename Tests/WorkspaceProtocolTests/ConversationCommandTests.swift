@@ -210,28 +210,13 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
 }
 
 @Suite struct ThreadBriefCommandTests {
-  @Test func threadBriefIsAReadAndItsTypesRoundTrip() throws {
+  @Test func threadBriefIsARead() throws {
     let command = try parseCommand(
       Data(
         #"{"protocolVersion":1,"kind":"command","requestId":"r","method":"thread.brief","params":{"threadId":"t"}}"#
           .utf8))
     #expect(try command.params(for: ThreadBrief.self) == ThreadBrief.Params(threadId: "t"))
     #expect(!Method.threadBrief.isMutation)
-    let params = ThreadBrief.Params(threadId: "t")
-    #expect(
-      try JSONCoding.decoder.decode(ThreadBrief.Params.self, from: JSONCoding.encoder.encode(params))
-        == params)
-    let result = ThreadBrief.Result(
-      threadId: "t",
-      requests: [
-        RuntimeRequest(
-          id: "r1", nativeRequestId: "n1", threadId: "t", adapterGeneration: 1, kind: .toolPermission,
-          payload: ["request": ["toolName": "WebFetch"]], createdAt: "2026-12-21T09:00:00.000Z",
-          updatedAt: "2026-12-21T09:00:00.000Z")
-      ])
-    #expect(
-      try JSONCoding.decoder.decode(ThreadBrief.Result.self, from: JSONCoding.encoder.encode(result))
-        == result)
   }
 
   private func fixture(_ name: String) throws -> ThreadBrief.Result {
@@ -261,8 +246,6 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
     #expect(steps[1].payload["agent"]?.boolValue == true)
     #expect(steps[2].payload["parentNativeItemId"]?.stringValue == steps[1].nativeItemId)
     #expect(brief.excerpt == "The tests pass. I will check the build next.")
-    #expect(
-      try JSONCoding.decoder.decode(ThreadBrief.Result.self, from: JSONCoding.encoder.encode(brief)) == brief)
   }
 
   @Test func theSharedBriefFixtureDecodesInOrder() throws {

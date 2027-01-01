@@ -5,27 +5,6 @@ import Testing
 private let names = corpus().map(\.name)
 
 @Suite struct InvarianceTests {
-  @Test func theCorpusIsThere() {
-    #expect(names.count >= 11)
-    #expect(corpus().allSatisfy { !$0.text.isEmpty })
-  }
-
-  @Test(arguments: names) func everyTwoWaySplitEndsInTheSameDocument(name: String) throws {
-    let text = try corpusText(name)
-    let expected = MarkdownParser.parse(text)
-    var cut = text.startIndex
-    while true {
-      var parser = MarkdownParser()
-      parser.push(String(text[..<cut]))
-      parser.push(String(text[cut...]))
-      parser.finish()
-      let offset = text.distance(from: text.startIndex, to: cut)
-      #expect(parser.document == expected, "\(name) split at \(offset)")
-      if cut == text.endIndex { break }
-      cut = text.index(after: cut)
-    }
-  }
-
   @Test(arguments: names) func everyTwoWayScalarSplitEndsInTheSameDocument(name: String) throws {
     // Cuts on unicode-scalar offsets, so a cut can fall between the "\r" and "\n" of one Character.
     let scalars = try corpusText(name).unicodeScalars

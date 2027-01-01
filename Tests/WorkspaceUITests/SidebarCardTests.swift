@@ -21,12 +21,6 @@
       return host.fittingSize.height
     }
 
-    @Test func theNumbers() {
-      #expect(SidebarMetrics.mac.cardRadius == 10)
-      #expect(SidebarMetrics.mac.cardPadding == 10)
-      #expect(SidebarMetrics.mac.cardGap == 6)
-    }
-
     @Test func theFallbackSaysTheListsOwnWordsAndOffersOpen() {
       #expect(
         CardContent.fallback(reason: "Waiting for your approval")

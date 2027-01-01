@@ -294,12 +294,14 @@ struct MirrorRelayTests {
     #expect(RelayHarness.commands(socket).isEmpty)
     #expect(await h.relay.isConnected)
 
-    async let accepted = h.relay.command(
-      id: "op-3", method: .turnSend, params: ["threadId": "thread-1", "text": .string(fits)])
+    let accepted = Task {
+      await h.relay.command(
+        id: "op-3", method: .turnSend, params: ["threadId": "thread-1", "text": .string(fits)])
+    }
     _ = try await RelayHarness.nextFrame(socket)
     socket.deliver(
       .reply(id: "op-3", result: ["turn": try JSONValue(encoding: relayTurn("t", operationId: "op-3"))]))
-    guard case .success = await accepted else {
+    guard case .success = await accepted.value else {
       Issue.record("a frame at the limit is sent")
       return
     }

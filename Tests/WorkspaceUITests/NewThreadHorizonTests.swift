@@ -394,8 +394,9 @@
 
     /// Pictures, with `B4APP_SNAPSHOT_DIR` set: Los Angeles through 29 December. A window's capture draws no blur,
     /// so the light is written by itself, to be laid under the capture of the screen's words.
-    @Test func pictures() async throws {
-      guard let directory = ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] else { return }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] != nil))
+    func pictures() async throws {
+      let directory = try #require(ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"])
       let model = try await ListFixture.model()
       let zone = try #require(TimeZone(identifier: "America/Los_Angeles"))
       let size = CGSize(width: 1000, height: 700)

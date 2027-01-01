@@ -728,7 +728,7 @@ func agent(
     let before = await f.h.events.events.filter { $0.event.kind == .turnStateChanged }.count
     f.deliver.yield(
       agent(
-        .toolStarted, f.connection, thread, id: id, turn: try #require(turn.nativeTurnId),
+        .toolStarted, f.connection, thread, id: id, turn: turn.nativeTurnId,
         status: "inProgress"))
     _ = await f.h.events.until { $0.filter { $0.kind == .turnStateChanged }.count > before }
     return turn
@@ -829,6 +829,7 @@ func agent(
     let before = await completions(f)
     f.deliver.yield(exit(f, thread: f.thread))
     _ = await f.h.events.until { $0.filter { $0.kind == .toolCompleted }.count > before }
+    try await settled(f, f.thread, first.id)
     let turns = try await f.turns()
     #expect(turns.first { $0.nativeTurnId == "rt-1" }?.status == .reconciling)
     #expect(turns.first { $0.id == first.id }?.openWork == 0)
@@ -1044,7 +1045,7 @@ struct UnstoppableAdapter: AgentAdapter {
     let before = await f.h.events.events.filter { $0.event.kind == .turnStateChanged }.count
     f.deliver.yield(
       agent(
-        .toolStarted, f.connection, f.thread, id: "a1", turn: try #require(turn.nativeTurnId),
+        .toolStarted, f.connection, f.thread, id: "a1", turn: turn.nativeTurnId,
         status: "inProgress"))
     _ = await f.h.events.until { $0.filter { $0.kind == .turnStateChanged }.count > before }
     return turn
