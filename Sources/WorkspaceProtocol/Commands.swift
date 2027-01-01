@@ -1136,13 +1136,17 @@ public enum HubStatus: WorkspaceCommand {
     /// was left open there." after a log-out the hub never heard (sign-in plan, Task 10). It stays until
     /// `account.dismissNotice`; reading the status never clears it.
     public var notice: String?
+    /// A `HubRefusal`'s raw value while the hub is turning this account away; absent otherwise and from
+    /// an older coordinator. A string, so a value this build does not know reads as no refusal.
+    public var refusal: String?
     public init(
       joined: Bool, url: String? = nil, deviceId: String? = nil, deviceName: String? = nil,
       orgSlug: String? = nil, username: String? = nil, displayName: String? = nil, unsyncedChanges: Int,
       lastPushAt: String? = nil, lastError: String? = nil, link: HubLinkStatus? = nil,
-      keepAwakeHeld: Bool? = nil, notice: String? = nil
+      keepAwakeHeld: Bool? = nil, notice: String? = nil, refusal: HubRefusal? = nil
     ) {
       self.notice = notice
+      self.refusal = refusal?.rawValue
       self.joined = joined
       self.url = url
       self.deviceId = deviceId
@@ -1158,6 +1162,15 @@ public enum HubStatus: WorkspaceCommand {
     }
   }
   public static let method = Method.hubStatus
+}
+
+/// Why the hub is turning this account away, for the window to say in words. The Mac keeps working and
+/// keeps what it has not sent.
+public enum HubRefusal: String, Codable, Sendable, Equatable {
+  /// Pushes are refused because the account is at its storage ceiling.
+  case storageCeiling
+  /// An operator suspended the account: the link, pushes and pulls are all refused.
+  case accountSuspended
 }
 
 /// Where this Mac's relay link to the hub is (M8c). `since` is when it entered `state` (`Timestamp`

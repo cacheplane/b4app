@@ -199,6 +199,14 @@
       .onChange(of: model.settingsRequest) { openSettings() }
       // A join or leave from the CLI, or a name the hub answered late, shows when the window is back.
       .onChange(of: appearsActive) { _, active in if active { Task { await model.refreshAccount() } } }
+      // A refusal by the hub (a storage ceiling, a suspension) starts and ends while the window is in
+      // front, and no event says so: the footer's notice follows the coordinator's status.
+      .task(id: model.link) {
+        while model.link == .ready, !Task.isCancelled {
+          try? await Task.sleep(for: WorkspaceModel.hubStatusInterval)
+          if !Task.isCancelled { await model.refreshAccount() }
+        }
+      }
       .onChange(of: model.pendingLoginURL) { _, url in
         guard let url else { return }
         openURL(url)
