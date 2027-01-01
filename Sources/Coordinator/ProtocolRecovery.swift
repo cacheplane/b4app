@@ -313,7 +313,7 @@ extension SessionService {
   /// Its event ID alone never advances the durable cursor. A resync always goes through GET.
   func observeStagedProtocolThread(
     connectionId: String, threadId: String, coverage: ProtocolProjectionCoverage,
-    via link: StagedProtocolLink, conversation: ProtocolConversation? = nil
+    via link: StagedProtocolLink, conversation: ProtocolConversation? = nil, reconcileOnOpen: Bool = true
   ) async throws {
     let key = Data(threadId.utf8)
     let token = UUID()
@@ -332,13 +332,15 @@ extension SessionService {
           expected: expected, observer: token
         )
         var current = image.thread
+        let reconcileInitial = reconcileOnOpen || expected != nil
         expected = current.projection.precondition
         let replay = current.replay
         let peer = try recoveryTransport(current, link, observing: true)
         if let conversation, let runs = peer as? any ProtocolRunTransport {
           defer { conversation.update(nil) }
           try await observeRuns(
-            conversation, runs: runs, initial: image, observer: token, reconnects: &reconnects)
+            conversation, runs: runs, initial: image, observer: token, reconnects: &reconnects,
+            reconcileInitial: reconcileInitial)
           return
         }
         let stream = try await peer.observe(
