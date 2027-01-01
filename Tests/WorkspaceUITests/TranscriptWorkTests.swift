@@ -6,8 +6,8 @@
 
   @testable import WorkspaceUI
 
-  /// The most work one event may make of a thread on screen. First measured 2026-12-31 at 20 and 400 items.
-  /// Whoever improves a number lowers it.
+  /// The most work one event may make of a thread on screen. First measured 2026-12-31 at 20 and 400 items,
+  /// the key press at 20 only. Whoever improves a number lowers it.
   enum TranscriptBudget {
     static let toolProjections = 1
     static let toolCards = 1
@@ -233,6 +233,8 @@
         // The first key also gives the field something to send.
         live.model.composerText = "a"
         try await settled(screen, live)
+        // The card on screen is counted at all.
+        #expect(counts(live)[.diffSplits, default: 0] > 0)
         let spent = try await spent(screen, live) { live.model.composerText = "ab" }
         #expect(spent[.projections, default: 0] == 0, "\(spent)")
         #expect(spent[.diffSplits, default: 0] <= TranscriptBudget.keyPressDiffSplits, "\(spent)")

@@ -1,6 +1,6 @@
 ## 2026-12-31: The transcript's first counts and growth ratios
 
-D-NNN. Taken on the branch that adds the counters and their tests, on an Apple M1 Max (10 cores, 32 GB, macOS 26.5, Swift 6.3.3), debug build, on threads made by `TranscriptWorkload`. The counts were read at commit e74d7855, the times at 910a9910 with a load average of about 4; no product source changed between the two. These are the numbers later steps are compared with. They say nothing about how fast the app is.
+D-432. Taken on the branch that adds the counters and their tests, on an Apple M1 Max (10 cores, 32 GB, macOS 26.5, Swift 6.3.3), debug build, on threads made by `TranscriptWorkload`. The counts were read at commit ec6d7b0b, the times at a117407e with a load average of about 4; no product source changed between the two. Both were taken before the branch was rebased onto #537, which changed only `B4Adapter` and `Coordinator` sources, nothing the transcript draws. These are the numbers later steps are compared with. They say nothing about how fast the app is.
 
 ### Counts
 

@@ -51,6 +51,10 @@
         times.append(threadTime() - start)
         await Task.yield()
       }
+      #if DEBUG
+        let thread = live.workload.detail.thread.id
+        let bodies = RenderWork.counts(of: thread)[.blockBodies] ?? 0
+      #endif
       while !rest.isEmpty {
         let delta = String(rest.prefix(24))
         rest = rest.dropFirst(24)
@@ -60,7 +64,7 @@
       while live.ticker.running { await tick() }
       #expect(streams.stream(for: native)?.shown == reply)
       #if DEBUG
-        let thread = live.workload.detail.thread.id
+        #expect((RenderWork.counts(of: thread)[.blockBodies] ?? 0) > bodies, "the ticks drew no block")
         #expect((RenderWork.counts(of: thread)[.cards] ?? 0) > 0, "no card was drawn")
       #endif
 

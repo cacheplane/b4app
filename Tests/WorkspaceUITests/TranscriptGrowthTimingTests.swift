@@ -20,7 +20,8 @@ import WorkspaceProtocol
 struct TranscriptGrowthTimingTests {
   enum Rule: String, CaseIterable { case line, card, workCard }
   static let itemLimit = 64.0
-  /// Text that is not drawn is still read. "Build no text for closed rows" lowers this to 4.
+  /// Text that is not drawn is still read. The ratios are already near 2, so catching that text takes a longer
+  /// n or a count of `.evidence`, not a lower limit.
   static let textLimit = 64.0
 
   @Test(arguments: Rule.allCases) func itemsGrow(_ rule: Rule) throws {
