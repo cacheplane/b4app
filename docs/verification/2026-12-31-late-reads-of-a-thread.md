@@ -27,3 +27,9 @@ Each was run without its part of the fix, and failed.
 
 - Neither app was run by hand, on a Mac or an iPhone.
 - The two gaps that D-436 names as not covered were found by reading and were not reproduced.
+
+### The iPhone's swipe test on GitHub
+
+Run 53110852229 failed `BackgroundPageTests.testASwipeFromMidScreenReturnsToTheThreadFromTheSecondTab` on both of its tries: the swipe did not leave the Background page. The same commit passed it 10 times of 10 on a local Simulator, and the test sets off nothing this change touches.
+
+The swipe began on the "Failed" tile. Held 0.7 s there before it moved, the finger opened the tile's menu, the menu took the swipe, and the test failed with the same words; held 0.05 s or 0.3 s, it went back. A slow runner can hold a touch that long. That this is what happened in the run is inferred: its trace was not read. The swipe now begins under the tiles, where 5 of 5 passed, and 5 of 5 held 0.7 s first.
