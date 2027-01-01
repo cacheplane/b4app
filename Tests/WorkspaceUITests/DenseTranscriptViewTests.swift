@@ -774,6 +774,16 @@
       /// One layout pass alone: the view sees a change, and no waiting task gets its turn.
       func layout() { root.layoutSubtreeIfNeeded() }
 
+      /// Layout passes alone, ten at most, until `condition` holds: SwiftUI may take more than one to see a change.
+      /// False when it never did.
+      func layoutBrings(_ condition: () -> Bool) -> Bool {
+        for _ in 0..<10 {
+          if condition() { return true }
+          layout()
+        }
+        return condition()
+      }
+
       /// One layout pass and one turn of the main run loop.
       private func pass() async {
         root.layoutSubtreeIfNeeded()
@@ -1617,10 +1627,11 @@
       let view = try Hosted(twelveTurns())
       defer { view.close() }
       try await view.settle()
+      // Nothing is awaited between the two, so the first jump is still on its way.
       view.host.reveal = asks("s1-1", 1)
-      view.layout()
+      #expect(view.layoutBrings { view.folds.open.contains("t1") })
       view.host.reveal = asks("s2-1", 2)
-      view.layout()
+      #expect(view.layoutBrings { view.folds.open.contains("t2") })
       try await view.until("both outcomes") { view.host.outcomes.count == 2 }
       try await view.settle()
       #expect(view.host.outcomes == [.superseded, .shown])
@@ -1685,30 +1696,39 @@
       #expect(again.host.outcomes == [.shown])
     }
 
-    @Test func aJumpToAnUnknownStepSaysSoAndMovesNothing() async throws {
-      let view = try Hosted(twelveTurns())
+    /// `nope` is not in the thread. `plan` is, as a plan with no steps, which has no row.
+    @Test(arguments: ["nope", "plan"])
+    func aJumpToAStepWithNoRowSaysSoAndMovesNothing(_ step: String) async throws {
+      var detail = twelveTurns()
+      detail.items.append(item("plan", turn: "t12", role: .tool, type: TaskList.itemType, sequence: 126))
+      let view = try Hosted(detail)
       defer { view.close() }
       try await view.settle()
       let origin = view.origin
-      view.host.reveal = asks("nope", 1)
+      view.host.reveal = asks(step, 1)
       try await view.until("the outcome") { !view.host.outcomes.isEmpty }
       try await view.settle()
-      #expect(view.host.outcomes == [.missing] && !view.folds.holds)
-      #expect(abs(view.origin - origin) <= 0.5)
+      let outcome: RevealOutcome = step == "nope" ? .missing : .notDrawn
+      #expect(view.host.outcomes == [outcome] && !view.folds.holds)
+      #expect(view.folds.open.isEmpty && view.folds.shown == DenseTranscript.page)
+      #expect(abs(view.origin - origin) <= 0.5, "moved by \(view.origin - origin)")
     }
 
     /// `streams`: an iPhone tab that is left keeps its thread and trades its streams.
-    enum Elsewhere: CaseIterable { case send, thread, streams }
+    enum Elsewhere: CaseIterable { case latest, send, thread, streams }
 
-    /// A send, another thread or another tab ends a jump that has not come to its row.
+    /// "Jump to latest", a send, another thread or another tab ends a jump that has not come to its row.
     @Test(arguments: Elsewhere.allCases)
     func aJumpEndsWhenTheReaderGoesElsewhere(_ elsewhere: Elsewhere) async throws {
       let view = try Hosted(twelveTurns())
       defer { view.close() }
       try await view.settle()
+      // Nothing is awaited from here to the last layout, so the jump is still on its way.
       view.host.reveal = asks("s1-1", 1)
-      view.layout()
+      #expect(view.layoutBrings { view.folds.open.contains("t1") })
       switch elsewhere {
+      // The jump holds the view, which brings the button.
+      case .latest: #expect(view.layoutBrings { view.press { $0.identifier == "jump-to-latest" } })
       case .send: view.host.sent += 1
       case .thread: view.host.detail.thread.id = "other"
       case .streams:

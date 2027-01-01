@@ -31,6 +31,8 @@ None of these was done in the iPhone Simulator, whose scroll view the hosted tes
 
 The spoken sentence of the last one was not heard either, and the Simulator has no VoiceOver. `BackgroundTasksModelTests.aStepThatCannotBeShownIsSaidForTheNewestRequestOnly` is what covers it. A physical iPhone was not tried, and neither was the running Mac app.
 
-### One rule changed against the plan
+### Changed against the plan
 
 The plan let the view remember which jump it had answered. The iPhone's pager drops a page that is no longer a neighbour and makes it again, and the new view would have run the old jump. The model now remembers the newest jump answered, and a page made again is given none that was. `BackgroundTasksModelTests` and `aPageMadeAgainDoesNotAnswerAnOldRequest` cover the model and a second view. No test goes through the pager itself, from one tab to another and back.
+
+Three smaller changes: coming to the end of the drawn rows takes a new place only while the view is held, leaving a tab ends a jump that still waits, and in the card's form every run is drawn through one structure, with its line or without.

@@ -24,7 +24,7 @@ nonisolated enum RevealOutcome: Equatable, Sendable {
   case missing
   /// The item has no row, or its row was not drawn in the time a jump waits.
   case notDrawn
-  /// The reader went elsewhere first: a newer request, "Jump to latest", a send, another thread.
+  /// The reader went elsewhere first: a newer request, "Jump to latest", a send, another thread or another tab.
   case superseded
 }
 
