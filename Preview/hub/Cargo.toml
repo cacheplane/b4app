@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.93.1"
 publish = false
+license = "MIT"
 
 [dependencies]
 b4hub = { path = "../../Hub/crates/b4hub" }

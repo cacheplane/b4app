@@ -9,6 +9,7 @@ ctx=$(mktemp -d)
 trap 'rm -rf "$ctx"' EXIT
 git archive HEAD Hub/{Cargo.toml,Cargo.lock,crates} Preview/{hub,example} | tar -x -C "$ctx"
 mkdir -p "$ctx/Preview/"{build,hosted}
+cp LICENSE "$ctx/"
 cp Preview/{package.json,package-lock.json,*.mjs} "$ctx/Preview/"
 cp Preview/build/*.mjs "$ctx/Preview/build/"
 cp Preview/hosted/{Dockerfile,Caddyfile,start.sh,actions.sh,instance.mjs,provider*.mjs,recovery*.mjs} "$ctx/Preview/hosted/"

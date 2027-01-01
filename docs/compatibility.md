@@ -7,7 +7,7 @@ Recorded on 2026-10-30 (M0 baseline, updated for M1 the same day, M2 to M6 and M
 Reviewed the generated Codex CLI 0.178.0 schema and login help. API accounts
 report `apiKey` on reads and `apikey` in update notifications. No account
 identifier is available for keys. The minimum version is unchanged.
-See [setup and limitations](../README.md#codex-authentication-and-billing).
+See [setup and limitations](reference.md#codex-authentication-and-billing).
 
 ## Project source recovery (2026-12-28)
 

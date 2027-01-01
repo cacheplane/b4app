@@ -13,6 +13,7 @@ FROM node:24-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates caddy openssl curl && \
     rm -rf /var/lib/apt/lists/*
 WORKDIR /app/Preview
+COPY --chmod=0444 LICENSE /usr/share/doc/b4app/copyright
 COPY Preview/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund && npm cache clean --force
 

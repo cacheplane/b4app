@@ -61,10 +61,11 @@ export async function stageContext(directory, root) {
   for (const file of ['Dockerfile', 'run.mjs']) {
     await copyFile(new URL(file, import.meta.url), join(dir, file))
   }
+  await copyFile(new URL('../../LICENSE', import.meta.url), join(dir, 'LICENSE'))
   // Docker COPY preserves modes but assigns root ownership. A private
   // operator umask must not leave UID 1000 unable to read the image.
   // Both enclosing directories stay private on the operator's machine.
-  for (const file of ['Dockerfile', 'run.mjs', 'package.json', 'package-lock.json']) {
+  for (const file of ['Dockerfile', 'LICENSE', 'run.mjs', 'package.json', 'package-lock.json']) {
     await chmod(join(dir, file), 0o644)
   }
   return dir

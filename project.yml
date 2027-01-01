@@ -48,6 +48,8 @@ targets:
     sources:
       - path: Apps/macOS/B4App
       - path: Apps/Shared/Assets.xcassets
+      - path: LICENSE
+        buildPhase: resources
     info:
       path: Apps/macOS/B4App/Info.plist
       properties:
@@ -61,7 +63,7 @@ targets:
             CFBundleURLSchemes:
               - $(B4APP_URL_SCHEME)
         LSApplicationCategoryType: public.app-category.developer-tools
-        NSHumanReadableCopyright: Personal tool. Not for distribution.
+        NSHumanReadableCopyright: Copyright (c) Brian Love
     entitlements:
       path: Apps/macOS/B4App/B4App.entitlements
     settings:
@@ -95,6 +97,8 @@ targets:
     sources:
       - path: Apps/iOS/B4App
       - path: Apps/Shared/Assets.xcassets
+      - path: LICENSE
+        buildPhase: resources
     info:
       path: Apps/iOS/B4App/Info.plist
       properties:
@@ -110,6 +114,7 @@ targets:
             CFBundleTypeRole: Editor
             CFBundleURLSchemes:
               - $(B4APP_URL_SCHEME)
+        NSHumanReadableCopyright: Copyright (c) Brian Love
         LSRequiresIPhoneOS: true
         # HTTPS through URLSession only: exempt from export documentation (TestFlight asks otherwise).
         ITSAppUsesNonExemptEncryption: false

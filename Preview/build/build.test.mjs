@@ -65,7 +65,7 @@ test('only approved descriptors and worker files enter a nonroot-readable image 
   try {
     const dir = await stageContext(project, root)
     const files = (await readdir(dir)).sort()
-    assert.deepEqual(files, ['Dockerfile', 'package-lock.json', 'package.json', 'run.mjs'])
+    assert.deepEqual(files, ['Dockerfile', 'LICENSE', 'package-lock.json', 'package.json', 'run.mjs'])
     assert.equal((await stat(root)).mode & 0o077, 0)
     for (const file of files) assert.equal((await stat(join(dir, file))).mode & 0o777, 0o644)
   } finally {

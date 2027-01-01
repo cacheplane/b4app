@@ -210,8 +210,14 @@ fi
 echo "==> 3. GitHub release $TAG on $SOURCE_REPO"
 if [ "$FLAVOR" = prod ]; then
   step cp "$ZIP" "$WORK/$STABLE_ZIP_NAME"
+  # Link to this tag so older release notes keep pointing at the matching checksum.
+  NOTES="**[Download Agent Workspace $VERSION for Mac](https://github.com/$SOURCE_REPO/releases/download/$TAG/${ZIP##*/})** · [Install and sign in](https://b4.run/docs/app/install)
+
+Apple silicon · macOS Tahoe 26 or later. Both ZIPs contain the same signed and notarized app.
+
+SHA-256 \`$SHA256\`"
   step gh release create "$TAG" "$ZIP" "$WORK/$STABLE_ZIP_NAME" \
-    --repo "$SOURCE_REPO" --target "$HEAD_SHA" --title "$TITLE" --generate-notes --latest
+    --repo "$SOURCE_REPO" --target "$HEAD_SHA" --title "$TITLE" --notes "$NOTES" --generate-notes --latest
 else
   step gh release create "$TAG" "$ZIP" \
     --repo "$SOURCE_REPO" --target "$HEAD_SHA" --title "$TITLE" --generate-notes --prerelease

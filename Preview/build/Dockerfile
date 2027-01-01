@@ -1,5 +1,5 @@
 # The operator's private build context contains only the two approved npm
-# descriptors, this file and the worker entry point. No project code or secrets.
+# descriptors, this file, the worker entry point and its license. No project code or secrets.
 FROM node:24-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6 AS seed
 WORKDIR /deps
 COPY package.json package-lock.json ./
@@ -9,6 +9,7 @@ RUN npm ci --offline --cache=/cache --ignore-scripts --no-fund --no-audit --incl
 
 FROM node:24-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
 COPY --from=seed /deps /deps
+COPY LICENSE /usr/share/doc/b4app/copyright
 COPY run.mjs /run.mjs
 USER 1000:1000
 WORKDIR /tmp
