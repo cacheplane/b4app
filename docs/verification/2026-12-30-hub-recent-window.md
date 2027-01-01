@@ -1,6 +1,6 @@
 ## 2026-12-30: Hub recent window, live gate not yet run
 
-**Not run on any hub.** Nothing below has passed or failed. The recent window ([D-426](../decisions/D-426-hub-recent-window.md)) is covered by fixture tests only. It is not deployed, and no history entitlement is set anywhere.
+**Partly run on the test hub on 2027-01-01,** with a Mac and no iPhone: the hub's side of steps 1, 3, 4 and 5, recorded in [the run sheet](2026-12-31-hub-test-gate-run-sheet.md#the-second-sitting-2027-01-01-utc-with-the-mac). What the phone shows has not been seen. The recent window ([D-426](../decisions/D-426-hub-recent-window.md)) is covered by fixture tests only. No history entitlement is set anywhere.
 
 Run the gate on the test hub first, then on production when the owner approves. Fill in the result, date, hub digest and app builds for each step.
 
@@ -15,11 +15,11 @@ Run the gate on the test hub first, then on production when the owner approves. 
 
 | # | Do | Expect | Test hub | Production |
 | --- | --- | --- | --- | --- |
-| 1 | `b4hub entitlements assign` a small `history.servedDays` and `history.servedBytes` to the test user, then `b4hub window recompute --org <slug>`. Let the phone sync, then put the Mac to sleep | `window show` counts the threads outside the window as withheld. On the phone every thread is still listed in the same order; those inside the window open; the others say that their history is on that Mac. None says "No messages yet" | Not run | Not run |
+| 1 | `b4hub entitlements assign` a small `history.servedDays` and `history.servedBytes` to the test user, then `b4hub window recompute --org <slug>`. Let the phone sync, then put the Mac to sleep | `window show` counts the threads outside the window as withheld. On the phone every thread is still listed in the same order; those inside the window open; the others say that their history is on that Mac. None says "No messages yet" | Hub side passes: the thread outside a `history.servedBytes` limit was counted as withheld. Phone not run | Not run |
 | 2 | Wake the Mac and open an older thread on the phone, one longer than a page (196,608 bytes) | The end of the conversation shows first, and older pages load as the reader reaches the top. After the thread is closed and the Mac sleeps, the notice is back: nothing was kept | Not run | Not run |
-| 3 | Send a message in an older thread that fits the size | `window show --thread <id>` says `served`, and the whole transcript opens on the phone with the Mac asleep | Not run | Not run |
-| 4 | Pin another older thread that fits, then one that does not | The first comes back as in step 3. The second stays pinned and on the Mac: `withheld: does not fit the size` | Not run | Not run |
-| 5 | `b4hub entitlements remove` both assignments, then `window recompute` | `threads withheld 0`, and every transcript opens on the phone with the Mac asleep | Not run | Not run |
+| 3 | Send a message in an older thread that fits the size | `window show --thread <id>` says `served`, and the whole transcript opens on the phone with the Mac asleep | Hub side passes: `served` after the message, with no recompute. Phone not run | Not run |
+| 4 | Pin another older thread that fits, then one that does not | The first comes back as in step 3. The second stays pinned and on the Mac: `withheld: does not fit the size` | Hub side passes: the pinned thread that fits is served, the other stays pinned and reads `withheld: does not fit the size`. Phone not run | Not run |
+| 5 | `b4hub entitlements remove` both assignments, then `window recompute` | `threads withheld 0`, and every transcript opens on the phone with the Mac asleep | Hub side passes: `threads withheld 0`. Phone not run | Not run |
 | 6 | Stream a long reply with the window set, and compare `elapsed_ms` with the setup's | Not measurably worse | Not run | Not run |
 
 ### Measurements to take

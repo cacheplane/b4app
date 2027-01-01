@@ -33,8 +33,8 @@ Setup: deploy the hub with migration `0029` ([runbook 15](../../Infra/README.md#
 | # | Do | Expect | Test hub | Production |
 | --- | --- | --- | --- | --- |
 | 1 | `b4hub accounts find` part of the account's Apple email, then `accounts show` | One line for the account, then its sign-in methods and both devices | Not run | Not run |
-| 2 | `accounts suspend` it with both apps open | Both links close and sync stops. Neither app signs out or loses a thread. Note what each app shows | Not run | Not run |
-| 3 | `accounts resume` it | Both apps reconnect and sync by themselves, with no sign-in | Not run | Not run |
+| 2 | `accounts suspend` it with both apps open | Both links close and sync stops. Neither app signs out or loses a thread. Note what each app shows | Mac passes, on the owner's own account: the link closed, the app stayed signed in and kept its thread. Settings, Remote access read `Reconnecting to the hub… last error: refused (403)`; the main window showed nothing. iPhone not run | Not run |
+| 3 | `accounts resume` it | Both apps reconnect and sync by themselves, with no sign-in | Mac passes: connected again in ten seconds with no sign-in. iPhone not run | Not run |
 | 4 | `accounts sign-out` it | Both apps ask to sign in, and both devices are still listed by `devices list` without `revoked` | Not run | Not run |
 | 5 | Sign both in again, then `devices revoke` the iPhone | The iPhone loses access; the Mac keeps syncing | Not run | Not run |
 | 6 | `accounts delete` it with `--confirm` | `deleted <org>/<username>`. The Mac is signed out, `accounts find` no longer finds it, and the app is gone from the Apple ID's list of apps that use it | Not run | Not run |
