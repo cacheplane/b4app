@@ -16,6 +16,7 @@ import WorkspaceUI
 @MainActor private func makeSharedModel() -> WorkspaceModel {
   let model = WorkspaceModel(transportProvider: CoordinatorHost.transport, preferences: UserDefaults.standard)
   let flavor = Flavor.current
+  model.inUse.flavor = FlavorTag(rawValue: flavor.rawValue) ?? .unknown
   model.allowsProtocolExecution = flavor.allowsMacProtocolExecution(accountHubURL:)
   model.signInConfiguration = SignInConfiguration(
     siteDomain: flavor.siteDomain, appleSignIn: flavor.appleSignIn, badge: flavor.badge,
@@ -164,21 +165,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     if quitDecided { return .terminateNow }
     Task { @MainActor in
       await sharedModel.persistDraftNow()
+      // And again before each reply that quits: a turn may end while the owner is asked, or as the
+      // work is stopped.
+      sharedModel.inUse.flush()
       let hosting = await CoordinatorHost.shared.isHosting
       guard hosting, let work = await sharedModel.activeWork(),
         !work.localTurns.isEmpty || !work.servers.isEmpty
       else {
         quitDecided = true
+        sharedModel.inUse.flush()
         NSApp.reply(toApplicationShouldTerminate: true)
         return
       }
       switch QuitDialog.ask(work) {
       case .quit:
         quitDecided = true
+        sharedModel.inUse.flush()
         NSApp.reply(toApplicationShouldTerminate: true)
       case .stopAndQuit:
         _ = await sharedModel.stopLocalWork()
         quitDecided = true
+        sharedModel.inUse.flush()
         NSApp.reply(toApplicationShouldTerminate: true)
       case .cancel:
         NSApp.reply(toApplicationShouldTerminate: false)

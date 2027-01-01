@@ -512,7 +512,11 @@ public final class WorkspaceModel {
   /// This device's small choices (the last model and permission a new thread used); `UserDefaults`
   /// in the apps, which pass it to `init`, and in memory otherwise, so a test never shares the test
   /// runner's defaults with another. Never synced.
-  @ObservationIgnored public var preferences: any LocalPreferences
+  @ObservationIgnored public var preferences: any LocalPreferences {
+    didSet { inUse.preferences = preferences }
+  }
+  /// What goes wrong while the app is used, counted and kept in `preferences`.
+  public let inUse: InUseRecorder
   /// Set after `connection.login`; the view opens it in the system browser and clears it.
   public var pendingLoginURL: URL?
 
@@ -813,7 +817,9 @@ public final class WorkspaceModel {
     self.transportProvider = transportProvider
     self.accountSource = accountSource
     self.preferences = preferences
+    inUse = InUseRecorder(preferences: preferences)
     self.streams = streams
+    streams.onEndBurst = { [inUse] in inUse.endBurst(characters: $0) }
   }
 
   /// Unarchived threads under the connection filter: approve, reply, failed, finished, working, and
@@ -961,6 +967,7 @@ public final class WorkspaceModel {
         }
         let client = WorkspaceClient(transport: transport)
         self.client = client
+        inUse.watch(client)
         let hello = try await client.ready()
         // Subscribed before the first snapshot, so nothing emitted after it is lost (presence
         // included); the events the snapshot already covers are skipped in `observe`.
@@ -1228,10 +1235,12 @@ public final class WorkspaceModel {
     guard let client else { return }
     let generation = accountGeneration
     let heardPresence = presenceEvents
+    let asked = inUse.snapshotAsked()
     beginSnapshot()
     defer { endSnapshot() }
     var snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
     guard generation == accountGeneration else { return }
+    inUse.snapshotAnswered(asked: asked)
     // A read that fails, or that a set overtook, is left to `refreshViewSettings` below, as before.
     var settingsShown = false
     if settingsFirst {
@@ -1655,6 +1664,7 @@ public final class WorkspaceModel {
     let asked = beginThreadRead(of: id)
     defer { endThreadRead(asked) }
     do {
+      let mark = inUse.readAsked(threadId: id)
       let ready = prepared?.activate(id: id)
       var read: ThreadRead.Result
       if let ready {
@@ -1712,12 +1722,14 @@ public final class WorkspaceModel {
       // to it, and only a completion or the turn's end ends it, as without the reload.
       keepStreams(from: detail, to: next)
       let before = detail?.thread.id == id ? detail?.turns : nil
+      // After the last `await`, so what arrived while the draft was read counts too.
+      inUse.readLanded(mark)
       detail = next
       followHistory(read.history, retrying: true)
       if let before { readHistoryIfATurnEnded(since: before) }
       if draftReadsOwed.contains(id) { reloadRemoteDraftIfIdle(threadId: id) }
       store(thread)
-      note(.row(thread), at: read.sequence)
+      note(.row(thread), at: read.position?.sequence)
       resolvePendingSends(with: read.turns)
       prunePendingSends()
       let active = read.turns.last { $0.status != .terminal }
@@ -1809,6 +1821,7 @@ public final class WorkspaceModel {
     let generation = accountGeneration
     requestTargetRevisions[id, default: 0] += 1
     let requestRevision = requestTargetRevisions[id, default: 0]
+    let mark = inUse.readAsked(threadId: id)
     let asked = beginThreadRead(of: id)
     defer { endThreadRead(asked) }
     let read: ThreadRead.Result? = await perform {
@@ -1830,6 +1843,7 @@ public final class WorkspaceModel {
         thread: read.thread, turns: read.turns, items: transcriptItems(of: read), requests: requests,
         backgroundTasks: readBackgroundTasks(read.backgroundTasks, threadId: id), history: read.history)
       keepStreams(from: detail, to: next)
+      inUse.readLanded(mark)
       detail = next
     }
     activeTurns[id] = read.turns.last { $0.status != .terminal }
@@ -2234,6 +2248,8 @@ public final class WorkspaceModel {
     let peek = threadId != selectedThreadId || (tabsEnabled && !isDetailColumnShown)
     if peek && threadId == selectedThreadId { deferredDetailRefresh = threadId }
     let preview = peek && tabs.onScreen && isDetailColumnShown && neighbourIds.contains(threadId)
+    // A peek never lands in the open thread, so it is not counted.
+    let mark = inUse.readAsked(threadId: threadId)
     let asked = beginThreadRead(of: threadId)
     defer { endThreadRead(asked) }
     var read: ThreadRead.Result
@@ -2280,6 +2296,7 @@ public final class WorkspaceModel {
       if current.activeTurn == nil, !predatesRunningTurn(threadId, turns: read.turns) {
         streams.turnFinished()
       }
+      inUse.readLanded(mark)
       detail = current
       followHistory(read.history, retrying: false)
       readHistoryIfATurnEnded(since: before)
@@ -2288,7 +2305,7 @@ public final class WorkspaceModel {
     }
     resolvePendingSends(with: read.turns)
     store(thread)
-    note(.row(thread), at: read.sequence)
+    note(.row(thread), at: read.position?.sequence)
     if !peek { await markReadIfNeeded(threadId: threadId) }
   }
 
@@ -2647,12 +2664,17 @@ public final class WorkspaceModel {
   ) async {
     let desync = await client.desync()
     let desyncTask = Task { @MainActor in
-      for await _ in desync { await self.reconcileAfter("reconnect") }
+      // Why the signal came is not read: `gaps` and `epochChanges` already say which it was.
+      for await _ in desync {
+        self.inUse.repairTaken()
+        await self.reconcileAfter("reconnect")
+      }
     }
     for await envelope in events {
       if envelope.epoch == covered.epoch, envelope.sequence <= covered.sequence { continue }
       apply(envelope.event, at: envelope.sequence)
     }
+    inUse.collect()
     desyncTask.cancel()
     // A client replaced by `reconnect()` or `disconnect()` says nothing about the link now.
     if link == .ready, self.client === client {
@@ -2690,6 +2712,7 @@ public final class WorkspaceModel {
   /// `sequence` is the event's position; without one it is newer than every answer.
   func apply(_ event: AdapterEvent, at sequence: Int = .max) {
     if let threadId = event.threadId, deletedThreadIds.contains(threadId) { return }
+    inUse.heard(event)
     noteItem(of: event, at: sequence)
     switch event.kind {
     case .threadUpdated:
@@ -2877,11 +2900,15 @@ public final class WorkspaceModel {
       if let item = try? event.payload["displayItem"]?.decode(DisplayItem.self) {
         current.upsert(item)
         noteUnfinished(item, event)
+        if event.kind == .messageCompleted, event.payload["unfinished"]?.boolValue == true {
+          inUse.liveTextCut()
+        }
         if event.kind == .messageCompleted, let nativeId = item.nativeItemId {
           streams.complete(nativeId, finalText: item.payload["text"]?.stringValue ?? "")
         }
       }
     case .turnAcknowledged, .turnStateChanged, .turnFinished:
+      if event.kind == .turnFinished { inUse.turnEnded() }
       if let turn = try? event.payload["turn"]?.decode(Turn.self) {
         current.upsert(newest(turn, of: current.thread.id))
       }

@@ -555,15 +555,16 @@ public enum ThreadRead: WorkspaceCommand {
     /// `local` on the Mac. Encoded only when it is something else, so the Mac's wire is unchanged; absent
     /// decodes as `local`.
     public var history: ThreadHistoryState
-    /// Where the event stream was when this was read, as `EventsSnapshot.Result.sequence`: what an event at
-    /// or before it says is in the answer, and a later event is newer than the answer.
-    public var sequence: Int?
+    /// Where the event stream was when this was read: the rows hold at least everything that the events up to
+    /// it said, and a later event is newer than they are.
+    public var position: EventPosition?
     public init(
       thread: ConversationThread, turns: [Turn], items: [DisplayItem], requests: [RuntimeRequest],
-      backgroundTasks: [BackgroundTask] = [], history: ThreadHistoryState = .local, sequence: Int? = nil
+      backgroundTasks: [BackgroundTask] = [], history: ThreadHistoryState = .local,
+      position: EventPosition? = nil
     ) {
       self.history = history
-      self.sequence = sequence
+      self.position = position
       self.thread = thread
       self.turns = turns
       self.items = items
@@ -572,7 +573,7 @@ public enum ThreadRead: WorkspaceCommand {
     }
 
     private enum CodingKeys: String, CodingKey {
-      case thread, turns, items, requests, backgroundTasks, history, sequence
+      case thread, turns, items, requests, backgroundTasks, history, position
     }
 
     public init(from decoder: any Decoder) throws {
@@ -583,7 +584,7 @@ public enum ThreadRead: WorkspaceCommand {
       requests = try c.decode([RuntimeRequest].self, forKey: .requests)
       backgroundTasks = try c.decodeIfPresent([BackgroundTask].self, forKey: .backgroundTasks) ?? []
       history = try c.decodeIfPresent(ThreadHistoryState.self, forKey: .history) ?? .local
-      sequence = try c.decodeIfPresent(Int.self, forKey: .sequence)
+      position = try c.decodeIfPresent(EventPosition.self, forKey: .position)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -594,7 +595,7 @@ public enum ThreadRead: WorkspaceCommand {
       try c.encode(requests, forKey: .requests)
       try c.encode(backgroundTasks, forKey: .backgroundTasks)
       if history != .local { try c.encode(history, forKey: .history) }
-      try c.encodeIfPresent(sequence, forKey: .sequence)
+      try c.encodeIfPresent(position, forKey: .position)
     }
   }
   public static let method = Method.threadRead

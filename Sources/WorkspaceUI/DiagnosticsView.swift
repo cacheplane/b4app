@@ -94,6 +94,8 @@ struct DiagnosticsView: View {
         } else {
           Text(model.link == .ready ? "Loading…" : "Waiting for the coordinator.").llaMuted()
         }
+        // Outside the coordinator's report: these numbers matter most when the link is broken.
+        InUseSection(model: model).padding(.top, LLA.Space.l)
       }
       .padding(LLA.Metrics.margin)
       .frame(maxWidth: 820, alignment: .leading)

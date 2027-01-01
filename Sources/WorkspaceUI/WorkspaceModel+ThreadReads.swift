@@ -5,7 +5,7 @@ import WorkspaceProtocol
 /// what is said of its thread while it is out, and where that is newer than its answer it stands: a turn that
 /// ended does not run again, and a message that completed does not go, until the next read. A turn says itself
 /// how new it is (`updatedAt`); a message does not, so the answer says where the event stream was when it was
-/// taken (`ThreadRead.Result.sequence`), and what came after that is newer. A snapshot is held to the same.
+/// taken (`ThreadRead.Result.position`), and what came after that is newer. A snapshot is held to the same.
 extension WorkspaceModel {
   struct ThreadReadOut {
     let threadId: String
@@ -71,10 +71,12 @@ extension WorkspaceModel {
   func upToDate(_ answer: ThreadRead.Result, asked ticket: Int) -> ThreadRead.Result {
     let out = threadReadsOut[ticket]
     var read = answer
-    if let taken = answer.sequence, let shown = out?.shown, let later = shown.sequence, later > taken {
+    if let taken = answer.position?.sequence, let shown = out?.shown,
+      let later = shown.position?.sequence, later > taken
+    {
       read = shown
     }
-    if let taken = read.sequence {
+    if let taken = read.position?.sequence {
       for heard in (out?.items ?? [:]).values where heard.sequence > taken {
         if let index = read.items.firstIndex(where: { $0.id == heard.item.id }) {
           read.items[index] = heard.item
@@ -100,9 +102,9 @@ extension WorkspaceModel {
     }
     endThreadRead(ticket)
     noteTurns(read.turns, of: read.thread.id, answering: ticket)
-    if let taken = read.sequence {
+    if let taken = read.position?.sequence {
       for (other, out) in threadReadsOut
-      where out.threadId == read.thread.id && (out.shown?.sequence ?? -1) < taken {
+      where out.threadId == read.thread.id && (out.shown?.position?.sequence ?? -1) < taken {
         threadReadsOut[other]?.shown = read
       }
     }
@@ -119,30 +121,33 @@ extension WorkspaceModel {
     if snapshotsOut == 0 { heardForSnapshots = [] }
   }
 
-  /// An event said this, or a read taken at `sequence` (one that does not say where it was taken is no word).
+  /// An event said this, or a read taken at `sequence` (one that does not say where it was taken
+  /// is no word).
   func note(_ word: HeardWord, at sequence: Int?) {
     guard snapshotsOut > 0, let sequence else { return }
     heardForSnapshots.append((word, sequence))
   }
 
-  /// The snapshot as it is to be shown: its turns and rows with what was said since it was taken. Like the
-  /// reads', called as it is shown.
+  /// The snapshot as it is to be shown: its turns and rows with what was said since it was taken, and without
+  /// the threads deleted here. Like the reads', called as it is shown.
   func upToDate(_ answer: EventsSnapshot.Result) -> EventsSnapshot.Result {
     var snapshot = answer
+    // What each row's `openWork` counts of its turns, as far as that is known.
+    var counted = Dictionary(answer.activeTurns.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
     let since = heardForSnapshots.filter { $0.sequence > answer.sequence }
     for (word, _) in since.sorted(by: { $0.sequence < $1.sequence }) {
       switch word {
       case .row(let heard):
-        let index = snapshot.threads.firstIndex { $0.id == heard.id }
-        if heard.userDeletedAt != nil || deletedThreadIds.contains(heard.id) {
-          if let index { snapshot.threads.remove(at: index) }
-        } else if let index {
+        if heard.activity != nil { counted = counted.filter { $0.value.threadId != heard.id } }
+        if let index = snapshot.threads.firstIndex(where: { $0.id == heard.id }) {
           snapshot.threads[index] = heard.filled(from: snapshot.threads[index])
         } else {
           snapshot.threads.append(heard)
         }
       case .turn(let heard, let threadId):
-        let known = snapshot.activeTurns.first { $0.id == heard.id }
+        let known = counted[heard.id]
+        if let known, known.updatedAt > heard.updatedAt { continue }
+        counted[heard.id] = heard
         // A turn the row does not know as its latest is left to the read that its event asked for.
         if let index = snapshot.threads.firstIndex(where: { $0.id == threadId }),
           snapshot.threads[index].activity?.latestTurnId == heard.id
@@ -154,6 +159,8 @@ extension WorkspaceModel {
         if heard.status != .terminal { snapshot.activeTurns.append(heard) }
       }
     }
+    snapshot.threads.removeAll { $0.userDeletedAt != nil || deletedThreadIds.contains($0.id) }
+    snapshot.activeTurns.removeAll { deletedThreadIds.contains($0.threadId) }
     return snapshot
   }
 }

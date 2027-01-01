@@ -276,12 +276,12 @@ public final class MirrorTransport: LocalThreadTransport {
   /// Only ordinary off-screen threads can be prepared without a relay overlay.
   /// Keep the foreground stream running throughout the read and animation.
   @concurrent public func prepareThread(id: String) async throws -> PreparedThread? {
+    let position = state.withLock { streamPosition($0) }
     guard let candidate = store.beginPreparation(for: id),
       let thread = try store.thread(id: id), thread.userDeletedAt == nil
     else { return nil }
-    let sequence = state.withLock { $0.sequence }
     var read = try read(thread, overlay: Overlay())
-    read.sequence = sequence
+    read.position = position
     try Task.checkCancellation()
     let draft = try store.draft(threadId: id)
     let ready = read
@@ -302,16 +302,20 @@ public final class MirrorTransport: LocalThreadTransport {
   /// under the lock, then release it before querying the mirror.
   @concurrent public func peekThread(id: String, scope: ThreadPeek) async throws -> ThreadRead.Result {
     try Task.checkCancellation()
-    let (started, overlay, sequence) = try state.withLock { state in
+    let (started, overlay, position) = try state.withLock { state in
       guard !state.closed else { throw Self.closedError }
-      return (startedThread(id, state: state), state.overlays[id], state.sequence)
+      return (startedThread(id, state: state), state.overlays[id], streamPosition(state))
     }
     guard let thread = try store.thread(id: id) ?? started, thread.userDeletedAt == nil else {
       throw WorkspaceError(.notFound, "Thread does not exist.")
     }
     var read = try read(thread, overlay: overlay, peek: scope)
-    read.sequence = sequence
+    read.position = position
     return read
+  }
+
+  private func streamPosition(_ state: State) -> EventPosition {
+    EventPosition(epoch: epoch, sequence: state.sequence)
   }
 
   /// The thread started here as `id`, while its placeholder still waits for the row.
@@ -550,7 +554,7 @@ public final class MirrorTransport: LocalThreadTransport {
       // A peek (a neighbour tab, a background refetch) leaves the watch and the overlays where they are.
       if !params.peek { focus(thread.id, state: &state) }
       var read = try read(thread, overlay: state.overlays[thread.id])
-      read.sequence = state.sequence
+      read.position = streamPosition(state)
       return try JSONValue(encoding: read)
     case .threadBrief:
       let params = try command.params(for: ThreadBrief.self)
@@ -1003,8 +1007,10 @@ public final class MirrorTransport: LocalThreadTransport {
     case .messageStarted, .toolStarted, .messageCompleted, .toolCompleted:
       guard let item = try? event.payload["displayItem"]?.decode(DisplayItem.self) else { break }
       let completed = event.kind == .messageCompleted || event.kind == .toolCompleted
-      if let known = overlay.items[item.id], known.completed, !completed {
-        // A late start never undoes a completion.
+      // A late start never undoes a completion, here or in the model, to which a later event is the newer.
+      if !completed, overlay.items[item.id]?.completed == true || hasEnded(item) {
+        state.overlays[threadId] = overlay
+        return
       } else {
         overlay.items[item.id] = (item, completed)
       }
@@ -1035,6 +1041,15 @@ public final class MirrorTransport: LocalThreadTransport {
     }
     state.overlays[threadId] = overlay
     if !holding { emit([out], state: &state) }
+  }
+
+  /// Whether sync has brought the end of an item that the relay, running behind, says began. A tool can go on
+  /// after its turn, as an agent does, so a tool has ended only once its own row says so.
+  private func hasEnded(_ item: DisplayItem) -> Bool {
+    guard let native = item.nativeItemId,
+      let stored = try? store.item(threadId: item.threadId, nativeItemId: native), stored.final
+    else { return false }
+    return item.role != .tool || stored.item.payload["endedAt"] != nil
   }
 
   /// Events for `threadId` may have been lost: each open message's live text ends with its item as last

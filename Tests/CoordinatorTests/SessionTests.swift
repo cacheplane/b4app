@@ -1795,25 +1795,38 @@ actor EventCollector {
     await h.stop()
   }
 
-  /// A read, and a reconcile's answer, say where the event stream was when they were taken, so a client can
-  /// tell what it heard since from what the answer already holds.
-  @Test func aReadSaysWhereTheEventStreamWas() async throws {
+  /// A read holds at least what every event up to its position said, also while a turn runs, and a reconcile's
+  /// answer does too.
+  @Test func aReadHoldsWhatTheEventsUpToItsPositionSaid() async throws {
     let h = try await Harness.start()
     let thread = try await h.newThread(try await h.addCodex())
-    let turn = try await h.send(thread, "hello")
-    try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == turn.id }
-    for reconciling in [false, true] {
-      let before = try await h.client.request(EventsSnapshot.self, EmptyParams()).sequence
-      let read =
-        reconciling
-        ? try await h.client.request(
-          ThreadReconcile.self, ThreadReconcile.Params(threadId: thread.id),
-          options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30)))
-        : try await h.read(thread)
-      let after = try await h.client.request(EventsSnapshot.self, EmptyParams()).sequence
-      let taken = try #require(read.sequence)
-      #expect(before > 0 && (before...after).contains(taken))
+    let sent = Task { try await h.send(thread, "hello") }
+    var reads: [ThreadRead.Result] = []
+    while await !h.events.events.contains(where: { $0.event.kind == .turnFinished }), reads.count < 500 {
+      reads.append(try await h.read(thread))
     }
+    _ = try await sent.value
+    try await h.events.waitFor { $0.kind == .turnFinished }
+    reads.append(try await h.read(thread))
+    reads.append(
+      try await h.client.request(
+        ThreadReconcile.self, ThreadReconcile.Params(threadId: thread.id),
+        options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30))))
+    let events = await h.events.events
+    let said = try events.filter { $0.event.kind == .messageCompleted }.map {
+      (sequence: $0.sequence, item: try #require($0.event.payload["displayItem"]).decode(DisplayItem.self))
+    }
+    let end = try #require(events.first { $0.event.kind == .turnFinished }?.sequence)
+    #expect(said.count >= 2)
+    for read in reads {
+      let position = try #require(read.position)
+      #expect(position.epoch == events.first?.epoch)
+      for (sequence, item) in said where sequence <= position.sequence {
+        #expect(read.items.first { $0.id == item.id }?.payload["text"] == item.payload["text"])
+      }
+      if end <= position.sequence { #expect(read.turns.last?.status == .terminal) }
+    }
+    #expect(reads.suffix(2).allSatisfy { ($0.position?.sequence ?? 0) >= end })
     await h.stop()
   }
 }

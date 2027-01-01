@@ -38,6 +38,9 @@ import WorkspaceProtocol
   @ObservationIgnored private var handedOver: [String: Settled] = [:]
   /// How many times a settled text was parsed; read by tests.
   @ObservationIgnored private(set) var settledParses = 0
+  /// Told, as a turn ends, how many characters were still to show when the end shows them at once:
+  /// once for the turn, all its streams together, and not at all when none were.
+  @ObservationIgnored var onEndBurst: (@MainActor (Int) -> Void)?
 
   public convenience init() {
     self.init(pacing: .paced, makeTicker: { DisplayTicker() })
@@ -101,6 +104,10 @@ import WorkspaceProtocol
   /// Completes every open stream with what it received, then forgets them all: the stored items'
   /// texts win from here.
   func turnFinished() {
+    if pacing == .paced {
+      let unshown = streams.values.reduce(0) { $0 + $1.unshownCharacters }
+      if unshown > 0 { onEndBurst?(unshown) }
+    }
     for (id, stream) in streams {
       stream.pacing = .immediate
       stream.complete(finalText: stream.received)

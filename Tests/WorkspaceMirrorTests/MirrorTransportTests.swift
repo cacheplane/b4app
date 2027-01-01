@@ -319,17 +319,20 @@ private final class WriteCounter: Sendable {
     let transport = MirrorTransport(store: store, version: "0.2.0")
     let client = WorkspaceClient(transport: transport)
     _ = try await client.ready()
-    let read = ThreadRead.Params(threadId: "thread-1")
-    #expect(try await client.peekThread(id: "thread-1", scope: .init()).sequence == 0)
+    let start = try await client.peekThread(id: "thread-1", scope: .init()).position
+    let hello = try await client.request(EventsSnapshot.self, EmptyParams())
+    #expect(start == EventPosition(epoch: hello.epoch, sequence: 0))
 
     transport.publish(
       try store.apply([change("threads", "thread-1", "update", column: "title", value: "Renamed")]))
-    let now = try await client.request(EventsSnapshot.self, EmptyParams()).sequence
-    #expect(now > 0)
-    #expect(try await client.peekThread(id: "thread-1", scope: .init()).sequence == now)
+    let now = try await client.request(EventsSnapshot.self, EmptyParams())
+    #expect(now.sequence > 0)
+    let position = EventPosition(epoch: now.epoch, sequence: now.sequence)
+    #expect(try await client.peekThread(id: "thread-1", scope: .init()).position == position)
     // Before the plain read: a thread already in front is not prepared.
-    #expect(try await transport.prepareThread(id: "thread-1")?.activate(id: "thread-1")?.read.sequence == now)
-    #expect(try await client.request(ThreadRead.self, read).sequence == now)
+    let prepared = try #require(await transport.prepareThread(id: "thread-1")?.activate(id: "thread-1"))
+    #expect(prepared.read.position == position)
+    #expect(try await client.request(ThreadRead.self, .init(threadId: "thread-1")).position == position)
     await client.close()
   }
 
@@ -754,7 +757,7 @@ private final class WriteCounter: Sendable {
     #expect(transport.overlaidThreadIds == ["thread-1"])
     var live = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
     // The stream can have moved on between the two.
-    live.sequence = ready.read.sequence
+    live.position = ready.read.position
     #expect(ready.read == live)
     await client.close()
     await h.relay.stop()
@@ -821,6 +824,42 @@ private final class WriteCounter: Sendable {
     let seen = try await collect(&events, until: .turnStateChanged)
     #expect(seen.map(\.kind) == [.messageDelta, .messageCompleted, .turnStateChanged])
     #expect(seen[0].nativeIds["itemId"] == "native-item-4" && seen[0].payload["delta"] == " more")
+    await client.close()
+    await h.relay.stop()
+  }
+
+  /// A start that comes after its message's end, relayed or brought by sync, is not passed on: the model takes
+  /// a later event to be the newer.
+  @Test func aLateStartIsNotAnnounced() async throws {
+    let (store, h, socket) = try await relayedMirror()
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))
+    _ = try await client.ready()
+    var events = (await client.events()).makeAsyncIterator()
+    let before = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+
+    // item-2 is stored and its turn has finished; item-4's turn still runs.
+    for stored in before.items where ["item-2", "item-4"].contains(stored.id) {
+      var start = stored
+      start.payload = ["text": ""]
+      socket.deliver(.event(try itemEvent(.messageStarted, start)))
+    }
+    let item = agent("item-9", native: "native-item-9", text: "Done", sequence: 9)
+    socket.deliver(.event(try itemEvent(.messageCompleted, item)))
+    var start = item
+    start.payload = ["text": ""]
+    socket.deliver(.event(try itemEvent(.messageStarted, start)))
+    // A tool's row can go on after its turn.
+    var agentRow = agent("item-10", native: "native-item-10", turnId: "turn-1", text: "", sequence: 10)
+    agentRow.role = .tool
+    socket.deliver(.event(try itemEvent(.toolStarted, agentRow)))
+    socket.deliver(.event(marker()))
+
+    let seen = try await collect(&events, until: .turnStateChanged)
+    #expect(seen.map(\.kind) == [.messageStarted, .messageCompleted, .toolStarted, .turnStateChanged])
+    #expect(seen[0].nativeIds["itemId"] == "native-item-4")
+    let after = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+    #expect(after.items.first { $0.id == "item-2" } == before.items.first { $0.id == "item-2" })
+    #expect(after.items.first { $0.id == "item-9" } == item)
     await client.close()
     await h.relay.stop()
   }

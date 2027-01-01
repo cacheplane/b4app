@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import WorkspaceProtocol
 import WorkspaceStorage
 
@@ -6,6 +7,11 @@ import WorkspaceStorage
 public actor EventLog {
   public let epoch: String
   public private(set) var sequence = 0
+  private let published = Mutex(0)
+  /// Where the stream is, without waiting for the actor, whose `publish` can wait for the hub's pull.
+  public nonisolated var position: EventPosition {
+    EventPosition(epoch: epoch, sequence: published.withLock { $0 })
+  }
   private let bufferSize: Int
   private var buffer: [EventEnvelope] = []
   private var subscribers: [UUID: AsyncStream<EventEnvelope>.Continuation] = [:]
@@ -18,6 +24,7 @@ public actor EventLog {
   @discardableResult
   public func publish(_ event: AdapterEvent) -> EventEnvelope {
     sequence += 1
+    published.withLock { $0 = sequence }
     let envelope = EventEnvelope(epoch: epoch, sequence: sequence, event: event)
     buffer.append(envelope)
     if buffer.count > bufferSize { buffer.removeFirst(buffer.count - bufferSize) }

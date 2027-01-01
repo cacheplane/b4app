@@ -51,6 +51,9 @@ public enum RevealPacing: Sendable { case paced, immediate }
   /// nothing.
   var isAccepting: Bool { !completing }
 
+  /// The Characters received and not yet shown, counted now: `backlogChars` can be 0 before a recount.
+  var unshownCharacters: Int { received[backlogStart...].count }
+
   /// Stops revealing without showing the rest: the stream is about to be dropped, so nothing more is
   /// parsed or reported.
   func discard() {

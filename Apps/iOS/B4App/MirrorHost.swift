@@ -222,6 +222,7 @@ extension MirrorAccount: @retroactive AccountHost {}
   func makeModel() -> WorkspaceModel {
     let model = WorkspaceModel(
       transportProvider: Self.transportProvider, accountSource: .host, preferences: UserDefaults.standard)
+    model.inUse.flavor = FlavorTag(rawValue: Self.flavor.rawValue) ?? .unknown
     model.signInConfiguration = SignInConfiguration(
       siteDomain: Self.flavor.siteDomain, appleSignIn: Self.flavor.appleSignIn, badge: Self.flavor.badge)
     model.accountHost = account
@@ -751,7 +752,9 @@ extension MirrorAccount: @retroactive AccountHost {}
   func enter(_ phase: RelayLifecycle.Phase) {
     control(lifecycle.enter(phase))
     switch phase {
-    case .background: controlSync(.suspend)
+    case .background:
+      model?.inUse.flush()
+      controlSync(.suspend)
     case .active: controlSync(.resume)
     case .inactive: break
     }
