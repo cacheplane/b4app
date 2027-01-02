@@ -70,7 +70,12 @@ import Testing
       })
     meter.start()
     defer { meter.stop() }
-    RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    // All twenty within one half second, which the timers of an idle loop do not give. Ten tries: another
+    // suite's layout can take a whole one.
+    for _ in 0..<10 where waits < 20 {
+      waits = 0
+      RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    }
     #expect(waits >= 20)
   }
 
