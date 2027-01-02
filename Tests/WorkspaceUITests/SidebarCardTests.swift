@@ -47,18 +47,20 @@
         x: margin, y: above.maxY + SidebarMetrics.mac.cardGap, width: width, height: heights[1])
       // Clear of the corners, where a card's box shows what is behind it: a continuous corner bends from about
       // one and a half times its radius.
-      func most(_ one: some View, _ other: some View, in box: CGRect) -> Int {
+      func most(_ one: SidebarPixels.Capture, _ other: SidebarPixels.Capture, in box: CGRect) -> Int {
         let box = box.insetBy(dx: SidebarMetrics.mac.cardRadius * 1.6, dy: 0)
-        let pairs = zip(
-          SidebarPixels.colours(of: one, in: box, scheme: scheme),
-          SidebarPixels.colours(of: other, in: box, scheme: scheme))
+        let pairs = zip(one.colours(in: box), other.colours(in: box))
         return pairs.map { $0.distance(to: $1) }.max() ?? 255
       }
-      #expect(most(column(.rest, .rest), column(.rest, lit), in: above) == 0)
-      #expect(most(column(.rest, .rest), column(lit, .rest), in: below) == 0)
+      let unchanged = SidebarPixels.Capture(of: column(.rest, .rest).background(.white), scheme: scheme)
+      let lowerLit = SidebarPixels.Capture(of: column(.rest, lit).background(.white), scheme: scheme)
+      let lowerLitAlpha = SidebarPixels.Capture(of: column(.rest, lit), scheme: scheme)
+      let upperLit = SidebarPixels.Capture(of: column(lit, .rest).background(.white), scheme: scheme)
+      #expect(most(unchanged, lowerLit, in: above) == 0)
+      #expect(most(unchanged, upperLit, in: below) == 0)
       // And it does light the space beside itself.
       let beside = CGRect(x: margin - 4, y: below.minY + 6, width: 2, height: 8)
-      #expect(SidebarPixels.maxAlpha(of: column(.rest, lit), in: beside, scheme: scheme) > 0.05)
+      #expect(lowerLitAlpha.maxAlpha(in: beside) > 0.05)
       if let directory = ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] {
         // A window's capture draws no blur, so the light is looked at here.
         try SidebarPixels.write(
@@ -193,12 +195,14 @@
       for (scheme, fill) in [(ColorScheme.light, LLA.Palette.bg), (.dark, LLA.Palette.surfaceRaised)] {
         let fill = SidebarPixels.RGB(fill, scheme)
         let line = SidebarPixels.RGB(LLA.Palette.edgeAsksLine, scheme)
-        let above = try #require(SidebarPixels.rgb(of: card(lit), at: top, scheme: scheme))
+        let lit = SidebarPixels.Capture(of: card(lit), scheme: scheme)
+        let rest = SidebarPixels.Capture(of: card(.rest), scheme: scheme)
+        let above = try #require(lit.rgb(at: top))
         #expect(above.distance(to: line) < 20, "\(scheme): drew \(above), expected \(line)")
         // The rest line and 14% of the line's colour, over the fill.
-        let below = try #require(SidebarPixels.rgb(of: card(lit), at: bottom, scheme: scheme))
+        let below = try #require(lit.rgb(at: bottom))
         #expect(below.distance(to: fill) < 60 && below != fill, "\(scheme): drew \(below)")
-        let restLine = try #require(SidebarPixels.rgb(of: card(.rest), at: top, scheme: scheme))
+        let restLine = try #require(rest.rgb(at: top))
         let ink = scheme == .dark ? 255.0 : 0
         let expected = [fill.red, fill.green, fill.blue].map { Int((Double($0) * 0.9 + ink * 0.1).rounded()) }
         #expect(
@@ -223,13 +227,14 @@
       let y = full / 4
       for (scheme, fill) in [(ColorScheme.light, LLA.Palette.bg), (.dark, LLA.Palette.surfaceRaised)] {
         let expected = SidebarPixels.RGB(fill, scheme)
+        let drawn = SidebarPixels.Capture(of: opening, scheme: scheme)
         #expect(
-          SidebarPixels.rgb(of: opening, at: CGPoint(x: 12.5, y: y), scheme: scheme) == expected, "\(scheme)")
+          drawn.rgb(at: CGPoint(x: 12.5, y: y)) == expected, "\(scheme)")
         #expect(
-          SidebarPixels.rgb(of: opening, at: CGPoint(x: 227.5, y: y), scheme: scheme) == expected, "\(scheme)"
+          drawn.rgb(at: CGPoint(x: 227.5, y: y)) == expected, "\(scheme)"
         )
         #expect(
-          SidebarPixels.rgb(of: opening, at: CGPoint(x: 120, y: full / 2 + 2), scheme: scheme) == nil,
+          drawn.rgb(at: CGPoint(x: 120, y: full / 2 + 2)) == nil,
           "\(scheme)")
       }
       await model.disconnect()
@@ -511,12 +516,12 @@
       // A capsule's fill is too faint for `inkColumns`: its first and last points are read.
       let y = Self.height(card) - SidebarMetrics.mac.cardPadding - line - SidebarMetrics.mac.buttonHeight / 2
       let raised = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .light)
+      let drawn = SidebarPixels.Capture(of: Self.inColumn(card), scheme: .light)
       for (x, fill) in [
         (Self.textStart + 1, raised), (Self.textStart + row - 2, raised),
         (Self.textStart + row + 1, SidebarPixels.RGB(LLA.Palette.bg, .light)),
       ] {
-        #expect(
-          SidebarPixels.rgb(of: Self.inColumn(card), at: CGPoint(x: x, y: y), scheme: .light) == fill, "\(x)")
+        #expect(drawn.rgb(at: CGPoint(x: x, y: y)) == fill, "\(x)")
       }
       let hide = try Self.hideInk()
       let start = Self.textEnd - hide.width
@@ -647,15 +652,15 @@
       let card = SidebarCard(model: model, thread: thread, project: nil, content: Self.command(), edge: .rest)
       let middle = Self.height(card) / 2
       let drawn = Self.inColumn(card)
+      let capture = SidebarPixels.Capture(of: drawn, scheme: .light)
       for x in [10.5, 228.25] as [CGFloat] {
-        let shadow = SidebarPixels.maxAlpha(
-          of: drawn, in: CGRect(x: x, y: middle - 4, width: 1.25, height: 8), scheme: .light)
+        let shadow = capture.maxAlpha(in: CGRect(x: x, y: middle - 4, width: 1.25, height: 8))
         #expect(shadow > 0, "\(x)")
         #expect(shadow < 0.5, "\(x)")
       }
       let fill = SidebarPixels.RGB(LLA.Palette.bg, .light)
-      #expect(SidebarPixels.rgb(of: drawn, at: CGPoint(x: 13.5, y: middle), scheme: .light) == fill)
-      #expect(SidebarPixels.rgb(of: drawn, at: CGPoint(x: 226.5, y: middle), scheme: .light) == fill)
+      #expect(capture.rgb(at: CGPoint(x: 13.5, y: middle)) == fill)
+      #expect(capture.rgb(at: CGPoint(x: 226.5, y: middle)) == fill)
       await model.disconnect()
     }
 

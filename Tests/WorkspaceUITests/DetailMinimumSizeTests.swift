@@ -115,7 +115,7 @@ private nonisolated func edited(
   func threadDetailFitsTheMinimumWindow(_ variant: Variant) async throws {
     let model = try await openedModel(variant)
     let controller = NSHostingController(rootView: ThreadsView(model: model))
-    for width in [0, Self.detailWidth, WindowColumns.middleFloor] {
+    for width in [0, Self.detailWidth] {
       let height = controller.sizeThatFits(in: CGSize(width: width, height: 0)).height
       #expect(height <= Self.availableHeight, "\(variant) at \(width) wide needs \(height) points")
     }

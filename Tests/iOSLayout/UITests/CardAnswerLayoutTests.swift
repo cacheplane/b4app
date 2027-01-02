@@ -194,9 +194,7 @@ final class CardAnswerLayoutTests: XCTestCase {
 
   // MARK: The card
 
-  @MainActor func testACardSaysWhatIsAsked() {
-    let app = launch()
-    waitForLiveAnswers(app)
+  @MainActor private func checkFullWidthCard(_ app: XCUIApplication) {
     let screen = shot(app, "asking")
     let label = card(app, Self.approve).label
     XCTAssertTrue(label.contains("Run the login tests."), label)
@@ -441,15 +439,15 @@ final class CardAnswerLayoutTests: XCTestCase {
   @MainActor func testANarrowerCardOffersReview() {
     let app = launch()
     waitForLiveAnswers(app)
+    checkFullWidthCard(app)
     let before = changes(app).count
     let mark = uptime
     post("narrow")
     wait("The narrow card does not offer Review") { button(app, "Review").exists }
     wait("Deny does not come back") { isEnabled(button(app, "Deny")) }
-    shot(app, "narrow")
+    let screen = shot(app, "narrow")
     XCTAssertEqual(buttons(app).count, 2)
     // A row measured with the cards still set for the old width would keep that height.
-    let screen = app.screenshot()
     let approval = drawnCard(screen, in: card(app, Self.approve).frame, lit: true)
     let question = drawnCard(screen, in: card(app, Self.ask).frame, lit: true)
     XCTAssertEqual(question.minY - approval.maxY, 10, accuracy: 1, "Two cards are 10 pt apart")

@@ -113,14 +113,6 @@ private func paramsFile() -> URL {
       importDirectory: URL(fileURLWithPath: "/tmp").resolvingSymlinksInPath().path)
   }
 
-  @Test(arguments: [1, 199, 200, 401])
-  func pageBoundariesPreserveEveryTurnInOrder(_ count: Int) async throws {
-    let adapter = makeAdapter()
-    let snapshot = try await adapter.loadSession(imported("thr_count_\(count)"))
-    await adapter.dispose()
-    #expect(snapshot.items.compactMap(\.nativeItemId) == (0..<count).map { "msg_\($0)" })
-  }
-
   @Test func aRuntimeIssuingFreshCursorsCannotReadPastTheBudget() async throws {
     let file = paramsFile()
     defer { try? FileManager.default.removeItem(at: file) }
@@ -152,17 +144,29 @@ private func paramsFile() -> URL {
     #expect(requests.compactMap { $0["cursor"]?.stringValue } == ["next"])
   }
 
-  @Test(arguments: [
-    "thr_count_0", "thr_loop", "thr_no_data", "thr_bad_cursor", "thr_missing_cursor", "thr_empty_tail",
-    "thr_summary", "thr_not_loaded", "thr_bad_content",
-    "thr_bad_item", "thr_bad_turn", "thr_wrong_resume_id", "thr_conflict", "thr_active", "thr_unfinished",
-  ])
-  func refusesUntrustworthyHistory(_ id: String) async throws {
+  @Test func rejectsInvalidHistoryAndReadsAcrossPageBoundaries() async {
+    // Each load resumes a different thread. A valid read afterwards also checks that rejecting
+    // one history has not poisoned the server connection used by the next one.
     let adapter = makeAdapter()
-    let failure = await #expect(throws: WorkspaceError.self) {
-      _ = try await adapter.loadSession(imported(id))
+    for id in [
+      "thr_count_0", "thr_loop", "thr_no_data", "thr_bad_cursor", "thr_missing_cursor", "thr_empty_tail",
+      "thr_summary", "thr_not_loaded", "thr_bad_content",
+      "thr_bad_item", "thr_bad_turn", "thr_wrong_resume_id", "thr_conflict", "thr_active", "thr_unfinished",
+    ] {
+      let failure = await #expect(throws: WorkspaceError.self, "\(id)") {
+        _ = try await adapter.loadSession(imported(id))
+      }
+      #expect(failure?.code == .protocolInvalid, "\(id)")
     }
-    #expect(failure?.code == .protocolInvalid)
+    for count in [1, 199, 200, 401] {
+      do {
+        let snapshot = try await adapter.loadSession(imported("thr_count_\(count)"))
+        #expect(
+          snapshot.items.compactMap(\.nativeItemId) == (0..<count).map { "msg_\($0)" }, "count \(count)")
+      } catch {
+        Issue.record(error, "Could not read \(count) turns")
+      }
+    }
     await adapter.dispose()
   }
 

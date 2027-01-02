@@ -145,88 +145,7 @@ final class BackgroundPageTests: XCTestCase {
     XCTAssertFalse(app.buttons["composer-plus"].exists, "The page has no composer")
     shot(app, "background-page")
     assertPageTitle(app, "background-page")
-    app.terminate()
-  }
 
-  @MainActor func testNoCapsuleOnAThreadWithoutTasks() {
-    let app = launch()
-    waitForThread(app)
-    let tab = element(app, "tab-\(second.0)")
-    XCTAssertTrue(tab.appears(within: 10), "Thread-2 is in the strip")
-    tab.tap()
-    XCTAssertTrue(title(app, second).appears(within: 30), "The strip opens thread-2")
-    XCTAssertTrue(capsule(app).disappears(within: 10), "Thread-2 has no tasks, so no capsule")
-    pause(afterLookStartedAt: .now, atLeast: 1.5)
-    XCTAssertFalse(capsule(app).exists, "No capsule once thread-2 is read")
-    app.terminate()
-  }
-
-  @MainActor func testTilesAreTwoColumnsInsideTheMargins() {
-    let app = launch()
-    waitForThread(app)
-    push(app)
-    let all = tiles(app)
-    XCTAssertEqual(all.count, 3, "Two running tiles and the failed one")
-    guard all.count == 3 else { return }
-    let running = all.prefix(2).sorted { $0.frame.minX < $1.frame.minX }
-    let (left, right) = (running[0].frame, running[1].frame)
-    let width = app.frame.width
-    XCTAssertEqual(left.minX, 16, accuracy: 1, "The first tile is on the page's margin")
-    XCTAssertEqual(right.maxX, width - 16, accuracy: 1, "The second tile ends on the page's margin")
-    XCTAssertEqual(right.minX - left.maxX, 8, accuracy: 1, "An 8 pt gap between the columns")
-    XCTAssertEqual(left.width, right.width, accuracy: 1, "The columns are equal")
-    XCTAssertEqual(left.width, left.height, accuracy: 1, "A tile is square")
-    XCTAssertEqual(left.minY, right.minY, accuracy: 1, "The running tiles share a row")
-    let ended = element(app, "background-ended")
-    XCTAssertTrue(ended.exists, "The Ended header shows")
-    XCTAssertGreaterThanOrEqual(ended.frame.minY, max(left.maxY, right.maxY), "Ended is below the running")
-    XCTAssertGreaterThanOrEqual(all[2].frame.minY, ended.frame.maxY, "The failed tile is under Ended")
-    shot(app, "background-tiles")
-    app.terminate()
-  }
-
-  @MainActor func testBackReturnsToTheThreadFromTheFirstTab() {
-    let app = launch()
-    waitForThread(app)
-    push(app)
-    tapBack(app)
-    onThread(app, "Back returns to thread-1")
-    XCTAssertTrue(element(app, "tab-strip").appears(within: 10), "The strip is back")
-    let current = element(app, "tab-current")
-    XCTAssertTrue(current.isSelected)
-    XCTAssertEqual(current.label, first.1)
-    shot(app, "background-back-first")
-    element(app, "tab-\(second.0)").tap()
-    XCTAssertTrue(title(app, second).appears(within: 10), "The strip still switches threads")
-    app.terminate()
-  }
-
-  @MainActor func testBackReturnsToTheThreadFromTheSecondTab() {
-    // Tabs thread-2, thread-1, thread-3, with thread-3 on screen; the strip opens thread-1, the second.
-    let app = launch(tabs: "thread-2,\(first.0),thread-3")
-    XCTAssertTrue(element(app, "fixture.tabs-open").appears(within: 60), "The fixture's tabs are open")
-    XCTAssertTrue(title(app, third).appears(within: 30), "Thread-3 is open")
-    let tab = element(app, "tab-\(first.0)")
-    XCTAssertTrue(tab.appears(within: 10))
-    tab.tap()
-    waitForThread(app)
-    push(app)
-
-    // From the left edge, slowly, as Back is swiped: the page goes, not the thread's tab.
-    swipeBack(app, fromX: 2, y: app.frame.height * 0.5)
-    onThread(app, "A swipe from the edge returns to thread-1")
-    shot(app, "background-back-second-swipe")
-
-    push(app)
-    tapBack(app)
-    onThread(app, "Back returns to thread-1")
-    app.terminate()
-  }
-
-  @MainActor func testASwipeOnThePageDoesNotPageTabs() {
-    let app = launch()
-    waitForThread(app)
-    push(app)
     let page = element(app, "background-page")
     let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.6))
     let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.6))
@@ -236,6 +155,19 @@ final class BackgroundPageTests: XCTestCase {
     XCTAssertTrue(page.exists)
     tapBack(app)
     onThread(app, "Back returns to thread-1, not its neighbour")
+    XCTAssertTrue(value(of: capsule, is: "2 running"), "Reading the page marks the failure seen")
+    XCTAssertTrue(element(app, "tab-strip").appears(within: 10), "The strip is back")
+    let current = element(app, "tab-current")
+    XCTAssertTrue(current.isSelected)
+    XCTAssertEqual(current.label, first.1)
+    shot(app, "background-back-first")
+    let tab = element(app, "tab-\(second.0)")
+    XCTAssertTrue(tab.appears(within: 10), "Thread-2 is in the strip")
+    tab.tap()
+    XCTAssertTrue(title(app, second).appears(within: 30), "The strip opens thread-2")
+    XCTAssertTrue(capsule.disappears(within: 10), "Thread-2 has no tasks, so no capsule")
+    pause(afterLookStartedAt: .now, atLeast: 1.5)
+    XCTAssertFalse(capsule.exists, "No capsule once thread-2 is read")
     app.terminate()
   }
 
@@ -264,11 +196,29 @@ final class BackgroundPageTests: XCTestCase {
     app.terminate()
   }
 
-  @MainActor func testStopOnATileShowsStopping() {
+  @MainActor func testTwoColumnGridStopsOnlyTheTappedTask() {
     let app = launch()
     waitForThread(app)
     push(app)
-    let tile = tiles(app)[0]
+    let all = tiles(app)
+    XCTAssertEqual(all.count, 3, "Two running tiles and the failed one")
+    guard all.count == 3 else { return }
+    let running = all.prefix(2).sorted { $0.frame.minX < $1.frame.minX }
+    let (left, right) = (running[0].frame, running[1].frame)
+    let width = app.frame.width
+    XCTAssertEqual(left.minX, 16, accuracy: 1, "The first tile is on the page's margin")
+    XCTAssertEqual(right.maxX, width - 16, accuracy: 1, "The second tile ends on the page's margin")
+    XCTAssertEqual(right.minX - left.maxX, 8, accuracy: 1, "An 8 pt gap between the columns")
+    XCTAssertEqual(left.width, right.width, accuracy: 1, "The columns are equal")
+    XCTAssertEqual(left.width, left.height, accuracy: 1, "A tile is square")
+    XCTAssertEqual(left.minY, right.minY, accuracy: 1, "The running tiles share a row")
+    let ended = element(app, "background-ended")
+    XCTAssertTrue(ended.exists, "The Ended header shows")
+    XCTAssertGreaterThanOrEqual(ended.frame.minY, max(left.maxY, right.maxY), "Ended is below the running")
+    XCTAssertGreaterThanOrEqual(all[2].frame.minY, ended.frame.maxY, "The failed tile is under Ended")
+    shot(app, "background-tiles")
+
+    let tile = all[0]
     XCTAssertTrue(value(of: tile, is: "running"))
     tapStop(on: tile)
     XCTAssertTrue(value(of: tile, is: "stopping"), "The tile's Stop shows it stopping")
@@ -344,17 +294,6 @@ final class BackgroundPageTests: XCTestCase {
     app.terminate()
   }
 
-  @MainActor func testOpeningThePageClearsTheFailureMarker() {
-    let app = launch()
-    waitForThread(app)
-    XCTAssertTrue(value(of: capsule(app), is: "A task failed"))
-    push(app)
-    tapBack(app)
-    onThread(app, "Back returns to thread-1")
-    XCTAssertTrue(value(of: capsule(app), is: "2 running"), "The page marked the failure seen")
-    app.terminate()
-  }
-
   @MainActor func testTaskNotificationOpensThePage() {
     let app = launch(screen: "background-notification")
     XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 60), "The app is at the list")
@@ -370,6 +309,16 @@ final class BackgroundPageTests: XCTestCase {
     XCTAssertTrue(pageTitle(app).disappears(within: 10))
     tapBack(app)
     XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 30), "Back again returns to the list")
+    XCTAssertTrue(open.appears(within: 10), "The task notification can be opened again")
+    open.tap()
+    XCTAssertTrue(pageTitle(app).appears(within: 30), "The task notification opens the page again")
+    let plain = app.buttons["fixture.open-notification"]
+    XCTAssertTrue(plain.appears(within: 10), "The reply notification can be opened over the page")
+    plain.tap()
+    XCTAssertTrue(pageTitle(app).disappears(within: 10), "A plain open drops the page")
+    XCTAssertTrue(title(app, first).appears(within: 10), "Thread-1's transcript shows")
+    XCTAssertTrue(app.buttons["composer-plus"].appears(within: 10), "The transcript's composer shows")
+    shot(app, "background-plain-notification")
     app.terminate()
   }
 
@@ -730,25 +679,6 @@ final class BackgroundPageTests: XCTestCase {
     assertDeletingGoesToTheList(app, "delete-second", "opened from the list")
   }
 
-  /// A reply's notification for the thread under its page shows the transcript: a plain open drops the
-  /// page.
-  @MainActor func testAPlainNotificationOverThePageShowsTheTranscript() {
-    let app = launch(screen: "background-notification")
-    XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 60), "The app is at the list")
-    let task = app.buttons["fixture.open-task-notification"]
-    XCTAssertTrue(task.appears(within: 30))
-    task.tap()
-    XCTAssertTrue(pageTitle(app).appears(within: 30), "The task notification opens the page")
-    let plain = app.buttons["fixture.open-notification"]
-    XCTAssertTrue(plain.appears(within: 10), "The reply's notification can still be opened")
-    plain.tap()
-    XCTAssertTrue(pageTitle(app).disappears(within: 10), "A plain open drops the page")
-    XCTAssertTrue(title(app, first).appears(within: 10), "Thread-1's transcript shows")
-    XCTAssertTrue(app.buttons["composer-plus"].appears(within: 10), "The transcript's composer shows")
-    shot(app, "background-plain-notification")
-    app.terminate()
-  }
-
   /// From the second tab, a swipe right from mid-screen pops the page, not the column or a tab.
   @MainActor func testASwipeFromMidScreenReturnsToTheThreadFromTheSecondTab() {
     let app = launch(tabs: "thread-2,\(first.0),thread-3")
@@ -759,10 +689,24 @@ final class BackgroundPageTests: XCTestCase {
     tab.tap()
     waitForThread(app)
     push(app)
-    swipeBack(app, fromX: app.frame.width * 0.3, y: app.frame.height * 0.5)
+    // Under the tiles: on one, a finger that a slow Mac leaves at rest for half a second opens its menu,
+    // which takes the swipe.
+    let start = CGPoint(x: app.frame.width * 0.3, y: app.frame.height * 0.8)
+    XCTAssertFalse(tiles(app).contains { $0.frame.contains(start) }, "The swipe starts on no tile")
+    swipeBack(app, fromX: start.x, y: start.y)
     onThread(app, "A swipe from mid-screen returns to thread-1")
     XCTAssertFalse(title(app, third).exists, "Not the other neighbour")
     shot(app, "background-back-second-mid")
+
+    push(app)
+    // From the left edge, slowly, as Back is swiped: the page goes, not the thread's tab.
+    swipeBack(app, fromX: 2, y: app.frame.height * 0.5)
+    onThread(app, "A swipe from the edge returns to thread-1")
+    shot(app, "background-back-second-swipe")
+
+    push(app)
+    tapBack(app)
+    onThread(app, "Back returns to thread-1")
     app.terminate()
   }
 

@@ -66,8 +66,7 @@ struct LayoutApp: App {
   private let connection: FakeHubLinkConnection
   private let completeNotificationSync: () -> Void
   @State private var notificationSynced = false
-  @State private var taskNotificationOpened = false
-  /// Whether `openTabs` has opened the Background screens' tabs; the tests wait for its mark.
+  /// Whether `openTabs` has opened the requested tabs; the tests wait for its mark.
   @State private var tabsOpened = false
   /// The message field's VoiceOver actions, as they were when a test last asked (`FieldActions.read`).
   @State private var fieldActions = ""
@@ -616,18 +615,14 @@ struct LayoutApp: App {
             .padding(.bottom, 160)
           }
           if screen == "background-notification" {
-            // A failed task's notification, opened as `AppDelegate` opens it, beside a reply's. The
-            // reply's stays after the task's is opened, so a test can open it over the page.
+            // Exercise both notification routes from the list and with the page already open.
             VStack {
               Button("Open notification") { model.requestOpenThread(Self.backgroundThread) }
                 .accessibilityIdentifier("fixture.open-notification")
-              if !taskNotificationOpened {
-                Button("Open task notification") {
-                  taskNotificationOpened = true
-                  model.requestOpenThread(Self.backgroundThread, background: true)
-                }
-                .accessibilityIdentifier("fixture.open-task-notification")
+              Button("Open task notification") {
+                model.requestOpenThread(Self.backgroundThread, background: true)
               }
+              .accessibilityIdentifier("fixture.open-task-notification")
             }
             .buttonStyle(.borderedProminent)
             .padding()
@@ -831,7 +826,11 @@ struct LayoutApp: App {
 
   /// The fixture's state that needs a settled link, set up once, after the first hello.
   private func prepare() async {
-    if screen.hasPrefix("background") || screen == "tab-alert" || Self.newThreadOverTabs { await openTabs() }
+    if screen.hasPrefix("background") || screen == "tab-alert" || Self.newThreadOverTabs
+      || (screen == "tabs" && ProcessInfo.processInfo.environment["LAYOUT_TABS"] != nil)
+    {
+      await openTabs()
+    }
     if screen == "tab-alert", ProcessInfo.processInfo.environment["LAYOUT_TAB_FRAMES"] == "1" {
       await TabFrameProbe().run(model, sync: tabSync)
     }
@@ -920,7 +919,7 @@ extension LayoutApp {
   /// bytes on the heap, and SwiftUI compares the pushed page, which holds the id, with its last value.
   fileprivate static let backgroundThread = "4F6B1C52-8D3E-4A97-B0C5-2E71D9A6F384"
 
-  /// The Background screens' tabs, opened one after another as the owner would from the list:
+  /// The requested tabs, opened one after another as the owner would from the list:
   /// `LAYOUT_TABS` (thread ids, comma-separated; the last is on screen). `background` opens thread-1,
   /// thread-2 and thread-3, then thread-1 again (tabs 1, 2, 3, thread-1 on screen);
   /// `background-notification` stays at the list.

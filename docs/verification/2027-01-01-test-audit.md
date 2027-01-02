@@ -6,12 +6,12 @@ The audit found 6,662 declarations on `ea64f132`. Each parameterized function co
 
 | Decision | Declarations | Disposition |
 | --- | ---: | --- |
-| Keep | 6,107 | Retain a distinct failure mode, input boundary or integration path. |
-| Trim or combine | 210 | Cut redundant work or take on a check from another test. |
-| Merge into another test | 187 | Move the useful part into 168 surviving tests, often as another input or an assertion on an existing fixture. |
+| Keep | 6,064 | Retain a distinct failure mode, input boundary or integration path. |
+| Trim or combine | 236 | Cut redundant work or take on a check from another test. |
+| Merge into another test | 204 | Move the useful part into 182 surviving tests, often as another input or an assertion on an existing fixture. |
 | Delete | 158 | Remove the entire case. |
 
-One new test exercises both workers and the steps the layout gate depends on. **6,318 declarations remain**, down 344 (5.2%). Parameterized tests can still run each input separately. The number of declarations retired overstates the reduction in work.
+One new test exercises both workers and the steps the layout gate depends on. **6,301 declarations remain**, down 361 (5.4%). Parameterized tests can still run each input separately. The number of declarations retired overstates the reduction in work.
 
 The first pass removed 24 declarations, trimmed 28 and repaired ten flaky scenarios. In a second pass, small agents reviewed all 6,638 surviving originals in 40 groups. Each review identified what could break, compared similar tests and named a destination for each proposed merge. We checked the proposed cuts against the source and the failure records. Where two tests have the same outcome but cover different failure paths, both paths still need an assertion. All 88 tests with evidence of catching a regression or a deliberately introduced fault survived.
 
@@ -25,6 +25,26 @@ The first pass removed 24 declarations, trimmed 28 and repaired ten flaky scenar
 - Several tests encoded and decoded a value with the same synthesized codec. Independent payload examples and old wire shapes stay. The nonoptional values the compiler identified no longer go through `#require`.
 - The tab strip's single-tab assertions moved to the first step of the longer journey. The dedicated launch and a check of static pixel arrays went away. The Background page layout counter stays because it reproduced a real freeze.
 - Removed assertions that copied workflow text, including checks for long-deleted shard variables. The tests exercise the wrapper with a recording executable, the actual readiness shell with both outcomes, and the gate with absent or failed workers. The retry classifier still checks the workflow's dependency graph.
+
+### Full-suite execution follow-up
+
+The second review left 6,318 declarations at `3e7f86ce`. Its 16 families passed in 63m39s. The iOS layout suite took 39m15s, including 154 app launches for 134 tests. The next pass combined 16 of those tests into other journeys and two history checks into one. It kept all 88 flagged declarations. The [pull request](https://github.com/cacheplane/b4app/pull/556) records the subsequent full-suite and hosted runs.
+
+- Read a card's message and button geometry before narrowing the window. Check a closed menu's read count after checking its preview. Check the refusal and re-enabled buttons on the renamed row before changing its question.
+- Check the Background page's grid before stopping a tile. Check swipes, Back, the cleared failure marker and a tab with no tasks in the same launches. The swipe from the middle starts below the tiles, matching the fix that landed separately on main.
+- The tab strip still opens three threads through the list. The swipe tests start with those threads already open through the fixture's normal model. They still exercise horizontal paging, Back, a nested scroll view, the keyboard and Reduce Motion.
+- Three journeys repeated the same geometry or hit tests in both appearances. Keep the new-thread status check in dark appearance and the composer and scrolling checks in light appearance. This drops the other three screenshot sets. Tests that measure colours in both appearances still do so.
+- Each read of a different history resumes its own thread. Use one server for 15 invalid histories and then four valid page boundaries. Read all 153 horizon pixels from one frame for each of the eight combinations of daylight and appearance. Card tests also share a bitmap where they read several positions on the same view.
+
+Three isolated warm runs per version on the same checkout, with the Swift Testing parallelism limit set to four. Times are medians reported by the test runner, excluding build and process startup. The old measurements used the test binary from `3e7f86ce`.
+
+| Work | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| 19 history inputs | 7.612 s | 0.302 s | 25.2× |
+| Horizon position and colour | 55.166 s | 2.811 s | 19.6× |
+| Minimum detail size, six variants | 1.056 s | 0.607 s | 1.7× |
+
+These improvements apply to the selected tests. A tenfold improvement across all 16 families would require about 6m35s, less than the baseline time for the Swift package alone.
 
 ### Local measurements
 

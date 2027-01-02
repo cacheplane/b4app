@@ -623,8 +623,9 @@
       Self.route(thread, in: model)
       let card = Self.card(model, thread, Self.command())
       let middle: CGFloat = 184 - 12 - 22
+      let drawn = SidebarPixels.Capture(of: Self.onPhone(card), scheme: .light)
       func at(_ x: CGFloat, _ y: CGFloat) -> SidebarPixels.RGB? {
-        SidebarPixels.rgb(of: Self.onPhone(card), at: CGPoint(x: x, y: y), scheme: .light)
+        drawn.rgb(at: CGPoint(x: x, y: y))
       }
       let bg = SidebarPixels.RGB(LLA.Palette.bg, .light)
       let ink = SidebarPixels.RGB(LLA.Palette.ink, .light)
@@ -653,8 +654,9 @@
       #expect(Self.height(card, width: 240) == stacked)
       let bg = SidebarPixels.RGB(LLA.Palette.bg, .light)
       let raised = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .light)
+      let drawn = SidebarPixels.Capture(of: Self.onPhone(card, width: 240), scheme: .light)
       func at(_ x: CGFloat, _ y: CGFloat) -> SidebarPixels.RGB? {
-        SidebarPixels.rgb(of: Self.onPhone(card, width: 240), at: CGPoint(x: x, y: y), scheme: .light)
+        drawn.rgb(at: CGPoint(x: x, y: y))
       }
       for index in 0..<3 {
         let top = 126 - 12 - 44 + CGFloat(index) * 52

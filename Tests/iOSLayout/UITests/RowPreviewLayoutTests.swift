@@ -126,7 +126,17 @@ final class RowPreviewLayoutTests: XCTestCase {
     XCTAssertLessThan(line(app, Self.finished).frame.maxY, reply.frame.minY + 1)
     XCTAssertLessThan(reply.frame.maxY, app.buttons["Rename…"].frame.minY)
     XCTAssertFalse(item(app, "Allow once").exists || app.buttons["Hide card"].exists)
+    // Only an open menu should keep reading this preview.
+    let open = Int(mark(app, "brief-reads")) ?? 0
+    post("touch-finished")
+    wait("An open preview's thread is not read again") { Int(mark(app, "brief-reads")) ?? 0 > open }
     closeMenu(app)
+    // The read from the touch keeps its thread for two seconds.
+    Thread.sleep(forTimeInterval: 3)
+    let closed = mark(app, "brief-reads")
+    post("touch-finished")
+    Thread.sleep(forTimeInterval: 2)
+    XCTAssertEqual(mark(app, "brief-reads"), closed, "A closed preview's thread is read")
     XCTAssertFalse(app.navigationBars.staticTexts[Self.finished].exists, "Closing the menu opened the thread")
     row(app, Self.finished).tap()
     XCTAssertTrue(app.navigationBars.staticTexts[Self.finished].appears(within: 30), "A tap opens the thread")
@@ -147,22 +157,6 @@ final class RowPreviewLayoutTests: XCTestCase {
     XCTAssertEqual(before.minY, after.minY, accuracy: 0.5)
     XCTAssertEqual(before.minX, after.minX, accuracy: 0.5)
     XCTAssertEqual(before.height, after.height, accuracy: 0.5)
-  }
-
-  /// An open preview's thread is read again as it moves; a closed one's is not.
-  @MainActor func testClosingTheMenuEndsItsReads() {
-    let app = launch()
-    hold(app, Self.finished)
-    let open = Int(mark(app, "brief-reads")) ?? 0
-    post("touch-finished")
-    wait("An open preview's thread is not read again") { Int(mark(app, "brief-reads")) ?? 0 > open }
-    closeMenu(app)
-    // The read from the touch keeps its thread for two seconds.
-    Thread.sleep(forTimeInterval: 3)
-    let closed = mark(app, "brief-reads")
-    post("touch-finished")
-    Thread.sleep(forTimeInterval: 2)
-    XCTAssertEqual(mark(app, "brief-reads"), closed, "A closed preview's thread is read")
   }
 
   // MARK: A hidden card
@@ -188,23 +182,6 @@ final class RowPreviewLayoutTests: XCTestCase {
     XCTAssertTrue(card(app).disappears(within: 20), "The answered card leaves")
     XCTAssertEqual(mark(app, "answers"), "1")
     XCTAssertFalse(app.navigationBars.staticTexts[Self.approve].exists, "The thread was opened")
-  }
-
-  @MainActor func testARefusalFromTheMenuShowsOnTheCard() {
-    let app = launch(answer: "refuse")
-    hideCard(app)
-    hold(app)
-    item(app, "Deny").tap()
-    wait("The refusal is not said") {
-      card(app).exists && card(app).label.contains("The agent is not running.")
-    }
-    wait("The answers did not come back") {
-      let marks = app.descendants(matching: .any).matching(identifier: "fixture.card-button")
-        .matching(NSPredicate(format: "label ENDSWITH %@ AND value == 'enabled'", ", " + Self.approve))
-      return marks.count == 2
-    }
-    shot(app, "refused")
-    XCTAssertEqual(mark(app, "answers"), "1")
   }
 
   /// The thread asks for another command, or gives the same request another reason. The first could not be
@@ -244,7 +221,15 @@ final class RowPreviewLayoutTests: XCTestCase {
     item(app, "Deny").tap()
     wait("The renamed row's answer was not sent") { mark(app, "answers") == "1" }
     XCTAssertEqual(mark(app, "answered"), "state-approval-thread-1")
-    wait("The refusal is not said") { card(app).exists && card(app).label.contains("is not running") }
+    wait("The refusal is not said") {
+      card(app).exists && card(app).label.contains("The agent is not running.")
+    }
+    wait("The answers did not come back") {
+      let marks = app.descendants(matching: .any).matching(identifier: "fixture.card-button")
+        .matching(NSPredicate(format: "label ENDSWITH %@ AND value == 'enabled'", ", " + renamed))
+      return marks.count == 2
+    }
+    shot(app, "refused")
 
     post("replace-ask")
     hideCard(app, asking: "rm -r build")
