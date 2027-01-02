@@ -7,6 +7,9 @@ umask 077
 ulimit -c 0
 
 validate() {
+    # File-backed ECS secrets can end with one LF. Validate the remaining
+    # URL in full, and give the companion exactly the value we validated.
+    DATABASE_URL=${DATABASE_URL%$'\n'}
     local uuid='^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
     local nil=00000000-0000-0000-0000-000000000000
     local database='^postgres://b4hub_app:([a-zA-Z0-9._~-]|%[0-9A-Fa-f]{2})+@b4hub-test\.[a-z0-9]+\.us-east-2\.rds\.amazonaws\.com:5432/b4hub\?sslmode=verify-full&sslrootcert=/etc/ssl/certs/rds-global-bundle\.pem$'
@@ -29,6 +32,10 @@ isolate() {
         export -n "${key?}"
     done < <(compgen -e)
     export PATH=/usr/local/bin:/usr/bin:/bin
+    # The image runs as a numeric UID without a passwd entry. The AWS SDK
+    # and Caddy need a home even when neither reads a user configuration.
+    HOME=$(mktemp -d /tmp/b4-web.XXXXXXXX)
+    export HOME
 }
 
 storage() {
