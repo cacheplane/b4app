@@ -14,7 +14,7 @@ The branch was cut from `584e4a6b`, step 9 (D-449) on top of step 8 (D-448), and
 
 ### CI
 
-Not yet run.
+Run 53245778709 on `5a493bba` (this change on steps 8 and 9, before main's later commits were merged in) passed every check: the macOS and iOS app builds, the iOS layout tests, and the Swift package tests, 3897 tests in 359 suites in the main process and 1098 in 142 in the coordinator's. No work budget in `TranscriptBudget` was raised. The merge of main after that run (D-450 to D-452) passed lint and was not compiled with this change before it merged. No Release build has been made, and nobody has seen the text move.
 
 ### Which tests fail on the old code, by reading
 
