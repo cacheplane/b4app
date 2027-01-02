@@ -6,7 +6,7 @@ The app times how long its main thread is held and where an opening and a turn s
 
 **No number of the meter is evidence yet.** The control in Release was not run and the meter's cost was not measured (below). The owner decided on 2027-01-02 to merge on CI alone with the meter on in every flavour.
 
-**The last changes have not been compiled.** The fix wave after the final review, and the one fix after that, were written after the last run named here. They were checked by reading and by the linter.
+**The last changes were compiled and run by CI only.** The fix wave after the final review, and the one fix after that, were written after the runs named first here and checked then by reading and the linter; run 53284215420, under "### CI", is the first and only run that compiled and ran them.
 
 ### CI before those changes
 
@@ -91,4 +91,4 @@ Each needs a free Mac and the owner's yes.
 
 ### CI
 
-The green run, on the branch without the temporary commits and with every change above: Not yet run.
+The green run, on the branch without the temporary commits and with every change above: run 53284215420 on `1afc3d03`. Swift package tests passed: 3987 tests in 365 suites with no issue (1103 tests in 142 suites in the coordinator's process), among them `onlyTheAppsStartTheMeter`, `AppVisibilityTests` and `aRelayedSendFoundInAnothersTurnHasJoinedIt`; it printed `A full report is 445024 bytes`. App builds passed (the macOS and iOS Debug builds and the macOS smoke tests). Workflow and shell lint, Change scope and the hub's job passed. The iOS layout tests were still running on that head when this was written and were not waited for; they last passed on `afd16078` (run 53269652854), before the final review's fixes. The commit that writes this paragraph changes records only and was only linted.
