@@ -56,7 +56,8 @@
       let sources = try SourceScan.code(in: "Sources/WorkspaceUI")
       let wrapper = try #require(sources["Sources/WorkspaceUI/TranscriptSignposts.swift"])
       // To the body's brace, so a signature over several lines is read whole.
-      let signatures = try SourceScan.matches(of: #"\b(?:func\s+\w+|init)\b[^{]*"#, in: wrapper).map { $0[0] }
+      let pattern = #"\b(?:func|init|subscript)\b[^{]*"#
+      let signatures = try SourceScan.matches(of: pattern, in: wrapper).map { $0[0] }
       #expect(signatures.count >= 3)
       let allowed: Set = ["StaticString", "EventKind?", "Int?", "OSSignpostIntervalState", "Mark"]
       for signature in signatures {

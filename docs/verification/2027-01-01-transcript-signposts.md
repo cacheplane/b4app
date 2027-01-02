@@ -1,6 +1,6 @@
-## 2027-01-01: Transcript signposts, built and tested on CI only
+## 2027-01-01: Transcript signposts, with nothing built or run locally
 
-Seven `os_signpost` marks around a thread's open, reads, events, projection, card and reveal, and a turn's end, with sizes and no content. Decision: [D-447](../decisions/D-447-transcript-signposts.md), which lists the limits.
+Seven `os_signpost` marks around a thread's open, reads, events, projection, card and reveal, and a turn's end, with sizes and no content. Decision: [D-448](../decisions/D-448-transcript-signposts.md), which lists the limits.
 
 **Nothing was built or run locally.** Other sessions held the Mac, and the owner said this step's test runs lean on CI. No Swift was compiled, no test was run and neither app was built, so CI's run is the first build of this change. **No test was seen to fail before its change,** and CI cannot show it, since it gets the tests and the code together. Which tests fail without the marks is known by reading only, and is listed below.
 
@@ -14,7 +14,7 @@ The change was built on `1793ce04`. It touches only `Sources/WorkspaceUI`, `Test
 
 ### CI
 
-Not yet run.
+No run of this change is recorded here yet.
 
 ### Which tests fail without the marks, by reading
 
@@ -46,7 +46,7 @@ Without the wrapper, `TranscriptSignpostsTests` does not compile. What follows i
 ### What changed against the plan
 
 - **The plan was amended first,** for what had landed since (D-436 to D-444): where `read` ends, the two returns of the projection, and one more test.
-- **After review,** tests were added or made stricter, with no change in `Sources`. `aProbeHearsOnlyItsOwnTest` could not fail as the plan wrote it. `theWrapperTakesNoText` now lists the types allowed and not the ones refused. New are an end with one value or none, a link that drops, and a neighbour page's projection.
+- **After review,** tests were added or made stricter, with no change in `Sources`. `aProbeHearsOnlyItsOwnTest` could not fail as the plan wrote it. `theWrapperTakesNoText` now lists the types allowed and not the ones refused, and reads each function, `init` and `subscript`. New are an end with one value or none, a link that drops, and a neighbour page's projection.
 - The failing runs, the run of the whole suite and the Debug builds were left out or to CI. The Release build and the recording are deferred.
 
 ### Not shown
@@ -54,4 +54,4 @@ Without the wrapper, `TranscriptSignpostsTests` does not compile. What follows i
 - That a mark reaches the system's log, or that one is in a Release build. No test holds either.
 - Neither app was run, on the Mac or the iPhone. Nothing was timed, and no speed or cost of the marks is claimed.
 - The two hosted tests rest on a view's `body` seeing the task's probe as it is laid out. They read only the first mark, so how many a drawing makes is `TranscriptWorkTests`' to hold, by its own counts.
-- No test covers what D-447 lists as not marked, except the peek and the token.
+- No test covers what D-448 lists as not marked, except the peek, a token, an event while the thread opens, and a turn that ends while another runs.
