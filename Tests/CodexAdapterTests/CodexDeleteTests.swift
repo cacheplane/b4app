@@ -17,23 +17,10 @@ private func makeAdapter(_ environment: [String: String] = [:]) -> CodexAdapter 
     #expect(try await adapter.deleteSession(ref) == .deleted)
     // The fake forgets a deleted thread, so a second delete finds nothing.
     #expect(try await adapter.deleteSession(ref) == .alreadyGone)
-    await adapter.dispose()
-  }
-
-  @Test func aMissingThreadIsAlreadyGone() async throws {
-    let adapter = makeAdapter()
-    let ref = NativeSessionRef(nativeSessionId: "thr_missing", nativeScope: "owner@example.com")
-    #expect(try await adapter.deleteSession(ref) == .alreadyGone)
-    await adapter.dispose()
-  }
-
-  /// Live, 2026-11-02: codex-cli 0.166.0 answers a thread whose rollout it no longer has with
-  /// "no rollout found for thread id …" (-32600). It has no copy to delete, so that is gone too, not a
-  /// failure retried every hour for ever (D-152, amending D-138).
-  @Test func noRolloutFoundIsAlreadyGone() async throws {
-    let adapter = makeAdapter()
-    let ref = NativeSessionRef(nativeSessionId: "thr_no_rollout", nativeScope: "owner@example.com")
-    #expect(try await adapter.deleteSession(ref) == .alreadyGone)
+    for id in ["thr_missing", "thr_no_rollout"] {
+      let missing = NativeSessionRef(nativeSessionId: id, nativeScope: "owner@example.com")
+      #expect(try await adapter.deleteSession(missing) == .alreadyGone)
+    }
     await adapter.dispose()
   }
 

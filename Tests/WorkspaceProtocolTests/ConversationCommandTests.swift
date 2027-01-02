@@ -210,15 +210,6 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
 }
 
 @Suite struct ThreadBriefCommandTests {
-  @Test func threadBriefIsARead() throws {
-    let command = try parseCommand(
-      Data(
-        #"{"protocolVersion":1,"kind":"command","requestId":"r","method":"thread.brief","params":{"threadId":"t"}}"#
-          .utf8))
-    #expect(try command.params(for: ThreadBrief.self) == ThreadBrief.Params(threadId: "t"))
-    #expect(!Method.threadBrief.isMutation)
-  }
-
   private func fixture(_ name: String) throws -> ThreadBrief.Result {
     let url = URL(fileURLWithPath: "\(#filePath)")
       .deletingLastPathComponent().deletingLastPathComponent()
@@ -226,7 +217,13 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
     return try JSONCoding.decoder.decode(ThreadBrief.Result.self, from: Data(contentsOf: url))
   }
 
-  @Test func detailsAreAskedForAndAbsentOtherwise() throws {
+  @Test func threadBriefIsAReadWithOptionalDetails() throws {
+    let command = try parseCommand(
+      Data(
+        #"{"protocolVersion":1,"kind":"command","requestId":"r","method":"thread.brief","params":{"threadId":"t"}}"#
+          .utf8))
+    #expect(try command.params(for: ThreadBrief.self) == ThreadBrief.Params(threadId: "t"))
+    #expect(!Method.threadBrief.isMutation)
     let plain = try JSONValue(encoding: ThreadBrief.Params(threadId: "t"))
     #expect(plain == ["threadId": "t"])
     let detailed = try JSONValue(encoding: ThreadBrief.Params(threadId: "t", details: true))

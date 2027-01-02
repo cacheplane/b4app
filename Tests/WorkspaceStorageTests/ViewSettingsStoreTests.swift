@@ -104,6 +104,11 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
     #expect(try db.columnClock(table: "viewSettings", rowId: "view", column: "showArchived") == archived.hlc)
     #expect(try db.columnClock(table: "viewSettings", rowId: "view", column: "quietThreads") == nil)
 
+    let before = try viewChanges(db).count
+    #expect(try db.setViewSettings(showArchived: true) == second)
+    let logged = try viewChanges(db).dropFirst(before)
+    #expect(logged.map(\.column) == ["updatedAt"])
+    #expect(logged.allSatisfy { $0.op == "update" })
     // Replaying the log rebuilds the row from an insert that omits keys.
     let target = try WorkspaceDatabase.temporary()
     #expect(try target.replay(try db.changes(after: 0)) == viewChanges(db).count)
@@ -387,17 +392,5 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
     #expect(try #require(kept.first).seq > lastRestored)
     _ = try target.setViewSettings(arrangement: .needsYouFirst)
     #expect(try target.changes(after: 0).last?.seq ?? 0 > kept.last?.seq ?? 0)
-  }
-
-  /// A set of an equal value stamps `updatedAt` and logs only that column; the phone's mirror does the
-  /// same (`MirrorViewSettingsTests`).
-  @Test func anEqualValueSetStampsOnlyUpdatedAt() throws {
-    let db = try WorkspaceDatabase.temporary()
-    try seedViewSettings(db)
-    let before = try viewChanges(db).count
-    #expect(try db.setViewSettings(arrangement: .byEnvironment) == ViewSettings(arrangement: .byEnvironment))
-    let logged = try viewChanges(db).dropFirst(before)
-    #expect(logged.map(\.column) == ["updatedAt"])
-    #expect(logged.allSatisfy { $0.op == "update" })
   }
 }

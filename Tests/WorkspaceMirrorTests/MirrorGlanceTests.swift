@@ -54,17 +54,10 @@ private func remove(_ path: String) {
     #expect(glance.rows.map(\.state) == ordered.prefix(3).map { Attention.state(of: $0) })
     #expect(glance.rows.map(\.title) == ordered.prefix(3).map(\.title))
     #expect(try MirrorGlance.load(store: store, limit: 5).rows.count == 5)
-  }
-
-  @Test func archivedThreadsAreLeftOut() throws {
-    let path = tempPath()
-    defer { remove(path) }
-    let (store, _) = try seededStore(at: path, link: link)
-    #expect(MirrorGlance.load(path: path).rows.first?.threadId == "t-ask-request-late")
     _ = try store.apply([change("threads", "t-ask-request-late", "update", column: "archived", value: true)])
-    let glance = try MirrorGlance.load(store: store)
-    #expect(glance.rows.map(\.threadId) == ["t-ask-turn-late", "t-open-work-failed", "t-failed-unread"])
-    #expect(MirrorGlance.load(path: path) == glance)
+    let archived = try MirrorGlance.load(store: store)
+    #expect(archived.rows.map(\.threadId) == ["t-ask-turn-late", "t-open-work-failed", "t-failed-unread"])
+    #expect(MirrorGlance.load(path: path) == archived)
   }
 
   /// Read failures stay failed and rank above finished, but the badge does not count them: the glance
@@ -114,13 +107,6 @@ private func remove(_ path: String) {
     }  // The writer closes here.
     #expect(!expected.rows.isEmpty)
     #expect(MirrorGlance.load(path: path) == expected)
-  }
-
-  @Test func pathFormReadsBesideAnOpenWriter() throws {
-    let path = tempPath()
-    defer { remove(path) }
-    let (store, _) = try seededStore(at: path, link: link)
-    #expect(MirrorGlance.load(path: path) == (try MirrorGlance.load(store: store)))
   }
 
   @Test func aReadOnlyStoreRefusesWrites() throws {

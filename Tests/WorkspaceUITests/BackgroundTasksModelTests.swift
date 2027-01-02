@@ -115,13 +115,7 @@ enum BackgroundTaskFixture {
     let (model, _) = try await open(tasks: [task])
     model.revealInTranscript(task)
     #expect(model.transcriptReveal == nil)
-    await model.disconnect()
-  }
-
-  @Test func aTaskOfAnotherThreadRevealsNothing() async throws {
-    let task = BackgroundTaskFixture.task("a", thread: "other", displayItemId: "i1")
-    let (model, _) = try await open()
-    model.revealInTranscript(task)
+    model.revealInTranscript(BackgroundTaskFixture.task("a", thread: "other", displayItemId: "i1"))
     #expect(model.transcriptReveal == nil)
     await model.disconnect()
   }
@@ -351,13 +345,8 @@ enum BackgroundTaskFixture {
     await model.stopAllBackgroundTasks(threadId: "t1")
     #expect(transport.recorded(.backgroundTaskStop).isEmpty)
     #expect(state(model, "a") == .running)
-    await model.disconnect()
-  }
-
-  @Test func theMacCanAlwaysStop() async throws {
-    let (model, _) = try await open(tasks: [], online: nil)
     model.accountSource = .coordinator
-    #expect(model.canStopBackgroundTasks(in: PhoneFixture.thread()))
+    #expect(model.canStopBackgroundTasks(in: thread))
     await model.disconnect()
   }
 
@@ -494,13 +483,6 @@ enum BackgroundTaskFixture {
     await model.disconnect()
   }
 
-  @Test func markTasksSeenDoesNothingWithoutAFailure() async throws {
-    let (model, transport) = try await open(tasks: [], threads: [failing(0)])
-    await model.markTasksSeen(threadId: "t1")
-    #expect(transport.recorded(.threadUpdate).isEmpty)
-    await model.disconnect()
-  }
-
   @Test func aNewFailureAfterASeenOneIsSentAgain() async throws {
     let (model, transport) = try await open(tasks: [], threads: [failing(1)])
     transport.script(
@@ -566,9 +548,6 @@ enum BackgroundTaskFixture {
     #expect(BackgroundTaskMerge.folded(read: read, over: [failed, newer, gone]) == [failed, newer])
     let caughtUp = F.task("b", title: "caught up", updatedAt: PhoneFixture.at(30))
     #expect(BackgroundTaskMerge.folded(read: [caughtUp], over: [newer]) == [caughtUp])
-  }
-
-  @Test func anOverlayRowNotInTheReadIsDropped() {
     let overlay = F.task("gone", updatedAt: PhoneFixture.at(20))
     #expect(BackgroundTaskMerge.merged(read: [], over: ["gone": overlay]).isEmpty)
   }

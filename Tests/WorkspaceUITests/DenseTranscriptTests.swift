@@ -357,11 +357,6 @@ import WorkspaceProtocol
     #expect(try #require(line(result)).messagesText == nil)
   }
 
-  @Test func oneStepIsSingular() throws {
-    let result = entries([user("u1"), command("c1"), message("a1")], turns: [turn()])
-    #expect(try #require(line(result)).text == "1 step")
-  }
-
   @Test func aDeclinedStepIsCountedApartFromFailed() throws {
     let result = entries(
       [

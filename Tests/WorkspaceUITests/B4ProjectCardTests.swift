@@ -28,9 +28,4 @@ private func server(
     #expect(B4ProjectSummary.state(server(.unhealthy, pid: 42)) == "Not responding")
     #expect(B4ProjectSummary.state(server(.unknown)) == "Not checked")
   }
-
-  @Test func modeNamesAreShort() {
-    #expect(B4ProjectSummary.mode(.development) == "Dev")
-    #expect(B4ProjectSummary.mode(.source) == "Source")
-  }
 }

@@ -15,34 +15,27 @@ private func failure(_ json: String) -> WorkspaceError? {
 }
 
 @Suite struct ParseCommandTests {
-  @Test func acceptsReadOnlyCommandWithoutOperationId() throws {
-    let parsed = try parseCommand(
+  @Test func readOnlyCommandsAcceptEmptyParamsWithOrWithoutAnObject() throws {
+    let explicit = try parseCommand(
       command(#"{"protocolVersion":1,"kind":"command","requestId":"r1","method":"system.ping","params":{}}"#))
-    #expect(parsed.method == .systemPing)
-    #expect(try parsed.params(for: SystemPing.self) == EmptyParams())
-  }
-
-  @Test func treatsMissingParamsAsEmpty() throws {
-    let parsed = try parseCommand(
+    #expect(explicit.method == .systemPing)
+    #expect(try explicit.params(for: SystemPing.self) == EmptyParams())
+    let omitted = try parseCommand(
       command(#"{"protocolVersion":1,"kind":"command","requestId":"r1","method":"diagnostics.read"}"#))
-    #expect(parsed.params == .object([:]))
+    #expect(omitted.params == .object([:]))
   }
 
-  @Test func rejectsMutationWithoutOperationId() {
-    let error = failure(
+  @Test func mutationCommandsRequireAndAcceptOperationIds() throws {
+    let rejected = failure(
       #"{"protocolVersion":1,"kind":"command","requestId":"r1","method":"draft.save","params":{"threadId":"t","text":"x"}}"#
     )
-    #expect(error?.code == .protocolInvalid)
-    #expect(error?.message.contains("operationId") == true)
-  }
-
-  @Test func acceptsMutationWithOperationId() throws {
-    let parsed = try parseCommand(
+    #expect(rejected?.code == .protocolInvalid)
+    #expect(rejected?.message.contains("operationId") == true)
+    let accepted = try parseCommand(
       command(
         #"{"protocolVersion":1,"kind":"command","requestId":"r1","operationId":"op1","method":"draft.save","params":{"threadId":"t","text":"hello"}}"#
       ))
-    let params = try parsed.params(for: DraftSave.self)
-    #expect(params == DraftSave.Params(threadId: "t", text: "hello"))
+    #expect(try accepted.params(for: DraftSave.self) == DraftSave.Params(threadId: "t", text: "hello"))
   }
 
   @Test func rejectsUnknownProtocolVersion() {
@@ -57,22 +50,16 @@ private func failure(_ json: String) -> WorkspaceError? {
     #expect(error?.code == .methodUnknown)
   }
 
-  @Test func rejectsMalformedParamsForTypedCommand() throws {
-    let parsed = try parseCommand(
+  @Test func rejectsMalformedCommandRepresentations() throws {
+    let typed = try parseCommand(
       command(
         #"{"protocolVersion":1,"kind":"command","requestId":"r1","method":"draft.read","params":{"nope":1}}"#)
     )
-    #expect(throws: WorkspaceError.self) { try parsed.params(for: DraftRead.self) }
-  }
-
-  @Test func rejectsNonObjectParams() {
+    #expect(throws: WorkspaceError.self) { try typed.params(for: DraftRead.self) }
     #expect(
       failure(
         #"{"protocolVersion":1,"kind":"command","requestId":"r1","method":"system.ping","params":[1]}"#)?.code
         == .protocolInvalid)
-  }
-
-  @Test func rejectsGarbage() {
     #expect(failure("not json")?.code == .protocolInvalid)
   }
 }
@@ -116,16 +103,12 @@ private func failure(_ json: String) -> WorkspaceError? {
 }
 
 @Suite struct NDJSONTests {
-  @Test func yieldsCompleteLinesAcrossChunkBoundaries() {
+  @Test func yieldsCompleteLinesAcrossChunksAndFlushesPartialInput() {
     var decoder = LineDecoder()
     #expect(decoder.push(#"{"a":"#) == [])
     #expect(decoder.push("1}\n{\"b\":2}\n{\"c\"") == [#"{"a":1}"#, #"{"b":2}"#])
     #expect(decoder.push(":3}\r\n") == [#"{"c":3}"#])
     #expect(decoder.flush() == nil)
-  }
-
-  @Test func skipsBlankLinesAndFlushesTrailingPartial() {
-    var decoder = LineDecoder()
     #expect(decoder.push("\n\nx\n\ny") == ["x"])
     #expect(decoder.flush() == "y")
   }

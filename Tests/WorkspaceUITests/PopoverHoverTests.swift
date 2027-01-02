@@ -54,18 +54,12 @@ import Testing
 
   // MARK: Moving
 
-  @Test func movingToAnotherRowWhileOpenMovesItAtOnce() {
+  @Test(arguments: [false, true]) func movingToAnotherRowWhileOpenMovesItAtOnce(leavesFirst: Bool) {
     var hover = openOnA()
+    if leavesFirst { hover.rowHover("A", inside: false, selected: nil, now: at(0.9)) }
     hover.rowHover("B", inside: true, selected: nil, now: at(1))
     #expect(hover.shown == "B")
     #expect(hover.deadline == nil)
-  }
-
-  @Test func movingToAnotherRowWithinTheCloseDelayMovesIt() {
-    var hover = openOnA()
-    hover.rowHover("A", inside: false, selected: nil, now: at(1))
-    hover.rowHover("B", inside: true, selected: nil, now: at(1.1))
-    #expect(hover.shown == "B")
     hover.tick(now: at(2))
     #expect(hover.shown == "B")
   }
@@ -146,18 +140,13 @@ import Testing
     #expect(hover.shown == "A")
   }
 
-  @Test func dismissingBeforeItOpensOpensNothing() {
+  @Test func dismissingCancelsThePendingOpenAndLetsAnotherRowRest() {
     var hover = PopoverHover()
     hover.rowHover("A", inside: true, selected: nil, now: start)
     hover.dismiss()
     #expect(hover.deadline == nil)
     hover.tick(now: at(1))
     #expect(hover.shown == nil)
-  }
-
-  @Test func anotherRowAfterADismissRestsAsUsual() {
-    var hover = openOnA()
-    hover.dismiss()
     hover.rowHover("B", inside: true, selected: nil, now: at(1))
     #expect(hover.shown == nil)
     hover.tick(now: at(1.5))

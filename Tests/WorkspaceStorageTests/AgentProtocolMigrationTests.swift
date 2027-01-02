@@ -226,16 +226,8 @@ import WorkspaceProtocol
     #expect(try target.unsyncedChangeCount() == expectedChangeCount)
   }
 
-  @Test func archiveV1RestoresHistoricalDependencyOrderExactly() throws {
-    try assertHistoricalArchiveRestores(version: 1)
-  }
-
-  @Test func archiveV2RestoresHistoricalDependencyOrderExactly() throws {
-    try assertHistoricalArchiveRestores(version: 2)
-  }
-
-  @Test func archiveV3RestoresHistoricalDependencyOrderExactly() throws {
-    try assertHistoricalArchiveRestores(version: 3)
+  @Test(arguments: [1, 2, 3]) func historicalArchivesRestoreDependencyOrderExactly(version: Int) throws {
+    try assertHistoricalArchiveRestores(version: version)
   }
 
   @Test func archiveV3RestoresMainElevenEnvironmentAssociations() throws {

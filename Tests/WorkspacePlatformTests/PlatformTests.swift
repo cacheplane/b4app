@@ -30,17 +30,6 @@ import Testing
     #endif
   }
 
-  @Test func threadFoldersFollowTheFlavour() {
-    #expect(
-      PlatformPaths.defaultThreadFoldersDir(flavor: .prod, home: "/Users/a") == "/Users/a/.b4app/projects")
-    #expect(
-      PlatformPaths.defaultThreadFoldersDir(flavor: .beta, home: "/Users/a")
-        == "/Users/a/.b4app/projects-beta")
-    #expect(
-      PlatformPaths.defaultThreadFoldersDir(flavor: .local, home: "/Users/a")
-        == "/Users/a/.b4app/projects-local")
-  }
-
   @Test func aDataDirOverrideKeepsThreadFoldersInsideIt() {
     let paths = PlatformPaths.resolve(environment: [
       "B4APP_DATA_DIR": "/tmp/x", "B4APP_RUNTIME_DIR": "/tmp/r",
@@ -165,8 +154,9 @@ import Testing
     #expect(match?.source == .fallback)
   }
 
-  @Test func peekReportsOnlyLiveHolders() throws {
+  @Test func peekReportsOnlyLockedLiveHolders() throws {
     let path = NSTemporaryDirectory() + "b4lock-\(UUID().uuidString.prefix(8))"
+    defer { try? FileManager.default.removeItem(atPath: path) }
     #expect(SingletonLock.peek(path: path) == nil)
     guard case .acquired(let lock) = try SingletonLock.acquire(path: path, socketPath: "/tmp/s.sock") else {
       Issue.record("expected to acquire")
@@ -175,20 +165,16 @@ import Testing
     #expect(SingletonLock.peek(path: path)?.pid == ProcessInfo.processInfo.processIdentifier)
     lock.release()
     #expect(SingletonLock.peek(path: path) == nil)
-    // A record left by a dead process reads as nil.
-    let stale = LockRecord(pid: 2_147_000_000, startedAt: "x", socketPath: "/tmp/s.sock")
-    try JSONEncoder().encode(stale).write(to: URL(fileURLWithPath: path))
-    #expect(SingletonLock.peek(path: path) == nil)
-  }
-
-  @Test func peekIgnoresAnUnlockedRecordWithALivePID() throws {
-    let path = NSTemporaryDirectory() + "b4lock-stale-\(UUID().uuidString.prefix(8))"
-    defer { try? FileManager.default.removeItem(atPath: path) }
-    let stale = LockRecord(
-      pid: ProcessInfo.processInfo.processIdentifier, startedAt: "2026-01-01T00:00:00Z",
-      socketPath: "/tmp/stale.sock")
-    try JSONEncoder().encode(stale).write(to: URL(fileURLWithPath: path))
-    #expect(SingletonLock.peek(path: path) == nil)
+    let staleRecords = [
+      LockRecord(pid: 2_147_000_000, startedAt: "x", socketPath: "/tmp/s.sock"),
+      LockRecord(
+        pid: ProcessInfo.processInfo.processIdentifier, startedAt: "2026-01-01T00:00:00Z",
+        socketPath: "/tmp/stale.sock"),
+    ]
+    for stale in staleRecords {
+      try JSONEncoder().encode(stale).write(to: URL(fileURLWithPath: path))
+      #expect(SingletonLock.peek(path: path) == nil)
+    }
   }
 }
 

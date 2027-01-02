@@ -54,20 +54,13 @@ import WorkspaceProtocol
     try await h.read(thread).items.filter { $0.role == .user }.compactMap { $0.payload["text"]?.stringValue }
   }
 
-  @Test func openingLeavesTheTurnRunning() async throws {
+  @Test func answeringWhileRunningSteers() async throws {
     let h = try await Harness.start()
     let thread = try await h.newThread(try await h.addCodex())
     let (turn, requests) = try await ask(h, thread, "async ask")
     #expect(requests[0].kind == .userQuestion)
     #expect(AsyncQuestions.isAsync(requests[0].payload))
     #expect(try h.coordinator.database.turn(id: turn.id)?.status == .running)
-    await h.stop()
-  }
-
-  @Test func answeringWhileRunningSteers() async throws {
-    let h = try await Harness.start()
-    let thread = try await h.newThread(try await h.addCodex())
-    let (turn, requests) = try await ask(h, thread, "async ask")
     let answered = try await respond(h, requests[0], answers: ["q0": ["POSIX shell"]])
     #expect(answered.state == .resolved)
     #expect(try await resolvedSource(h, requests[0]) == "user")

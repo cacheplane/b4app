@@ -11,9 +11,6 @@ import Testing
     let turn = try JSONCoding.decoder.decode(Turn.self, from: Data(old.utf8))
     #expect(turn.openWork == 0)
     #expect(turn.origin == nil)
-  }
-
-  @Test func aNullOpenWorkReadsAsZero() throws {
     let json = old.replacingOccurrences(
       of: #""outcome":"completed""#, with: #""outcome":"completed","openWork":null,"origin":null"#)
     #expect(try JSONCoding.decoder.decode(Turn.self, from: Data(json.utf8)).openWork == 0)

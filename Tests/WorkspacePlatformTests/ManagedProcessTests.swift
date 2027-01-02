@@ -91,15 +91,12 @@ private func contentsOnceCreated(_ path: String, timeout: Duration = .seconds(60
 }
 
 @Suite struct DotenvTests {
-  @Test func dotenvParsesQuotesCommentsAndExports() {
+  @Test func dotenvKeepsLiteralValuesAndParsesQuotedExports() {
+    let unexpanded = Dotenv.parse("A=1\nB=$A\nA=2\nF=\"a \\\"q\\\" \\\\ b\"")
+    #expect(unexpanded == ["A": "2", "B": "$A", "F": "a \"q\" \\ b"])
     let env = Dotenv.parse(
       "# c\nexport A=\"va#lue\\n\"\nB='x$y' # trailing\nC=plain#not\nD=\n\nE = spaced \n")
     #expect(env == ["A": "va#lue\n", "B": "x$y", "C": "plain", "D": "", "E": "spaced"])
-  }
-
-  @Test func dotenvNeverExpandsAndLastKeyWins() {
-    let env = Dotenv.parse("A=1\nB=$A\nA=2\nF=\"a \\\"q\\\" \\\\ b\"")
-    #expect(env == ["A": "2", "B": "$A", "F": "a \"q\" \\ b"])
   }
 }
 
@@ -165,25 +162,23 @@ private func contentsOnceCreated(_ path: String, timeout: Duration = .seconds(60
 }
 
 @Suite struct LogRedactorTests {
-  @Test func redactorMasksKeysBearersAndPairs() {
-    #expect(LogRedactor.redact("Authorization: Bearer abc.def-ghi") == "Authorization: Bearer [redacted]")
-    #expect(LogRedactor.redact("OPENAI_API_KEY=sk-proj-abcdefghij1234") == "OPENAI_API_KEY=[redacted]")
-    #expect(LogRedactor.redact("token: xyz123456") == "token: [redacted]")
-    #expect(LogRedactor.redact("found sk-abcdefghijklmnop in env") == "found [redacted] in env")
-    #expect(
-      LogRedactor.redact("B4.run dev ready at http://127.0.0.1:3101")
-        == "B4.run dev ready at http://127.0.0.1:3101"
-    )
-    #expect(LogRedactor.redact("Loaded 1 variable(s) from .env") == "Loaded 1 variable(s) from .env")
-  }
-
-  @Test func redactorMasksHeaderLinesAndUrlParameters() {
-    #expect(LogRedactor.redact("Authorization: Basic dXNlcjpwYXNz") == "Authorization: [redacted]")
+  @Test func redactionMasksSecretsAndPreservesOrdinaryText() {
+    let cases: [(String, String)] = [
+      ("Authorization: Bearer abc.def-ghi", "Authorization: Bearer [redacted]"),
+      ("OPENAI_API_KEY=sk-proj-abcdefghij1234", "OPENAI_API_KEY=[redacted]"),
+      ("token: xyz123456", "token: [redacted]"),
+      ("found sk-abcdefghijklmnop in env", "found [redacted] in env"),
+      ("Authorization: Basic dXNlcjpwYXNz", "Authorization: [redacted]"),
+      ("B4.run dev ready at http://127.0.0.1:3101", "B4.run dev ready at http://127.0.0.1:3101"),
+      ("Loaded 1 variable(s) from .env", "Loaded 1 variable(s) from .env"),
+      ("GET /threads?limit=5&after=abc", "GET /threads?limit=5&after=abc"),
+    ]
+    for (input, expected) in cases {
+      #expect(LogRedactor.redact(input) == expected)
+    }
     #expect(
       LogRedactor.redact("open https://auth.example/cb?code=SECRET&state=xyz&access_token=tok123#frag")
         == "open https://auth.example/cb?code=[redacted]&state=[redacted]&access_token=[redacted]#frag")
-    #expect(
-      LogRedactor.redact("GET /threads?limit=5&after=abc") == "GET /threads?limit=5&after=abc")
     let payload: JSONValue = [
       "message": "upstream: Bearer abc.def key sk-proj-ABCDEFGHIJKLMNOP",
       "error": ["message": "see https://x.example/?token=t0k3n", "code": 401],

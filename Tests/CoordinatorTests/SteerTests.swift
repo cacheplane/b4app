@@ -140,8 +140,11 @@ func steerFactory(
     func turns() throws -> [Turn] { try db.turns(threadId: thread.id) }
   }
 
-  @Test func aSendDuringARunningTurnStoresOneItemAndNoTurn() async throws {
+  @Test(arguments: [false, true]) func aSendDuringAnActiveTurnStoresOneItemAndNoTurn(
+    waiting: Bool
+  ) async throws {
     let (rig, first) = try await Rig.make()
+    if waiting { _ = try rig.db.updateTurn(id: first.id) { $0.status = .waitingForUser } }
     let result = try await rig.send("also this", operationId: "op-2")
     let itemId = try #require(result.itemId)
     #expect(result.turn.id == first.id)
@@ -158,17 +161,6 @@ func steerFactory(
       $0.kind == .messageCompleted && $0.payload["displayItem"]?["id"]?.stringValue == itemId
     }
     #expect(published.turnId == first.id)
-    await rig.h.stop()
-  }
-
-  @Test func aSendWhileWaitingForYouSteersToo() async throws {
-    let (rig, first) = try await Rig.make()
-    _ = try rig.db.updateTurn(id: first.id) { $0.status = .waitingForUser }
-    let result = try await rig.send("and this", operationId: "op-2")
-    #expect(result.turn.id == first.id)
-    #expect(result.itemId != nil)
-    #expect(await rig.log.calls.count == 1)
-    #expect(try rig.turns().count == 1)
     await rig.h.stop()
   }
 
@@ -230,6 +222,15 @@ func steerFactory(
     }
     #expect(published.turnId == first.id)
     #expect(try rig.turns().count == 1)
+    let retryError = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.h.coordinator.sessions.turnSend(
+        TurnSend.Params(threadId: rig.thread.id, text: "too late"), operationId: "op-2")
+    }
+    #expect(retryError?.details?["reason"]?.stringValue == "not_sent")
+    #expect(retryError?.details?["itemId"]?.stringValue == steered.id)
+    #expect(retryError?.details?["turnId"] == nil)
+    #expect(await rig.log.calls.count == 1)
+    #expect(try rig.userItems().count == 2)
     await rig.h.stop()
   }
 
@@ -382,21 +383,6 @@ func steerFactory(
       payload: [
         "role": "user", "type": "userMessage", "item": ["text": "too late", "clientId": .string(itemId)],
       ])
-  }
-
-  @Test func aRetryOfARefusedSteerIsRefused() async throws {
-    let (rig, _) = try await Rig.make()
-    let unsent = try await refusedSteer(rig)
-    let error = await #expect(throws: WorkspaceError.self) {
-      _ = try await rig.h.coordinator.sessions.turnSend(
-        TurnSend.Params(threadId: rig.thread.id, text: "too late"), operationId: "op-2")
-    }
-    #expect(error?.details?["reason"]?.stringValue == "not_sent")
-    #expect(error?.details?["itemId"]?.stringValue == unsent.id)
-    #expect(error?.details?["turnId"] == nil)
-    #expect(await rig.log.calls.count == 1)
-    #expect(try rig.userItems().count == 2)
-    await rig.h.stop()
   }
 
   @Test func anEchoAfterARefusedSteerClearsNotSent() async throws {

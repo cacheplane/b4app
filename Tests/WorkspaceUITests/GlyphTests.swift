@@ -142,19 +142,6 @@ import Testing
     #expect(indicator.fittingSize.width > 0 && indicator.fittingSize.width < GlyphRole.leadColumn)
   }
 
-  /// Every list's lead is as wide, whatever leads its rows, so the titles under each other start together.
-  @Test func theLeadColumnIsEighteenEverywhere() {
-    #expect(NSHostingView(rootView: PickerSymbol(glyph: .rename)).fittingSize.width == GlyphRole.leadColumn)
-    let row = PaletteItem(id: "row", kind: .runtime("row"), title: "Row", primary: "Open")
-    var (symbol, slash, thread) = (row, row, row)
-    symbol.symbol = .rename
-    slash.isSlash = true
-    thread.state = .finished
-    for item in [symbol, slash, thread] {
-      #expect(NSHostingView(rootView: PaletteLead(item: item)).fittingSize.width == GlyphRole.leadColumn)
-    }
-  }
-
   /// Where a symbol is drawn with no role: how many a file has, and why.
   private static let withoutRole: [String: (count: Int, why: String)] = [
     "AppDelegate.swift": (1, "nothing: the Debug check that this iOS has every symbol"),

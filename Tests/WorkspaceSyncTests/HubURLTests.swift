@@ -13,21 +13,13 @@ import WorkspaceProtocol
   }
 
   @Test func rejectsPlainHTTPOffLoopback() {
-    #expect(throws: WorkspaceError.self) { try HubURL.validate("http://192.168.1.10:8080") }
-    #expect(throws: WorkspaceError.self) { try HubURL.validate("http://hub.example.test") }
-    #expect(throws: WorkspaceError.self) { try HubURL.validate("http://localhost.evil.test") }
-    #expect(throws: WorkspaceError.self) { try HubURL.validate("ftp://hub.example.test") }
-  }
-
-  @Test func rejectionUsesTheProtocolInvalidCodeAndTheFixedMessage() {
-    do {
-      _ = try HubURL.validate("http://10.0.0.5")
-      Issue.record("expected a rejection")
-    } catch let error as WorkspaceError {
-      #expect(error.code == .protocolInvalid)
-      #expect(error.message == "The hub URL must use https (http is allowed only for localhost).")
-    } catch {
-      Issue.record("unexpected error \(error)")
+    for url in [
+      "http://192.168.1.10:8080", "http://hub.example.test", "http://localhost.evil.test",
+      "ftp://hub.example.test",
+    ] {
+      let error = #expect(throws: WorkspaceError.self) { try HubURL.validate(url) }
+      #expect(error?.code == .protocolInvalid, "\(url)")
+      #expect(error?.message == "The hub URL must use https (http is allowed only for localhost).")
     }
   }
 

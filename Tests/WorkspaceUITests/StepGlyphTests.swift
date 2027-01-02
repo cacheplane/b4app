@@ -27,6 +27,8 @@ import WorkspaceProtocol
     #expect(glyph(type: "subAgent", kind: .agent(steps: 2)) == .agents)
     #expect(glyph(type: "collabAgentToolCall") == .agents)
     #expect(glyph(type: "reasoning", kind: .thought) == .think)
+    #expect(glyph(type: "agentMessage", kind: .message) == nil)
+    #expect(glyph(type: TaskList.itemType, kind: .plan) == nil)
   }
 
   @Test(arguments: [
@@ -63,11 +65,6 @@ import WorkspaceProtocol
     for point in [CGPoint(x: 3.4, y: 3.8), CGPoint(x: 3.4, y: 8.2), CGPoint(x: 8.6, y: 3.8)] {
       #expect(MarkPixels.alpha(of: view, at: point) > 0.9, "\(point)")
     }
-  }
-
-  @Test func aMessageAndAPlanRowTakeNone() {
-    #expect(glyph(type: "agentMessage", kind: .message) == nil)
-    #expect(glyph(type: TaskList.itemType, kind: .plan) == nil)
   }
 
   @Test func everyGlyphFitsItsBox() {

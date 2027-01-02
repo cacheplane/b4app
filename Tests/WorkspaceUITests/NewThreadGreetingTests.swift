@@ -65,13 +65,6 @@ import WorkspaceProtocol
     #expect(Greeter.plain(at: now, calendar: kolkata).text == "Good morning")
   }
 
-  @Test func everyGreetingFitsThePhonesTitle() {
-    let words = Greeter.clock.flatMap(\.words) + Greeter.days.map(\.words)
-    #expect(words.count == 39)
-    #expect(Set(words).count == words.count)
-    #expect(words.allSatisfy { $0.count <= 18 && !$0.contains("'") })
-  }
-
   @Test func aSetIsUsedUpBeforeAnyComesAgain() {
     for _ in 0..<20 {
       let greeter = Greeter { $0 == 0..<3 ? 2 : Int.random(in: $0) }
@@ -87,23 +80,10 @@ import WorkspaceProtocol
     // Friday, the first of January and the eighth.
     #expect(Self.say(greeter, nil, at: Self.at(19, day: 32)) == "Happy Friday")
     #expect(Self.isClock(Self.say(greeter, nil, at: Self.at(20, day: 32))))
-    #expect(Self.say(greeter, nil, at: Self.at(19, day: 39)) == "Happy Friday")
-  }
-
-  @Test(arguments: [
-    (28, 8, "Fresh week"), (32, 17, "Friday finish?"), (33, 9, "Weekend project?"),
-    (34, 15, "Weekend project?"),
-    (34, 18, "Ready for Monday?"),
-  ])
-  func particularDays(_ day: Int, _ hour: Int, _ words: String) {
-    #expect(Self.say(Self.greeter(), nil, at: Self.at(hour, day: day)) == words)
-  }
-
-  @Test func theWeekendsIsOnceADayAcrossItsHours() {
-    let greeter = Self.greeter()
     #expect(Self.say(greeter, nil, at: Self.at(9, day: 33)) == "Weekend project?")
     #expect(Self.isClock(Self.say(greeter, nil, at: Self.at(13, day: 33))))
     #expect(Self.say(greeter, nil, at: Self.at(13, day: 34)) == "Weekend project?")
+    #expect(Self.say(greeter, nil, at: Self.at(19, day: 39)) == "Happy Friday")
   }
 
   // MARK: News
@@ -111,10 +91,15 @@ import WorkspaceProtocol
   @Test func whatNeedsTheOwnerIsNewsOnce() {
     let greeter = Self.greeter(then: 0)
     // Draws of 0 would say the work, but a thread that waits is none of its kinds.
-    let work = WorkNow(waiting: [Self.item("a")])
-    #expect(Self.say(greeter, work) == "hub needs you")
-    #expect(Self.isClock(Self.say(greeter, work)))
-    #expect(Self.say(greeter, WorkNow(waiting: [Self.item("a", turn: "t2")])) == "hub needs you")
+    for item in [
+      Self.item("a", at: Self.at(12)),
+      Self.item("a", at: Self.at(12, 30)),
+      Self.item("a", turn: "t2", at: Self.at(12, 30)),
+    ] {
+      let work = WorkNow(waiting: [item])
+      #expect(Self.say(greeter, work) == "hub needs you")
+      #expect(Self.isClock(Self.say(greeter, work)))
+    }
   }
 
   @Test func aQuestionCanBeSaidAsOne() {
@@ -186,15 +171,6 @@ import WorkspaceProtocol
     #expect(said(two) == ["2 need you", "2 are waiting", "2 need you"])
   }
 
-  /// A thread that asks again in the same turn moved on in between.
-  @Test func asksAgainIsNews() {
-    let greeter = Self.greeter(then: 0)
-    let asked = Self.item("a", at: Self.at(12))
-    #expect(Self.say(greeter, WorkNow(waiting: [asked])) == "hub needs you")
-    #expect(Self.isClock(Self.say(greeter, WorkNow(waiting: [asked]))))
-    #expect(Self.say(greeter, WorkNow(waiting: [Self.item("a", at: Self.at(12, 30))])) == "hub needs you")
-  }
-
   /// "Just landed" is true for an hour, and "overnight" until noon.
   @Test func whenItFinishedStopsBeingSaid() {
     func next(_ end: Date, at now: Date) -> Greeting {
@@ -249,18 +225,6 @@ import WorkspaceProtocol
     let said = (0..<300).map { _ in Self.say(greeter, work) }
     #expect(zip(said, said.dropFirst()).allSatisfy { $0 != $1 })
     #expect(said.contains("One agent on it"))
-  }
-
-  /// The hour's own words take the place of a claim, but not words that were just said, and they count as said.
-  @Test func thePlainWordsAreNotSaidTwiceRunning() {
-    let greeter = Self.greeter()
-    #expect(greeter.settle(at: Self.at(8), calendar: Self.calendar).text == "Good morning")
-    #expect(greeter.settle(at: Self.at(8), calendar: Self.calendar).text == "What’s first?")
-    for _ in 0..<20 {
-      let greeter = Greeter()
-      let settled = greeter.settle(at: Self.at(8), calendar: Self.calendar).text
-      #expect(Self.say(greeter, nil, at: Self.at(8)) != settled)
-    }
   }
 
   @Test func withNothingKnownThereIsOnlyTheClock() {

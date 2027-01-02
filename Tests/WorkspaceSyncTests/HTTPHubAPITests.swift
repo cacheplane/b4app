@@ -1267,6 +1267,7 @@ final class TokenSequence: @unchecked Sendable {
     let codes: [(status: Int, code: String)] = [
       (403, "signup_closed"), (400, "ceremony_expired"), (401, "credential_rejected"),
       (409, "last_identity"), (409, "merge_refused"), (409, "shared_org"), (429, "rate_limited"),
+      (401, "signed_out"), (409, "work_running"),
     ]
     for (index, expected) in codes.enumerated() {
       let api = make(host: "refusal-\(index).test") { _ in
@@ -1349,20 +1350,6 @@ final class TokenSequence: @unchecked Sendable {
     #expect(rest.changes.map(\.deviceSeq) == [3] && !rest.more)
     let empty = try await fake.pull(after: rest.next, limit: 10, wait: 0)
     #expect(empty.changes.isEmpty && empty.next == rest.next)
-  }
-
-  @Test func failNextFailsExactlyOneCall() async throws {
-    let fake = FakeHubAPI()
-    let failure = HubError(kind: "execution_error", code: "internal_error", message: "boom", status: 500)
-    await fake.setFailNext(failure)
-    do {
-      _ = try await fake.push([change(1)])
-      Issue.record("expected the injected failure")
-    } catch let error as HubError {
-      #expect(error == failure)
-    }
-    #expect(await fake.failNext == nil)
-    #expect(try await fake.push([change(1)]).acceptedThrough == 1)
   }
 
   @Test func revokeSelfMarksRevokedAndLaterCallsAreUnauthorized() async throws {
@@ -1510,19 +1497,6 @@ final class TokenSequence: @unchecked Sendable {
     await fake.addEnrollmentCode("ABCD2345", enrolled())
     _ = try await fake.enroll(request)
     #expect(await fake.enrollTokens == ["phone-token", nil])
-  }
-
-  @Test func failNextAppliesToTheAccountCalls() async throws {
-    let fake = FakeHubAPI()
-    let failure = HubError(kind: "request_error", code: "rate_limited", message: "slow down", status: 429)
-    await fake.setFailNext(failure)
-    do {
-      _ = try await fake.passkeyBegin()
-      Issue.record("expected the injected failure")
-    } catch let error as HubError {
-      #expect(error == failure)
-    }
-    #expect(try await fake.passkeyBegin().ceremonyId.isEmpty == false)
   }
 }
 

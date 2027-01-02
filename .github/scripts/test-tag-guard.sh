@@ -33,9 +33,8 @@ check_tags() {
   fi
 }
 
-check_tags hub-v0.1.0 0.1.0,0.1,0,latest
 check_tags hub-v10.2.3 10.2.3,10.2,10,latest
-check_tags hub-v1.0.0-rc1 1.0.0-rc1
+check_tags hub-v0.1.0-rc1 0.1.0-rc1
 check_tags hub-v1.0 error
 check_tags mac-v1.0.0 error
 

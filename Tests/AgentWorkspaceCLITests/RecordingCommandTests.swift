@@ -4,13 +4,11 @@ import Testing
 @testable import AgentWorkspaceCLI
 
 @Suite struct RecordingCommandTests {
-  @Test func commandIsRegisteredAndAcceptsBoundedArguments() throws {
+  @Test func rejectsUnboundedDurationAndPublicDestination() throws {
     let command = try AgentWorkspace.parseAsRoot([
       "docs-record", "--thread-id", "demo", "--output", "/tmp/private-recording.json",
     ])
     #expect(command is DocsRecord)
-  }
-  @Test func rejectsUnboundedDurationAndPublicDestination() {
     for args in [
       ["--thread-id", "demo", "--output", "/tmp/private.json", "--max-seconds", "0"],
       ["--thread-id", "demo", "--output", "/tmp/private.json", "--max-seconds", "901"],

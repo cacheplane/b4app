@@ -162,42 +162,35 @@ struct AttentionFixture {
     #expect(ThreadState.allCases.filter(\.isTopList) == [.approve, .reply, .failed, .finished])
   }
 
-  @Test func aThreadWithoutActivityIsQuietAtItsCreation() {
-    let thread = ConversationThread(
-      id: "t", connectionId: "c", nativeThreadId: "n", createdAt: "2026-10-31T09:00:00Z",
-      updatedAt: "2026-12-01T00:00:00Z")
-    #expect(thread.activity == nil && thread.ownerDeviceName == nil)
-    #expect(thread.environmentId == nil && thread.readTurnId == nil)
-    #expect(Attention.state(of: thread) == .quiet)
-  }
-
   // MARK: - The six states (decision 1)
 
-  @Test func aThreadWithNoTurnsIsQuiet() {
+  @Test func threadsWithoutTurnsOrActivityAreQuiet() {
+    let created = ConversationThread(
+      id: "t", connectionId: "c", nativeThreadId: "n", createdAt: "2026-10-31T09:00:00Z",
+      updatedAt: "2026-12-01T00:00:00Z")
+    #expect(created.activity == nil && created.ownerDeviceName == nil)
+    #expect(created.environmentId == nil && created.readTurnId == nil)
+    #expect(Attention.state(of: created) == .quiet)
     #expect(Attention.state(of: thread()) == .quiet)
   }
 
-  @Test func anyPendingApprovalIsApprove() {
+  @Test func approvalsOverrideOtherThreadStates() {
     #expect(Attention.state(of: thread(pending: 1, approvals: 1)) == .approve)
     #expect(
       Attention.state(of: thread(pending: 1, approvals: 1, status: .terminal, outcome: .completed))
         == .approve)
-  }
-
-  @Test func approveWinsWhenBothKindsArePending() {
     #expect(Attention.state(of: thread(pending: 2, approvals: 1, status: .waitingForUser)) == .approve)
   }
 
-  @Test func aQuestionAloneIsReply() {
+  @Test func pendingQuestionsProduceReplyWithOrWithoutATurn() {
     #expect(Attention.state(of: thread(pending: 1, approvals: 0, status: .waitingForUser)) == .reply)
-  }
-
-  @Test func aPendingRequestOnAThreadWithoutTurnsIsReply() {
     #expect(Attention.state(of: thread(pending: 1)) == .reply)
   }
 
-  @Test func aTurnWaitingForTheUserWithNoRequestIsReply() {
-    #expect(Attention.state(of: thread(status: .waitingForUser)) == .reply)
+  @Test func waitingWithoutARequestNeedsReplyButDoesNotCountTowardBadge() {
+    let waiting = thread(status: .waitingForUser)
+    #expect(Attention.state(of: waiting) == .reply)
+    #expect(!Attention.countsTowardBadge(waiting))
   }
 
   @Test func anUnfinishedTurnIsWorking() {
@@ -206,28 +199,28 @@ struct AttentionFixture {
     }
   }
 
-  @Test func aFailedTurnIsFailedWhileUnread() {
-    #expect(Attention.state(of: thread(status: .terminal, outcome: .failed)) == .failed)
+  @Test func failedTurnStaysFailedAfterItIsRead() {
+    let unread = thread(status: .terminal, outcome: .failed)
+    let read = thread(status: .terminal, outcome: .failed, read: true)
+    #expect(Attention.state(of: unread) == .failed)
+    #expect(Attention.state(of: read) == .failed)
   }
 
-  @Test func aFailedTurnStaysFailedAfterItIsRead() {
-    #expect(Attention.state(of: thread(status: .terminal, outcome: .failed, read: true)) == .failed)
+  @Test func completedAndCancelledTurnsFinishThenBecomeQuiet() {
+    for outcome in [TurnOutcome.completed, .cancelled] {
+      #expect(Attention.state(of: thread(status: .terminal, outcome: outcome)) == .finished)
+      #expect(Attention.state(of: thread(status: .terminal, outcome: outcome, read: true)) == .quiet)
+    }
   }
 
-  @Test func aCompletedTurnIsFinishedThenQuiet() {
-    #expect(Attention.state(of: thread(status: .terminal, outcome: .completed)) == .finished)
-    #expect(Attention.state(of: thread(status: .terminal, outcome: .completed, read: true)) == .quiet)
-  }
-
-  @Test func aCancelledTurnIsFinishedThenQuiet() {
-    #expect(Attention.state(of: thread(status: .terminal, outcome: .cancelled)) == .finished)
-    #expect(Attention.state(of: thread(status: .terminal, outcome: .cancelled, read: true)) == .quiet)
-  }
-
-  @Test func activityWithoutPendingApprovalsDecodesAsZero() throws {
+  @Test func olderActivityPayloadsDefaultMissingCountsAndPreserveSuppliedValues() throws {
     let json = Data(#"{"pendingRequests":3,"lastActivityAt":"2026-10-31T09:00:00Z"}"#.utf8)
     let activity = try JSONCoding.decoder.decode(ThreadActivity.self, from: json)
-    #expect(activity.pendingRequests == 3 && activity.pendingApprovals == 0)
+    #expect(activity.pendingRequests == 3)
+    #expect(activity.pendingApprovals == 0)
+    #expect(activity.openWork == 0)
+    #expect(activity.runningTasks == 0)
+    #expect(activity.failedTasks == 0)
     let roundTrip = try JSONCoding.decoder.decode(
       ThreadActivity.self,
       from: try JSONCoding.encoder.encode(ThreadActivity(pendingApprovals: 2, lastActivityAt: "x")))
@@ -259,11 +252,6 @@ struct AttentionFixture {
     }
   }
 
-  @Test func aThreadActivityWithoutOpenWorkDecodesAsZero() throws {
-    let json = Data(#"{"pendingRequests":0,"lastActivityAt":"2026-11-19T10:00:00Z"}"#.utf8)
-    #expect(try JSONCoding.decoder.decode(ThreadActivity.self, from: json).openWork == 0)
-  }
-
   // MARK: - Order (decision 5)
 
   @Test func orderIsStateThenPinThenRecency() {
@@ -289,12 +277,11 @@ struct AttentionFixture {
 
   // MARK: - Badge (decision 6)
 
-  @Test func aReadFailureDoesNotCountTowardTheBadge() {
-    #expect(!Attention.countsTowardBadge(thread(status: .terminal, outcome: .failed, read: true)))
-  }
-
-  @Test func anUnreadFailureCountsTowardTheBadge() {
-    #expect(Attention.countsTowardBadge(thread(status: .terminal, outcome: .failed)))
+  @Test func onlyUnreadFailureCountsTowardTheBadge() {
+    for read in [false, true] {
+      #expect(
+        Attention.countsTowardBadge(thread(status: .terminal, outcome: .failed, read: read)) == !read)
+    }
   }
 
   @Test func theBadgeCountsApproveReplyAndFinishedOnly() {
@@ -304,14 +291,6 @@ struct AttentionFixture {
     #expect(!Attention.countsTowardBadge(thread(status: .running)))
     #expect(!Attention.countsTowardBadge(thread(status: .terminal, outcome: .completed, read: true)))
     #expect(!Attention.countsTowardBadge(thread()))
-  }
-
-  /// The hub's badge SQL counts a pending request, or a finished turn not yet read; a turn waiting for
-  /// the user without a request was "working" there, so it stays out of the badge though it reads reply.
-  @Test func aTurnWaitingWithoutARequestDoesNotCountTowardTheBadge() {
-    let waiting = thread(status: .waitingForUser)
-    #expect(Attention.state(of: waiting) == .reply)
-    #expect(!Attention.countsTowardBadge(waiting))
   }
 
   // MARK: - Who needs the owner
@@ -328,34 +307,25 @@ struct AttentionFixture {
     #expect(Attention.needsOwner(waiting))
   }
 
-  @Test func anUnreadFailureNeedsTheOwner() {
-    let failed = thread(status: .terminal, outcome: .failed)
-    #expect(Attention.state(of: failed) == .failed)
-    #expect(Attention.needsOwner(failed))
+  @Test func unreadFailureNeedsTheOwnerAndReadFailureDoesNot() {
+    for read in [false, true] {
+      let failed = thread(status: .terminal, outcome: .failed, read: read)
+      #expect(Attention.state(of: failed) == .failed)
+      #expect(Attention.needsOwner(failed) == !read)
+    }
   }
 
-  @Test func aReadFailureDoesNot() {
-    let failed = thread(status: .terminal, outcome: .failed, read: true)
-    #expect(Attention.state(of: failed) == .failed)
-    #expect(!Attention.needsOwner(failed))
-  }
-
-  @Test func finishedWorkingAndQuietDoNot() {
+  @Test func finishedWorkingQuietAndMissingActivityDoNotNeedTheOwner() {
     let finished = thread(status: .terminal, outcome: .completed)
-    #expect(Attention.state(of: finished) == .finished)
-    #expect(!Attention.needsOwner(finished))
     let working = thread(status: .running)
-    #expect(Attention.state(of: working) == .working)
-    #expect(!Attention.needsOwner(working))
     let quiet = thread(status: .terminal, outcome: .completed, read: true)
-    #expect(Attention.state(of: quiet) == .quiet)
-    #expect(!Attention.needsOwner(quiet))
-  }
-
-  @Test func aThreadWithoutActivityDoesNot() {
-    var bare = thread()
-    bare.activity = nil
-    #expect(!Attention.needsOwner(bare))
+    var noActivity = thread()
+    noActivity.activity = nil
+    for (candidate, expected) in [(finished, ThreadState.finished), (working, .working), (quiet, .quiet)] {
+      #expect(Attention.state(of: candidate) == expected)
+      #expect(!Attention.needsOwner(candidate))
+    }
+    #expect(!Attention.needsOwner(noActivity))
   }
 
   @Test func theNewFieldsAreOptionalOnTheWire() throws {

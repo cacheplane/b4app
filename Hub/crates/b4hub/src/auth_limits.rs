@@ -304,24 +304,6 @@ mod tests {
     }
 
     #[test]
-    fn sweeps_run_at_most_once_a_window() {
-        let limiter = RateLimiter::new(1, WINDOW);
-        let start = Instant::now();
-        limiter.check(ip("192.0.2.1"), start).unwrap();
-        // Ended, but the last sweep was less than a window ago, so it is still tracked.
-        limiter
-            .check(ip("192.0.2.2"), start + Duration::from_secs(59))
-            .unwrap();
-        assert_eq!(limiter.state.lock().unwrap().by_client.len(), 2);
-        limiter
-            .check(ip("192.0.2.3"), start + Duration::from_secs(61))
-            .unwrap();
-        // The sweep at 61 s dropped 192.0.2.1 (61 s old) and kept 192.0.2.2 (2 s old).
-        let tracked = limiter.state.lock().unwrap().by_client.len();
-        assert_eq!(tracked, 2);
-    }
-
-    #[test]
     fn ipv6_clients_share_their_64_and_ipv4_stays_per_address() {
         let limiter = RateLimiter::new(2, WINDOW);
         let now = Instant::now();

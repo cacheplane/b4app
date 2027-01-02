@@ -83,22 +83,12 @@ import WorkspaceProtocol
     #expect(shown.last?.payload["outcome"]?.stringValue == "completed")
   }
 
-  /// The sub-agent's first frame is its prompt, a `user` frame with text: not a message of the thread.
-  @Test func aSubAgentsPromptIsNoRow() {
+  @Test func theChildPromptAndTaskSystemFramesProduceNothing() {
     var t = tracker()
     let events = run(
       &t,
       [
-        #"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Count the files."}]},"parent_tool_use_id":"toolu_agent","session_id":"s1","uuid":"u1"}"#
-      ])
-    #expect(events.isEmpty)
-  }
-
-  @Test func theTaskSystemFramesProduceNothing() {
-    var t = tracker()
-    let events = run(
-      &t,
-      [
+        #"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Count the files."}]},"parent_tool_use_id":"toolu_agent","session_id":"s1","uuid":"u1"}"#,
         #"{"type":"system","subtype":"task_started","task_id":"a","tool_use_id":"toolu_agent","description":"d","session_id":"s1"}"#,
         #"{"type":"system","subtype":"task_progress","task_id":"a","tool_use_id":"toolu_agent","session_id":"s1"}"#,
         #"{"type":"system","subtype":"task_summary","detail":null,"session_id":"s1"}"#,

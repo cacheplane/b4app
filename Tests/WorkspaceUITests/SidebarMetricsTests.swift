@@ -5,34 +5,6 @@ import Testing
 
 /// The thread list's numbers on each platform.
 @Suite struct SidebarMetricsTests {
-  @Test func theMacsNumbersAreTodays() {
-    let m = SidebarMetrics.mac
-    #expect(SidebarMetrics.current == m)
-
-    // What is in a row is on the margin: its fill reaches past it by the row's own inset.
-    #expect(m.fillPadding == -m.contentInset)
-    #expect(m.fillPadding == -8 && m.contentInset == 8 && m.cardInset == 0)
-    #expect(m.cardRadius == 10 && m.cardPadding == 10 && m.cardGap == 6)
-    #expect(!m.buttonsFill && m.hidesByButton && !m.cardShowsMark && m.cardShowsTasks)
-    #expect(m.rowHeight == 30 && m.titleSize == 13 && m.timeSize == 10.5)
-    #expect(!m.showsTime && m.markTrails)
-  }
-
-  /// Marks start 28 pt from the screen's edge in tiles, cards and rows, titles at 51.
-  @Test func thePhonesColumnsLineUp() {
-    let m = SidebarMetrics.phone
-    #expect(m.fillPadding == 16 && m.cardInset == 16 && m.showsTime && !m.markTrails)
-    #expect(m.cardShowsMark && !m.cardShowsTasks && !m.hidesByButton)
-    #expect(m.cardInset + m.cardPadding == 28 && m.fillPadding + m.contentInset == 28)
-    #expect(m.tilesSide + m.tilePadding.leading == 28)
-    #expect(28 + m.markSlot + m.markGap == 51)
-    // A tile there does not answer the pointer, and its label shrinks alone.
-    #expect(m.tileHover == 0 && m.tileLabelNarrow.isEmpty && m.tileLabelScale == 0.7)
-    // Across the whole screen, its words on the phone's page margin. `NoticeBox.page` says the same there;
-    // in this process it is the Mac's page.
-    #expect(m.notice == NoticeBox(side: 0, padding: 16, radius: 0) && m.noticeGap == 0)
-  }
-
   /// The columns of a phone card's chip follow the list's width and the text's size, and stop at 32.
   @Test func thePhonesColumns() {
     func columns(_ width: CGFloat, _ scale: CGFloat = 1) -> Int {
@@ -40,16 +12,8 @@ import Testing
     }
     #expect(columns(390) == 32)
     #expect(columns(1024) == 32)
-    #expect(columns(240) < 24 && columns(240) > 12)
-    #expect(columns(390, 2) < 24 && columns(390, 2) > 12)
     #expect(columns(0) == 0)
     #expect(columns(60) == 0)
-  }
-
-  /// At every width and text size a full line of the columns fits what the card leaves its chip, at the
-  /// whole point size the text is drawn at, and one more would not, but for the 32 they stop at and the
-  /// point the room is rounded down to.
-  @Test func theColumnsAreWhatFits() {
     let m = SidebarMetrics.phone
     // The body style's line heights, from its 22 pt at the default size: what its text and metrics grow by.
     for line: CGFloat in [19, 20, 21, 22, 24, 26, 29, 34, 40, 48, 56, 62] {

@@ -59,28 +59,16 @@ import WorkspaceProtocol
     #expect(SyncBannerContent.signInRequiredMessage == "Log out, then sign in to reconnect.")
   }
 
-  @Test func todayShowsTimeWithoutRepeatingTheDate() throws {
+  @Test(arguments: [true, false]) func lastSyncIncludesTheDateOnlyForEarlierDays(today: Bool) throws {
     let content = SyncBannerContent(
-      lastError: "raw server diagnostic", lastSyncAt: "2026-11-05T10:30:00Z",
+      lastError: "raw server diagnostic", lastSyncAt: today ? "2026-11-05T10:30:00Z" : "2026-11-04T10:30:00Z",
       now: try #require(Timestamp.date(from: "2026-11-05T12:00:00Z")),
       calendar: calendar, locale: Locale(identifier: "en_US_POSIX"))
     let text = try #require(content.text)
     #expect(text.hasPrefix("Last synced "))
     #expect(text.contains("10:30") && text.contains("AM"))
-    #expect(!text.contains("Nov") && !text.contains("2026"))
-    #expect(!text.contains("diagnostic"))
-    #expect(text.hasSuffix(". Retrying…"))
-  }
-
-  @Test func earlierDayIncludesItsDateAndTime() throws {
-    let content = SyncBannerContent(
-      lastError: "raw transport diagnostic", lastSyncAt: "2026-11-04T10:30:00Z",
-      now: try #require(Timestamp.date(from: "2026-11-05T12:00:00Z")),
-      calendar: calendar, locale: Locale(identifier: "en_US_POSIX"))
-    let text = try #require(content.text)
-    #expect(text.hasPrefix("Last synced "))
-    #expect(text.contains("Nov 4") && text.contains("2026"))
-    #expect(text.contains("10:30") && text.contains("AM"))
+    #expect(text.contains("Nov 4") == !today)
+    #expect(text.contains("2026") == !today)
     #expect(!text.contains("diagnostic"))
     #expect(text.hasSuffix(". Retrying…"))
   }

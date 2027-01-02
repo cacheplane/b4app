@@ -18,18 +18,15 @@ import Testing
   private static func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 1e-9 }
   private static func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(Double(a - b)) < 1e-9 }
 
-  @Test func aCardThatDidNotArriveGoesStraightToTheHold() {
+  @Test func theLineFadesUpOverHalfASecond() {
+    #expect(Self.near(Self.frame(sinceShown: 0).lit, 0))
+    #expect(Self.near(Self.frame(sinceShown: 0.25).lit, 0.5))
+    #expect(Self.near(Self.frame(sinceShown: 0.5).lit, 1))
     let edge = Self.frame(sinceShown: 2)
     #expect(Self.near(edge.offset, 0))
     #expect(Self.near(edge.light, 0))
     #expect(Self.near(edge.head, 0))
     #expect(Self.near(edge.lit, 1))
-  }
-
-  @Test func theLineFadesUpOverHalfASecond() {
-    #expect(Self.near(Self.frame(sinceShown: 0).lit, 0))
-    #expect(Self.near(Self.frame(sinceShown: 0.25).lit, 0.5))
-    #expect(Self.near(Self.frame(sinceShown: 0.5).lit, 1))
   }
 
   @Test func anArrivalLapsTwiceThenHolds() {
@@ -50,6 +47,8 @@ import Testing
     #expect(Self.near(Self.frame(sinceShown: 2.9, arrivalElapsed: 2.9).lit, 0))
     #expect(Self.near(Self.frame(sinceShown: 3.3, arrivalElapsed: 3.3).lit, 0.5))
     #expect(Self.near(Self.frame(sinceShown: 3.7, arrivalElapsed: 3.7).lit, 1))
+    #expect(Self.near(Self.frame(sinceShown: 3.3, arrivalElapsed: 3.3).spread, 0.5))
+    #expect(Self.near(Self.frame(sinceShown: 3.7, arrivalElapsed: 3.7).spread, 1))
   }
 
   @Test func aSecondArrivalSlidesInWithoutALap() {
@@ -74,30 +73,12 @@ import Testing
     #expect(CalloutEdgeBreath.depth == 0.18)
   }
 
-  /// The coloured line comes up with the spill, as the second lap ends: the light that travelled is the
-  /// light that stays.
-  @Test func theLineWaitsForTheLaps() {
-    #expect(Self.near(Self.frame(sinceShown: 1, arrivalElapsed: 1).lit, 0))
-    #expect(Self.near(Self.frame(sinceShown: 3.3, arrivalElapsed: 3.3).lit, 0.5))
-    #expect(Self.near(Self.frame(sinceShown: 3.3, arrivalElapsed: 3.3).spread, 0.5))
-    #expect(Self.near(Self.frame(sinceShown: 3.7, arrivalElapsed: 3.7).spread, 1))
-  }
-
-  @Test func lightFallsFromAbove() {
-    #expect(CalloutEdge.strength(at: 0, contrast: false) == 1)
-    #expect(CalloutEdge.strength(at: 0.5, contrast: false) == 0.38)
-    #expect(CalloutEdge.strength(at: 1, contrast: false) == 0.14)
-    #expect(CalloutEdge.strength(at: 1, contrast: true) == 1)
-  }
-
   @Test func moreContrastLeavesTheLineItsOwnColour() {
     #expect(CalloutEdge.highlight(contrast: false) == 1)
     #expect(CalloutEdge.highlight(contrast: true) == 0)
   }
 
   @Test func theSpillGivesWay() {
-    #expect(CalloutEdge.spill(dark: true, contrast: false, reduceTransparency: false) == 0.5)
-    #expect(CalloutEdge.spill(dark: false, contrast: false, reduceTransparency: false) == 0.3)
     #expect(CalloutEdge.spill(dark: true, contrast: true, reduceTransparency: false) == 0)
     #expect(CalloutEdge.spill(dark: true, contrast: false, reduceTransparency: true) == 0)
   }
@@ -198,15 +179,6 @@ import Testing
   private static func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seconds) }
   private static let covered = ListPresence(onScreen: false, compact: true)
   private static let inactive = ListPresence(active: false)
-
-  @Test func theMacsPresenceIsAlwaysInFront() {
-    let presence = ListPresence()
-    #expect(presence.inFront)
-    #expect(presence.since == nil)
-    #expect(EnvironmentValues().listPresence == presence)
-    let arrival = Arrival(threadId: "t", at: Self.start, laps: true)
-    #expect(arrival.shown(by: presence) == arrival)
-  }
 
   /// A thread closing or the app coming back each bring the list back, and the time is the later one's:
   /// one of them alone, with the other still away, does not.

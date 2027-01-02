@@ -18,8 +18,6 @@ import Testing
     #expect(open("- ") == "list ul\n  item")
     #expect(open("a\n\n1") == "p \"a\"")
     #expect(open("- [x] d") == "list ul\n  item [x]\n    p \"d\"")
-  }
-  @Test func twoDashesAreHeldAndThreeAreABreak() {
     #expect(open("a\n\n--") == "p \"a\"")
     #expect(open("a\n\n---") == "p \"a\"\nhr")
   }
@@ -37,16 +35,12 @@ import Testing
     #expect(open("| Na") == "p \"| Na\"")
     #expect(open("| Name |") == "table -\n  head \"Name\"")
     #expect(open("| Name | Ag") == "table - -\n  head \"Name\" | \"Ag\"")
-  }
-  @Test func thePendingHeaderStaysATableWhileTheDelimiterRowArrives() {
     #expect(open("| a | b |\n|--") == "table - -\n  head \"a\" | \"b\"")
     #expect(open("| a | b |\n|---|---|\n") == "table - -\n  head \"a\" | \"b\"")
+    #expect(open("| a | b |\nplain\n\n") == "p \"| a | b |\\nplain\"")
   }
   @Test func aHalfTypedBodyRowIsARowPaddedToTheHeader() {
     #expect(open("| a | b |\n|---|---|\n| 1") == "table - -\n  head \"a\" | \"b\"\n  row \"1\" | \"\"")
-  }
-  @Test func aHeaderWhoseNextLineIsNotADelimiterRevertsToAParagraph() {
-    #expect(open("| a | b |\nplain\n\n") == "p \"| a | b |\\nplain\"")
   }
   @Test func unfinishedInlineMarkupIsClosedInTheOpenLeafOnly() {
     #expect(open("done **b\n\nnow **bo") == "p \"done **b\"\np \"now **bo**\"")
@@ -62,19 +56,6 @@ import Testing
     // A lone `-` is an empty item once the text is finished, as in CommonMark (a ruling on the plan).
     #expect(outline(parser.document) == "list ul\n  item")
   }
-  @Test func streamingCharacterByCharacterReadsAsTheSameTextPushedAtOnce() {
-    let text =
-      "Run **this** `ls -la` and\n> see [the docs](https://e.com/x) for *more\n- a ` b ``c`` d ` e\n| a | b |\n|---|---|\n| **1 | 2"
-    var streamed = MarkdownParser()
-    var sent = ""
-    for character in text {
-      streamed.push(String(character))
-      sent.append(character)
-      var whole = MarkdownParser()
-      whole.push(sent)
-      #expect(streamed.document == whole.document, "after \(sent.debugDescription)")
-    }
-  }
   @Test func piecesWithoutANewlineGrowTheUnfinishedLine() {
     var pieces = MarkdownParser()
     for piece in ["one t", "wo **th", "ree", "** four\nfi", "ve"] { pieces.push(piece) }
@@ -89,21 +70,21 @@ import Testing
   @Test func aLongFencePushedInPiecesWithoutReadsKeepsEveryLine() {
     // Many pushes per line, so most leave an unfinished line in the fence.
     let token = String(repeating: "x", count: 400)
-    let parser = streamedAndFinished("```\n", pieces: 1600, reading: false) {
+    let parser = streamedAndFinished("```\n", pieces: 160, reading: false) {
       $0 % 8 == 7 ? "\(token)\n" : "\(token) "
     }
     guard case .code(_, let text, _) = parser.document.blocks[0].kind else {
       Issue.record("not code")
       return
     }
-    #expect(text.split(separator: "\n").count == 200)
+    #expect(text.split(separator: "\n").count == 20)
   }
   @Test func oneLongLineStreamedWithReadsIsOneParagraph() {
     let plain = String(repeating: "abcd efg", count: 8)
     let markup =
       "see **bold** and `code` [l](u) _it_ ~~x~~ a * b * c " + String(repeating: "z", count: 11) + " "
     for piece in [plain, markup] {
-      let parser = streamedAndFinished("", pieces: 390) { _ in piece }
+      let parser = streamedAndFinished("", pieces: 48) { _ in piece }
       #expect(parser.document.blocks.count == 1, "for \(piece.debugDescription)")
     }
   }

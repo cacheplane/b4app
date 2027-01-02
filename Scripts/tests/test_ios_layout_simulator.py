@@ -81,17 +81,14 @@ sys.exit(99)
         self.assertIn(f'udid={SECOND}\n', self.output.read_text())
         self.assertNotIn(FIRST, self.output.read_text())
 
-    def test_missing_override_never_falls_back_to_owner_device(self):
-        result = self.run_setup(None, '--udid', SECOND)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(self.output.exists())
-        self.assertEqual(len(self.recorded_calls()), 1)
-
-    def test_blank_override_never_falls_back_to_default_device(self):
-        result = self.run_setup(None, '--udid', '')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(self.output.exists())
-        self.assertEqual(len(self.recorded_calls()), 1)
+    def test_invalid_override_never_falls_back_to_another_device(self):
+        for override in (SECOND, ''):
+            with self.subTest(override=override):
+                self.calls.write_text('')
+                result = self.run_setup(None, '--udid', override)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.output.exists())
+                self.assertEqual(len(self.recorded_calls()), 1)
 
     def test_no_eligible_device_fails_without_boot_or_handoff(self):
         result = self.run_setup({'com.apple.CoreSimulator.SimRuntime.iOS-25-0': [device()]})

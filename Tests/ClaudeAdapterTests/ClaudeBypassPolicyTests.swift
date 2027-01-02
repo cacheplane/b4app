@@ -26,10 +26,6 @@ import Testing
     }
   }
 
-  @Test func noSettingsFileAllowsBypass() {
-    #expect(Folders().allows())
-  }
-
   @Test(arguments: ["managed", "user", "project", "local"])
   func aDisableInAnyFileOmitsTheFlag(_ place: String) throws {
     let folders = Folders()
@@ -46,6 +42,7 @@ import Testing
 
   @Test func otherValuesAndBrokenFilesDoNotDisable() throws {
     let folders = Folders()
+    #expect(folders.allows())
     let path = folders.work + "/.claude/settings.json"
     for text in [
       #"{"permissions":{"disableBypassPermissionsMode":"enable"}}"#, "[1,2]", "not json",

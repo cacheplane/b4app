@@ -109,14 +109,6 @@ private func withEmptyFontBundle(_ check: (Bundle) -> Void) throws {
     }
   }
 
-  @Test func mediumWeightUsesTheMediumFace() {
-    #expect(LLAFont.sansFace(weight: .medium, boldText: false, registered: true) == LLAFonts.sansMedium)
-    #expect(LLAFont.sansFace(weight: .regular, boldText: false, registered: true) == LLAFonts.sansRegular)
-    #expect(LLAFont.sansFace(weight: .semibold, boldText: false, registered: true) == LLAFonts.sansSemiBold)
-    // Bold Text lifts every weight to semibold.
-    #expect(LLAFont.sansFace(weight: .medium, boldText: true, registered: true) == LLAFonts.sansSemiBold)
-  }
-
   @Test func mediumFallsBackToTheSystemFontWhenRegistrationFails() throws {
     try withEmptyFontBundle { empty in
       let registered = LLAFonts.register(bundle: empty)

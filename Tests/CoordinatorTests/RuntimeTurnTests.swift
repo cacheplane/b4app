@@ -96,6 +96,10 @@ func injecting() async throws -> (Harness, AsyncStream<AdapterEvent>.Continuatio
     #expect(published.turnId == made.id)
     #expect(published.payload["turn"]?["id"]?.stringValue == made.id)
     #expect(try await f.h.read(f.thread).items.count == itemsBefore)
+    let before = try await f.projectionErrors()
+    await f.send(runtimeAck(f.connection, f.thread, turn: "rt-1"))
+    #expect(try await f.turns().count == 2)
+    #expect(try await f.projectionErrors() == before)
     await f.h.stop()
   }
 
@@ -114,18 +118,10 @@ func injecting() async throws -> (Harness, AsyncStream<AdapterEvent>.Continuatio
     await f.h.stop()
   }
 
-  @Test func aRepeatedRuntimeAcknowledgementMakesOneRow() async throws {
-    let f = try await Fixture.make()
-    await f.send(runtimeAck(f.connection, f.thread, turn: "rt-1"))
-    let before = try await f.projectionErrors()
-    await f.send(runtimeAck(f.connection, f.thread, turn: "rt-1"))
-    #expect(try await f.turns().count == 2)
-    #expect(try await f.projectionErrors() == before)
-    await f.h.stop()
-  }
-
   @Test func aRuntimeAcknowledgementDuringAnUnfinishedTurnMakesNoRow() async throws {
     let f = try await Fixture.make()
+    await f.send(f.event(.turnAcknowledged, turn: "rt-9", payload: ["status": "inProgress"]))
+    #expect(try await f.turns().count == 1)
     await f.send(runtimeAck(f.connection, f.thread, turn: "rt-1"))
     await f.send(runtimeAck(f.connection, f.thread, turn: "rt-2"))
     #expect(try await f.turns().count == 2)
@@ -149,13 +145,6 @@ func injecting() async throws -> (Harness, AsyncStream<AdapterEvent>.Continuatio
     #expect(running.status == .running)
     #expect(after.first?.updatedAt == before.first?.updatedAt)
     #expect(after == before)
-    await f.h.stop()
-  }
-
-  @Test func anAcknowledgementWithoutOriginMakesNoRow() async throws {
-    let f = try await Fixture.make()
-    await f.send(f.event(.turnAcknowledged, turn: "rt-9", payload: ["status": "inProgress"]))
-    #expect(try await f.turns().count == 1)
     await f.h.stop()
   }
 
@@ -609,12 +598,6 @@ func agent(
     #expect(try await turnNow().openWork == 0)
     stamps.append(try await turnNow().updatedAt)
     for (earlier, later) in zip(stamps, stamps.dropFirst()) { #expect(later > earlier) }
-    await f.h.stop()
-  }
-
-  @Test func anAgentCompletedTwiceCountsOnce() async throws {
-    await change(.toolStarted, "a1", status: "inProgress")
-    await change(.toolCompleted, "a1", status: "completed")
     let before = try await turnNow()
     await settle(agent(.toolCompleted, f.connection, f.thread, id: "a1", turn: native, status: "completed"))
     let after = try await turnNow()

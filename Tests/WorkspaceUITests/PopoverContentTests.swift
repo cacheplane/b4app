@@ -83,16 +83,20 @@ import WorkspaceProtocol
 
   // MARK: status line
 
-  @Test func theStatusLineSaysTheStateAndItsAge() {
-    let cases: [(ThreadState, String)] = [
-      (.approve, "Waiting 4 min"), (.reply, "Waiting 4 min"), (.failed, "Failed 4 min ago"),
-      (.finished, "Replied 4 min ago"), (.quiet, "Last active 4 min ago"),
+  @Test func theStatusLineSaysTheStateAndOnlyReadableAges() {
+    var unread = thread()
+    unread.activity?.lastActivityAt = "soon"
+    let cases: [(ThreadState, String, String)] = [
+      (.approve, "Waiting", "4 min"), (.reply, "Waiting", "4 min"),
+      (.failed, "Failed", "4 min ago"), (.finished, "Replied", "4 min ago"),
+      (.quiet, "Last active", "4 min ago"),
     ]
-    for (state, words) in cases {
-      let content = content(state)
-      #expect(content.statusLine == words, "\(state)")
-      #expect(content.state == state)
+    for (state, word, age) in cases {
+      #expect(content(state).statusLine == "\(word) \(age)", "\(state)")
+      #expect(content(state, thread: unread).statusLine == word, "\(state)")
     }
+    let working = details(turn: turn(createdAt: "soon"))
+    #expect(content(.working, details: working).statusLine == "Working")
   }
 
   @Test func aThreadWithNoActivityCountsFromItsCreation() {
@@ -107,26 +111,7 @@ import WorkspaceProtocol
     #expect(content(.working, details: details()).statusLine == "Working")
   }
 
-  @Test func aTimeThatCannotBeReadLeavesTheWord() {
-    var unread = thread()
-    unread.activity?.lastActivityAt = "soon"
-    let cases: [(ThreadState, String)] = [
-      (.approve, "Waiting"), (.reply, "Waiting"), (.failed, "Failed"), (.finished, "Replied"),
-      (.quiet, "Last active"),
-    ]
-    for (state, words) in cases {
-      #expect(content(state, thread: unread).statusLine == words, "\(state)")
-    }
-    let working = details(turn: turn(createdAt: "soon"))
-    #expect(content(.working, details: working).statusLine == "Working")
-  }
-
   // MARK: title
-
-  @Test func theTitleIsTheThreadsOrUntitled() {
-    #expect(content(.quiet).title == "Fix the index")
-    #expect(content(.quiet, thread: thread(title: "")).title == "Untitled")
-  }
 
   // MARK: body
 
@@ -217,11 +202,13 @@ import WorkspaceProtocol
 
   // MARK: footer
 
-  @Test func theFooterLeavesOutWhatIsMissing() {
+  @Test func thePopoverOmitsMissingLabelsAndReplacesAnEmptyTitle() {
     #expect(content(.quiet).footer == "hub · Codex")
     #expect(content(.quiet, project: nil).footer == "Codex")
     #expect(content(.quiet, agent: nil).footer == "hub")
     #expect(content(.quiet, project: nil, agent: nil).footer == nil)
+    #expect(content(.quiet).title == "Fix the index")
+    #expect(content(.quiet, thread: thread(title: "")).title == "Untitled")
   }
 
   // MARK: actions

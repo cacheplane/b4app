@@ -142,6 +142,7 @@ expect_refusal() {
 }
 
 @test "decision after first 100 files: legacy succeeds with wrong D-021, full 200 files require D-240" {
+  expect_next D-021
   pr 180 200
   files 180 200 150 D-239
   # Legacy's first 100 files contain no decision, matching the observed omission.
@@ -166,7 +167,6 @@ expect_refusal() {
   pr 1 1; files 1 1 1 D-007
   expect_next D-011
 }
-@test "empty PR list succeeds with tree maximum" { expect_next D-021; }
 @test "zero-file PR succeeds" { pr 1 0; expect_next D-021; }
 @test "exactly 3000 files counted before decision selection" {
   pr 1 3000; files 1 3000 3000 D-600; expect_next D-601

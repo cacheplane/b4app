@@ -207,7 +207,7 @@ async fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn push_token_requires_an_ios_device(pool: PgPool) {
+async fn push_token_validates_fields(pool: PgPool) {
     let w = world(&pool).await;
     let (status, body) = send(
         &w.state,
@@ -219,11 +219,6 @@ async fn push_token_requires_an_ios_device(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(code(&body), "forbidden");
-}
-
-#[sqlx::test(migrations = false)]
-async fn push_token_validates_fields(pool: PgPool) {
-    let w = world(&pool).await;
     let bad = [
         ("non-hex", token_body(&"g".repeat(64), "sandbox", BUNDLE)),
         ("short", token_body(&"ab".repeat(15), "sandbox", BUNDLE)),

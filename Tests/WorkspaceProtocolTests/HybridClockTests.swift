@@ -21,21 +21,19 @@ import Testing
     #expect(a.rawValue < b.rawValue && a < b)
   }
 
-  @Test func aDeviceIdMayContainDashes() throws {
-    let hlc = try #require(HLC(rawValue: "0192e0f1a2b3-0007-01a194cf-0d12-7418-b3b5-5559dbee2441"))
+  @Test func clockTextParsesDashedDeviceIdsAndRejectsMalformedForms() throws {
+    let text = "0192e0f1a2b3-0007-01a194cf-0d12-7418-b3b5-5559dbee2441"
+    let hlc = try #require(HLC(rawValue: text))
     #expect(hlc.counter == 7)
     #expect(hlc.deviceId == "01a194cf-0d12-7418-b3b5-5559dbee2441")
-    #expect(hlc.rawValue == "0192e0f1a2b3-0007-01a194cf-0d12-7418-b3b5-5559dbee2441")
-  }
-
-  @Test func rejectsUppercaseWrongLengthAndEmptyDevice() {
-    #expect(HLC(rawValue: "0192E0F1A2B3-0000-dev") == nil)
-    #expect(HLC(rawValue: "192e0f1a2b3-0000-dev") == nil)
-    #expect(HLC(rawValue: "0192e0f1a2b3-000-dev") == nil)
-    #expect(HLC(rawValue: "0192e0f1a2b3-00000-dev") == nil)
-    #expect(HLC(rawValue: "0192e0f1a2b3-0000-") == nil)
-    #expect(HLC(rawValue: "0192e0f1a2b3-0000") == nil)
-    #expect(HLC(rawValue: "0192e0f1a2bg-0000-dev") == nil)
+    #expect(hlc.rawValue == text)
+    for invalid in [
+      "0192E0F1A2B3-0000-dev", "192e0f1a2b3-0000-dev", "0192e0f1a2b3-000-dev",
+      "0192e0f1a2b3-00000-dev", "0192e0f1a2b3-0000-", "0192e0f1a2b3-0000",
+      "0192e0f1a2bg-0000-dev",
+    ] {
+      #expect(HLC(rawValue: invalid) == nil)
+    }
   }
 
   @Test func codableAsASingleString() throws {
@@ -57,23 +55,18 @@ import Testing
     #expect(HLC(millis: 900_001, counter: 7, deviceId: "p").clamped(toWall: 600_000).millis == 600_000)
   }
 
-  @Test func nextIsMonotonicWhenTheWallStandsStillOrGoesBack() {
-    let walls = Mutex<[UInt64]>([100, 100, 90])
+  @Test func nextClockStaysMonotonicAcrossBackwardAndForwardWallChanges() {
+    let walls = Mutex<[UInt64]>([100, 100, 90, 250])
     let clock = HybridClock(deviceId: "d") { walls.withLock { $0.removeFirst() } }
     let first = clock.next()
     let second = clock.next()
     let third = clock.next()
-    #expect(first < second && second < third)
+    let fourth = clock.next()
+    #expect(first < second && second < third && third < fourth)
     #expect(first.millis == 100 && first.counter == 0)
     #expect(third.millis == 100 && third.counter == 2)
-    #expect([first, second, third].allSatisfy { $0.deviceId == "d" })
-  }
-
-  @Test func nextFollowsTheWallForward() {
-    let walls = Mutex<[UInt64]>([100, 250])
-    let clock = HybridClock(deviceId: "d") { walls.withLock { $0.removeFirst() } }
-    _ = clock.next()
-    #expect(clock.next() == HLC(millis: 250, counter: 0, deviceId: "d"))
+    #expect(fourth == HLC(millis: 250, counter: 0, deviceId: "d"))
+    #expect([first, second, third, fourth].allSatisfy { $0.deviceId == "d" })
   }
 
   @Test func theCounterRollsIntoTheNextMillisecondInsteadOfWrapping() {
@@ -84,16 +77,10 @@ import Testing
     #expect(next.millis == 101 && next.counter == 0)
   }
 
-  @Test func observeAdvancesPastARemoteClock() {
+  @Test func observingRemoteClocksAdvancesOnlyForANewerClock() {
     let clock = HybridClock(deviceId: "a") { 100 }
     let remote = HLC(millis: 500, counter: 3, deviceId: "z")
     clock.observe(remote)
-    #expect(clock.next() > remote)
-  }
-
-  @Test func observingAnOlderClockChangesNothing() {
-    let clock = HybridClock(deviceId: "a") { 100 }
-    clock.observe(HLC(millis: 500, counter: 3, deviceId: "z"))
     clock.observe(HLC(millis: 400, counter: 9, deviceId: "z"))
     #expect(clock.next() == HLC(millis: 500, counter: 4, deviceId: "a"))
   }

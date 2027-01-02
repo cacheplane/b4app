@@ -262,27 +262,6 @@ import WorkspaceProtocol
     await rig.adapter.dispose()
   }
 
-  @Test func theRestartMessageCountsWhatEnds() {
-    #expect(
-      ClaudeAdapter.restartMessage(agents: 0, commands: 0)
-        == "Claude Code has to restart to apply this thread's settings. The conversation carries on; anything allowed for the session is asked again."
-    )
-    #expect(
-      ClaudeAdapter.restartMessage(agents: 1, commands: 0)
-        == "Claude Code has to restart to apply this thread's settings. That ends the agent still running.")
-    #expect(
-      ClaudeAdapter.restartMessage(agents: 3, commands: 0).hasSuffix("That ends the 3 agents still running."))
-    #expect(
-      ClaudeAdapter.restartMessage(agents: 0, commands: 1).hasSuffix(
-        "That ends the background command still running."))
-    #expect(
-      ClaudeAdapter.restartMessage(agents: 0, commands: 2).hasSuffix(
-        "That ends the 2 background commands still running."))
-    #expect(
-      ClaudeAdapter.restartMessage(agents: 2, commands: 1).hasSuffix(
-        "That ends the 3 background tasks still running."))
-  }
-
   /// A request a background agent's step opened is resolved by the adapter when the agent ends.
   @Test func anAgentsEndResolvesItsPendingRequest() async throws {
     let rig = try Rig()

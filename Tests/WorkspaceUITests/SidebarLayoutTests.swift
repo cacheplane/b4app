@@ -79,13 +79,6 @@ import WorkspaceProtocol
       ])
   }
 
-  @Test func aReadFailureIsARowInTheTopSection() {
-    let threads = [thread("x", .failed, at: 2, read: true), thread("d", .finished, at: 1)]
-    let built = SidebarLayout.build(input(threads))
-    #expect(built.items.map(\.id) == ["row-x", "row-d"])
-    #expect(built.counts.needYou == 0)
-  }
-
   @Test func aDismissedCardIsARowWhereItsStatePutsIt() {
     let threads = [thread("a", .approve, at: 1), thread("d", .finished, at: 2)]
     let built = SidebarLayout.build(input(threads, dismissed: ["a"]))
@@ -94,13 +87,11 @@ import WorkspaceProtocol
   }
 
   @Test func theHeldFailedCardStaysACard() {
-    let threads = [thread("x", .failed, at: 1, read: true)]
-    #expect(ids(input(threads, heldCard: "x")) == ["card-x"])
-    #expect(ids(input(threads, heldCard: nil)) == ["row-x"])
-  }
-
-  @Test func theHeldCardCountsAndShowsUnderNeedYou() {
     let threads = [thread("x", .failed, at: 1, read: true), thread("d", .finished, at: 2)]
+    #expect(ids(input(threads, heldCard: "x")) == ["card-x", "gap-cards", "row-d"])
+    let released = SidebarLayout.build(input(threads))
+    #expect(released.items.map(\.id) == ["row-x", "row-d"])
+    #expect(released.counts.needYou == 0)
     let held = input(threads, filter: .needYou, heldCard: "x")
     #expect(SidebarLayout.build(held).counts.needYou == 1)
     #expect(ids(held) == ["card-x"])
@@ -121,27 +112,19 @@ import WorkspaceProtocol
       ids(input([thread("d", .finished), thread("q", .quiet)])) == ["row-d", "gap-quiet", "row-q"])
   }
 
-  @Test func theCountsIgnoreTheFilterAndArchivedThreads() {
-    let threads = [
-      thread("a", .approve), thread("r", .reply), thread("w", .working), thread("d", .finished),
-      thread("q", .quiet), thread("old", .approve, archived: true),
-      thread("oldw", .working, archived: true),
-    ]
-    let expected = SidebarLayout.Counts(needYou: 2, working: 1, finished: 1)
-    #expect(SidebarLayout.build(input(threads)).counts == expected)
-    #expect(SidebarLayout.build(input(threads, showArchived: true, filter: .working)).counts == expected)
-    #expect(expected[.needYou] == 2 && expected[.working] == 1 && expected[.finished] == 1)
-  }
-
   @Test func aFilterShowsOnlyItsThreads() {
     let threads = [
       thread("a", .approve, at: 3), thread("r", .reply, at: 2), thread("w", .working),
       thread("d", .finished), thread("q", .quiet),
+      thread("old", .approve, archived: true), thread("oldw", .working, archived: true),
     ]
     #expect(ids(input(threads, filter: .working)) == ["row-w"])
     #expect(ids(input(threads, filter: .finished)) == ["row-d"])
     #expect(ids(input(threads, filter: .needYou)) == ["card-a", "card-r"])
     #expect(ids(input(threads, filter: .needYou, dismissed: ["r"])) == ["card-a", "gap-cards", "row-r"])
+    let expected = SidebarLayout.Counts(needYou: 2, working: 1, finished: 1)
+    #expect(SidebarLayout.build(input(threads)).counts == expected)
+    #expect(SidebarLayout.build(input(threads, showArchived: true, filter: .working)).counts == expected)
   }
 
   @Test func aFilterWithNothingToShowSaysSo() {
@@ -171,15 +154,10 @@ import WorkspaceProtocol
     // With nothing above, the archived block has no gap and is not an empty list.
     #expect(
       ids(input([thread("old", .quiet, archived: true)], showArchived: true)) == ["row-old"])
-  }
-
-  /// Cards followed only by the archived block: one 24 pt gap before it, and no 8 pt gap after the
-  /// cards.
-  @Test func cardsThenOnlyArchivedRowsHaveOneGap() {
-    let threads = [thread("a", .approve, at: 5), thread("old", .quiet, at: 1, archived: true)]
-    let built = SidebarLayout.build(input(threads, showArchived: true))
-    #expect(built.items.map(\.id) == ["card-a", "gap-archived", "row-old"])
-    #expect(built.items[1] == .gap(id: "gap-archived", height: 24))
+    #expect(
+      ids(input([thread("a", .approve), threads[1]], showArchived: true)) == [
+        "card-a", "gap-archived", "row-old1",
+      ])
   }
 
   @Test func thePhonesGapsAreItsOwn() {

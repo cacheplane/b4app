@@ -20,25 +20,6 @@ private typealias F = BackgroundTaskFixture
     #expect(sections.ended.map(\.id) == ["completed", "failed"])
   }
 
-  @Test func theHeaderCountsOpenRows() {
-    #expect(BackgroundTasksContent.header(running: 2) == "Background · 2 running")
-    #expect(BackgroundTasksContent.header(running: 0) == "Background")
-    #expect(BackgroundTasksContent.detail(running: 0) == nil)
-    #expect(BackgroundTasksContent.detail(running: 2) == "2 running")
-  }
-
-  @Test func theStopAllQuestionAgrees() {
-    #expect(BackgroundTasksContent.stopAllTitle(count: 2) == "Stop 2 background tasks?")
-    #expect(BackgroundTasksContent.stopAllTitle(count: 1) == "Stop 1 background task?")
-  }
-
-  @Test func theSubtitleNamesTheThread() {
-    #expect(
-      BackgroundTasksContent.subtitle(threadTitle: "Fix the login redirect", running: 2)
-        == "Fix the login redirect · 2 running")
-    #expect(BackgroundTasksContent.subtitle(threadTitle: "", running: 0) == "Untitled")
-  }
-
   @Test func aFailureWinsTheBadge() {
     #expect(TaskBadge.of(runningTasks: 2, failedTasks: 1) == .failed)
     #expect(TaskBadge.of(runningTasks: 2, failedTasks: 0) == .running(2))

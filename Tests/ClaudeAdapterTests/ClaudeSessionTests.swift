@@ -160,15 +160,6 @@ func values(of flag: String, in argv: [String]) -> [String] {
     await rig.adapter.dispose()
   }
 
-  @Test func aSettingsFileThatDisablesBypassOmitsTheFlag() async throws {
-    let rig = try Rig()
-    try rig.disableBypass()
-    _ = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
-    let argv = try #require(try rig.launches().first)
-    #expect(!argv.contains("--allow-dangerously-skip-permissions"))
-    await rig.adapter.dispose()
-  }
-
   /// The rig's environment reaches the policy: its CLAUDE_CONFIG_DIR is the folder read.
   @Test func theRigsConfigDirSettingsReachThePolicy() async throws {
     let rig = try Rig()
@@ -177,16 +168,6 @@ func values(of flag: String, in argv: [String]) -> [String] {
       toFile: "/" + config + "/settings.json", atomically: true, encoding: .utf8)
     _ = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
     let argv = try #require(try rig.launches().first)
-    #expect(!argv.contains("--allow-dangerously-skip-permissions"))
-    await rig.adapter.dispose()
-  }
-
-  @Test func readingCommandsDoesNotPassTheFlag() async throws {
-    let rig = try Rig()
-    _ = try await rig.adapter.readCommands()
-    let read = try #require(try rig.logLines().first { $0["commandRead"] != nil })
-    let argv = read["commandRead"]?.arrayValue?.compactMap(\.stringValue) ?? []
-    #expect(!argv.isEmpty)
     #expect(!argv.contains("--allow-dangerously-skip-permissions"))
     await rig.adapter.dispose()
   }
@@ -707,6 +688,8 @@ func values(of flag: String, in argv: [String]) -> [String] {
       try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue }
         == ["acceptEdits", "plan"])
     #expect(try rig.launches().count == 1)
+    #expect(try rig.controls("apply_flag_settings").isEmpty)
+    #expect(try rig.controls("list_permission_rules").isEmpty)
     await rig.adapter.dispose()
   }
 
@@ -798,6 +781,8 @@ func values(of flag: String, in argv: [String]) -> [String] {
     try rig.disableBypass()
     let ref = try await rig.adapter.createSession(
       NewSessionInput(workingDirectory: rig.workDir, permission: "acceptEdits"))
+    let argv = try #require(try rig.launches().first)
+    #expect(!argv.contains("--allow-dangerously-skip-permissions"))
     try await rig.completedTurn(ref, "hello", permission: "acceptEdits")
     let refused = await #expect(throws: WorkspaceError.self) {
       _ = try await rig.turn(ref, "hello again", permission: "bypassPermissions")
@@ -1044,16 +1029,6 @@ func values(of flag: String, in argv: [String]) -> [String] {
     await rig.adapter.dispose()
   }
 
-  @Test func aSessionWithNoFoldersSendsNothing() async throws {
-    let rig = try Rig()
-    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
-    try await rig.completedTurn(ref, "hello")
-    try await rig.completedTurn(ref, "hello again")
-    #expect(try rig.controls("apply_flag_settings").isEmpty)
-    #expect(try rig.controls("list_permission_rules").isEmpty)
-    await rig.adapter.dispose()
-  }
-
   /// The confirmation compares resolved paths: a symlinked, slash-trailed folder is the folder Claude Code lists.
   @Test func confirmationComparesResolvedPaths() async throws {
     let rig = try Rig(environment: ["FAKE_CLAUDE_RESOLVE_DIRECTORIES": "1"])
@@ -1162,6 +1137,10 @@ func values(of flag: String, in argv: [String]) -> [String] {
   @Test func readsCommandsWithoutSendingAMessage() async throws {
     let rig = try Rig()
     let commands = try await rig.adapter.readCommands()
+    let read = try #require(try rig.logLines().first { $0["commandRead"] != nil })
+    let argv = read["commandRead"]?.arrayValue?.compactMap(\.stringValue) ?? []
+    #expect(!argv.isEmpty)
+    #expect(!argv.contains("--allow-dangerously-skip-permissions"))
     #expect(commands.map(\.name) == ["context", "compact", "superpowers:brainstorming"])
     // One launch, and no user message.
     #expect(try rig.logLines().filter { $0["commandRead"] != nil }.count == 1)

@@ -50,17 +50,14 @@ import WorkspaceProtocol
     await adapter.dispose()
   }
 
-  @Test func itemStartedOpensNone() {
-    let events = translate("item/started", item: asyncItem("item_a"))
-    #expect(!events.contains { $0.kind == .runtimeRequestOpened })
-  }
-
-  @Test func aPlainMessageOpensNone() {
+  @Test func onlyCompletedMessagesWithQuestionsCanOpenARequest() {
     let plain: JSONValue = ["id": "item_p", "type": "agentMessage", "text": "Done.", "phase": "final_answer"]
     #expect(!translate("item/completed", item: plain).contains { $0.kind == .runtimeRequestOpened })
     var empty = asyncItem("item_e").objectValue!
     empty["questions"] = []
     #expect(!translate("item/completed", item: .object(empty)).contains { $0.kind == .runtimeRequestOpened })
+    let events = translate("item/started", item: asyncItem("item_a"))
+    #expect(!events.contains { $0.kind == .runtimeRequestOpened })
   }
 
   @Test func theCompletedItemComesFirst() {

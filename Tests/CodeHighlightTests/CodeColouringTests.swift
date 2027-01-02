@@ -32,14 +32,14 @@ struct CodeColouringTests {
   }
 
   /// A change to an earlier line recolours from there: the comment it opened no longer runs on.
-  @Test func anEarlierChangeRecoloursFromThere() {
+  @Test(arguments: [true, false]) func anEarlierChangeRecoloursFromThere(open: Bool) {
     let colouring = CodeColouring(language: .swift)
     let first = "x /* a\nb */ let y\nlet z"
-    #expect(shown(first, colouring.lines(of: first))[1] == ["b */:comment", "let:keyword"])
+    #expect(shown(first, colouring.lines(of: first, open: open))[1] == ["b */:comment", "let:keyword"])
     let second = "x // a\nb */ let y\nlet z"
-    let lines = colouring.lines(of: second)
+    let lines = colouring.lines(of: second, open: open)
     #expect(shown(second, lines)[1] == ["let:keyword"])
-    #expect(lines == CodeColouring(language: .swift).lines(of: second))
+    #expect(lines == CodeColouring(language: .swift).lines(of: second, open: open))
   }
 
   @Test func aTrailingNewlineEndsTheLastLine() {
@@ -78,15 +78,6 @@ struct CodeColouringTests {
     #expect(colouring.tokenizedLines == before + 1)
     #expect(lines == CodeColouring(language: .swift).lines(of: code))
     #expect(shown(code, lines)[1] == ["let:keyword", "2:number"])
-  }
-
-  /// An open fence whose earlier text changes still colours from the change, as a closed one does.
-  @Test func anOpenFenceRecoloursFromAnEarlierChange() {
-    let colouring = CodeColouring(language: .swift)
-    _ = colouring.lines(of: "x /* a\nb */ let y\nlet z", open: true)
-    let code = "x // a\nb */ let y\nlet z"
-    let lines = colouring.lines(of: code, open: true)
-    #expect(shown(code, lines) == [["// a:comment"], ["let:keyword"], []])
   }
 
   /// A line longer than `CodeColouring.lineLimit` bytes is drawn plain, and the line after it starts from

@@ -34,6 +34,7 @@ private let names = corpus().map(\.name)
       while index < scalars.count {
         let end = min(index + Int.random(in: 1...6, using: &rng), scalars.count)
         parser.push(String(String.UnicodeScalarView(scalars[index..<end])))
+        _ = parser.document
         index = end
       }
       parser.finish()
@@ -54,14 +55,6 @@ private let names = corpus().map(\.name)
     #expect(characterByCharacter.document == expected)
     // One "\r" before the "\n" ends the line; the other is trailing whitespace of the line "a\r".
     #expect(outline(expected) == "p \"a\\nb\"")
-  }
-
-  @Test(arguments: names) func oneCharacterAtATimeEndsInTheSameDocument(name: String) throws {
-    let text = try corpusText(name)
-    var parser = MarkdownParser()
-    for character in text { parser.push(String(character)) }
-    parser.finish()
-    #expect(parser.document == MarkdownParser.parse(text))
   }
 
   @Test(arguments: names) func seededRandomSplitsEndInTheSameDocument(name: String) throws {
@@ -88,6 +81,8 @@ private let names = corpus().map(\.name)
       #expect(once.document == stepped.document, "\(name) prefix \(prefix.count)")
       if once.document != stepped.document { return }
     }
+    stepped.finish()
+    #expect(stepped.document == MarkdownParser.parse(text))
   }
 
   @Test(arguments: names) func aCommittedBlockNeverChanges(name: String) throws {

@@ -123,22 +123,6 @@
       await model.disconnect()
     }
 
-    /// The only one goes, and the next to come starts at its top.
-    @Test func theOnlyRequestGoes() async throws {
-      let store = Store([Self.approval("a", Self.long)])
-      let (model, screen) = try await Self.host(store)
-      defer { screen.close() }
-      try await screen.until("it scrolls") { (screen.scrollView?.end ?? 0) > 100 }
-      try screen.scroll(by: try #require(screen.scrollView).end)
-      try await screen.until("at the end") { screen.scrollView?.end == screen.scrollView?.offset }
-      store.requests = []
-      try await screen.until("gone") { screen.frame("runtime-requests") == nil }
-      store.requests = [Self.approval("b", Self.long)]
-      try await screen.until("the next") { screen.frame("runtime-requests") != nil }
-      #expect(screen.scrollView?.offset == 0)
-      await model.disconnect()
-    }
-
     /// The one scroll of a phone with the real cards. The owner is at a question's Send answer when an approval
     /// comes over it, and it goes in the same update or still waits. What the edge would cut then, the approval or,
     /// where that is short, the question, is seen from its top, and nothing under the same point answers.

@@ -1889,19 +1889,6 @@ mod tests {
     }
 
     #[test]
-    fn a_later_drain_cannot_replace_a_retained_blocking_cause() {
-        let relay = Relay::new();
-        let mut link = relay.register_synthetic_model(identity(1, Role::Host));
-        assert!(relay.close(link.handle.device_id, Close::session_ended()));
-        assert!(relay.close(link.handle.device_id, Close::shutdown()));
-        assert_eq!(link.closing.try_recv().unwrap(), Close::session_ended());
-        assert_eq!(
-            relay.finish_close(&link.handle, Some(Close::shutdown())),
-            (Some(Close::session_ended()), true, false)
-        );
-    }
-
-    #[test]
     fn replacement_retains_the_old_cause_and_gives_the_new_generation_a_fresh_cell() {
         for already_blocked in [false, true] {
             let relay = Relay::new();

@@ -155,6 +155,9 @@ private struct TemporaryHome {
     #expect(fixture.exists(fixture.local.appendingPathComponent("pg/PG_VERSION")))
     #expect(result.calls.bootOuts == 1)
     #expect(result.calls.reads.map(\.lastPathComponent) == ["b4app"])
+    let second = try await run(fixture)
+    #expect(!second.moved)
+    #expect(second.calls.bootOuts == 0)
   }
 
   @Test(arguments: ["http://127.0.0.1:8080", "http://[::1]:8080/", "http://LOCALHOST:9000"])
@@ -189,24 +192,18 @@ private struct TemporaryHome {
     #expect(result.calls.reads.isEmpty)
   }
 
-  @Test func anEmptyTargetDoesNotBlockTheMove() async throws {
-    let fixture = try TemporaryHome(local: true)
-    defer { fixture.remove() }
-    let result = try await run(fixture)
-    #expect(result.moved)
-    #expect(!fixture.exists(fixture.legacy))
-    #expect(fixture.exists(fixture.local.appendingPathComponent("pg/PG_VERSION")))
-    #expect(fixture.asides.isEmpty)
-  }
-
-  @Test func aTargetWithOnlyEmptyLogsDoesNotBlockTheMoveAndLeavesNothingBehind() async throws {
+  @Test(arguments: [false, true]) func anEmptyTargetWithOrWithoutLogsAllowsTheMove(
+    withLogs: Bool
+  ) async throws {
     // What the CLI launcher or an early Coordinator.start leaves: logs/ and a zero-byte log file.
     let fixture = try TemporaryHome(local: true)
     defer { fixture.remove() }
-    let logs = fixture.local.appendingPathComponent("logs")
-    try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
-    FileManager.default.createFile(
-      atPath: logs.appendingPathComponent("coordinator.stdout.log").path, contents: nil)
+    if withLogs {
+      let logs = fixture.local.appendingPathComponent("logs")
+      try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+      FileManager.default.createFile(
+        atPath: logs.appendingPathComponent("coordinator.stdout.log").path, contents: nil)
+    }
     let result = try await run(fixture)
     #expect(result.moved)
     #expect(!fixture.exists(fixture.legacy))
@@ -319,16 +316,6 @@ private struct TemporaryHome {
     #expect(calls.bootOuts == 1)
   }
 
-  @Test func movingTwiceMovesOnce() async throws {
-    let fixture = try TemporaryHome()
-    defer { fixture.remove() }
-    let first = try await run(fixture)
-    let second = try await run(fixture)
-    #expect(first.moved)
-    #expect(!second.moved)
-    #expect(second.calls.bootOuts == 0)
-  }
-
   // MARK: - The owner's secrets (copied, never moved)
 
   private let ref = SecretRef(rawValue: "secret:hub-token")!
@@ -336,6 +323,8 @@ private struct TemporaryHome {
   @Test func copiesASecretAndLeavesTheLegacyItem() async throws {
     let legacy = MemorySecretStore()
     let store = MemorySecretStore()
+    #expect(try await LegacyAdoption.copySecret(ref, from: legacy, to: store) == .missing)
+    #expect(try await store.read(ref) == nil)
     try await legacy.put(ref, value: "tok-very-secret")
     #expect(try await LegacyAdoption.copySecret(ref, from: legacy, to: store) == .copied)
     #expect(try await store.read(ref) == "tok-very-secret")
@@ -351,12 +340,6 @@ private struct TemporaryHome {
     #expect(try await LegacyAdoption.copySecret(ref, from: legacy, to: store) == .alreadyThere)
     #expect(try await store.read(ref) == "already-here")
     #expect(try await legacy.read(ref) == "tok-old")
-  }
-
-  @Test func aMissingLegacyItemIsNotAnError() async throws {
-    let store = MemorySecretStore()
-    #expect(try await LegacyAdoption.copySecret(ref, from: MemorySecretStore(), to: store) == .missing)
-    #expect(try await store.read(ref) == nil)
   }
 
   @Test func aFailedCopyThrowsAndKeepsTheLegacyItem() async throws {

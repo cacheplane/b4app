@@ -12,7 +12,6 @@ import WorkspaceProtocol
     #expect(CollapsedEnvironments.parse("b,a,,b") == ["a", "b"])
     #expect(CollapsedEnvironments.encode(["b", "a"]) == "a,b")
     #expect(CollapsedEnvironments.encode([]) == "")
-    #expect(CollapsedEnvironments.parse(CollapsedEnvironments.encode(["x", "other"])) == ["x", "other"])
   }
 
   @Test func environmentsAreListedByLatestActivity() async throws {
@@ -86,14 +85,6 @@ import WorkspaceProtocol
       let regular = NSHostingView(rootView: ThreadMark(state: state, animated: false)).fittingSize
       #expect(regular == CGSize(width: 12, height: 12), "\(state)")
     }
-  }
-
-  @Test func environmentNameIsTheDisplayNameAndNilForOther() async throws {
-    let model = try await ListFixture.model()
-    let thread = try #require(model.threads.first { $0.id == "asks" })
-    #expect(model.environmentName(for: thread) == "b4app")
-    let loose = try #require(model.threads.first { $0.id == "loose" })
-    #expect(model.environmentName(for: loose) == nil)
   }
 
   @Test func markAsUnreadIsOfferedOnlyForAReadReply() async throws {

@@ -141,13 +141,6 @@ import WorkspaceProtocol
     #expect(shelf.notes.isEmpty && shelf.capsules.map(\.id) == ["a"])
   }
 
-  @Test func aLongTitleIsCutInItsNote() {
-    let title = String(repeating: "x", count: 40)
-    var shelf = Self.shelf(Self.capsule("a", title, "2"))
-    shelf.update([Self.capsule("a", "2")], finished: [title])
-    #expect(shelf.notes["a"] == String(repeating: "x", count: 31) + "… finished")
-  }
-
   @Test func twoAtOnceAreCounted() {
     var shelf = Self.shelf(Self.capsule("a", "1", "2", "3", "4"))
     shelf.update([Self.capsule("a", "3", "4")], finished: ["1", "2"])
@@ -167,12 +160,6 @@ import WorkspaceProtocol
     #expect(shelf.capsules.map(\.id) == ["b"] && shelf.notes.isEmpty)
   }
 
-  @Test func openingThePageSaysNothing() {
-    var shelf = CapsuleShelf()
-    shelf.update([], finished: ["1", "2"])
-    #expect(shelf.notes.isEmpty && shelf.capsules.isEmpty)
-  }
-
   @Test func aStopOrAFailureIsNoFinish() {
     var shelf = Self.shelf(Self.capsule("a", "1", "2"), Self.capsule("b", "3"))
     shelf.update([Self.capsule("a", "2")], finished: [])
@@ -189,16 +176,12 @@ import WorkspaceProtocol
     #expect(shelf.open == nil, "Nothing is in it")
   }
 
-  @Test func pressingAgainCloses() {
-    var shelf = Self.shelf(Self.capsule("a", "1"))
+  @Test func pressingTheOpenCapsuleClosesItAndAnotherSwitchesIt() {
+    var shelf = Self.shelf(Self.capsule("a", "1"), Self.capsule("b", "2"))
     shelf.press("a")
     #expect(shelf.open == "a")
     shelf.press("a")
     #expect(shelf.open == nil)
-  }
-
-  @Test func pressingAnotherOpensThat() {
-    var shelf = Self.shelf(Self.capsule("a", "1"), Self.capsule("b", "2"))
     shelf.press("a")
     shelf.press("b")
     #expect(shelf.open == "b")

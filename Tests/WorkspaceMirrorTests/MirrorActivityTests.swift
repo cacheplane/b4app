@@ -201,7 +201,9 @@ private struct PlanCase: Decodable {
     #expect(message.touchedThreadIds.isEmpty && message.touchedItems.count == 1)
   }
 
-  @Test func activityMatchesTheSharedFixture() throws {
+  /// The same computation `ActivityQueryTests` checks the Postgres query against, so both stores agree
+  /// value for value, not only on bands.
+  @Test func activityMatchesTheFixtureValueForValue() throws {
     let fixture = try AttentionFixture.load()
     let store = try fixture.store()
     let threads = try store.threads(includeArchived: true, connectionId: nil, query: nil)
@@ -214,13 +216,6 @@ private struct PlanCase: Decodable {
     #expect(
       Attention.ordered(threads).map(\.id) == fixtureStateOrder(fixture.expected.order, threads: threads))
     for thread in threads { #expect(try store.thread(id: thread.id)?.activity == thread.activity) }
-  }
-
-  /// The same computation `ActivityQueryTests` checks the Postgres query against, so both stores agree
-  /// value for value, not only on bands.
-  @Test func activityMatchesTheFixtureValueForValue() throws {
-    let fixture = try AttentionFixture.load()
-    let store = try fixture.store()
     let turns = try fixture.turns.map { try $0.decode(Turn.self) }
     let requests = try fixture.runtimeRequests.map { try $0.decode(RuntimeRequest.self) }
     let tasks = try fixture.backgroundTasks.map { try $0.decode(BackgroundTask.self) }
@@ -242,6 +237,9 @@ private struct PlanCase: Decodable {
         lastActivityAt: stamps.max()!)
       #expect(try store.thread(id: thread.id)?.activity == expected, "\(thread.id)")
     }
+    let count = fixture.expected.bands.values.filter { $0 == "needsInput" || $0 == "unread" }.count
+    #expect(try store.needsYouCount() == count)
+    #expect(try MirrorStore.inMemory().needsYouCount() == 0)
   }
 
   @Test func tasksAreCountedAndNeverChangeAState() throws {

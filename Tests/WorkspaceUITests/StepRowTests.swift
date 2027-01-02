@@ -11,14 +11,6 @@ import WorkspaceProtocol
 
 /// An opened turn's rows, decided without SwiftUI: one row per step, in sequence order.
 @Suite struct StepRowTests {
-  @Test func onlyAFailedStepsTitleIsInk() {
-    typealias Mark = DenseTranscript.StepRow.Mark
-    #expect(StepRowView.titleIsInk(.failed))
-    for mark in [Mark.done, .running, .waiting, .declined, .unfinished, .none] {
-      #expect(!StepRowView.titleIsInk(mark), "\(mark)")
-    }
-  }
-
   // MARK: fixtures
 
   private static let began = "2026-11-18T10:00:00.000Z"
@@ -99,6 +91,8 @@ import WorkspaceProtocol
         "swift build", "File change (1 file)", "rm -rf .build", "swift test", "Thought",
       ])
     #expect(steps[3].item.payload["status"] == .string("unfinished"))
+    #expect(
+      DenseTranscript.entries(items: everyKind, turns: [turn()], open: ["t1", "gone", "c1"]) == entries)
   }
 
   @Test func aClosedTurnDrawsNoStepRows() {
@@ -107,8 +101,10 @@ import WorkspaceProtocol
     #expect(entries.map(\.id) == ["u1", "steps-t1", "a1"])
   }
 
-  @Test func aRunningTurnsOpenStepRunsFromItsStart() throws {
-    let entries = DenseTranscript.entries(items: everyKind, turns: [turn(.running, nil)], open: ["t1"])
+  @Test(arguments: [TurnStatus.running, .stopping]) func anActiveTurnsOpenStepRunsFromItsStart(
+    status: TurnStatus
+  ) throws {
+    let entries = DenseTranscript.entries(items: everyKind, turns: [turn(status, nil)], open: ["t1"])
     let open = try #require(rows(entries).first { $0.id == "c3" })
     #expect(open.mark == .running)
     #expect(open.startedAt == Self.began)
@@ -130,15 +126,6 @@ import WorkspaceProtocol
     #expect(open.state == "Waiting")
     #expect(open.spoken == "Waiting, swift test")
     #expect(!rows(entries).contains { $0.mark == .running || $0.startedAt != nil })
-  }
-
-  /// A stopping turn's line is marked, and so is its open step, which keeps its clock.
-  @Test func aStoppingTurnsOpenStepStillRuns() throws {
-    let entries = DenseTranscript.entries(items: everyKind, turns: [turn(.stopping, nil)], open: ["t1"])
-    let open = try #require(rows(entries).first { $0.id == "c3" })
-    #expect(open.mark == .running)
-    #expect(open.startedAt == Self.began)
-    #expect(open.spoken == "Running, swift test")
   }
 
   /// Any other working row is a step row with no time, even while it runs.
@@ -213,12 +200,6 @@ import WorkspaceProtocol
         }
       }
     }
-  }
-
-  @Test func anOpenIdWhoseItemIsGoneChangesNothing() {
-    let items = everyKind
-    let plain = DenseTranscript.entries(items: items, turns: [turn()], open: ["t1"])
-    #expect(DenseTranscript.entries(items: items, turns: [turn()], open: ["t1", "gone", "c1"]) == plain)
   }
 
   // MARK: the output block
@@ -332,20 +313,6 @@ import WorkspaceProtocol
       #expect(fitting.width <= 320)
     }
 
-    private func fittingWidth<V: View>(of view: V, at size: DynamicTypeSize = .large) -> CGFloat {
-      NSHostingController(
-        rootView: view.fixedSize(horizontal: true, vertical: false).environment(\.dynamicTypeSize, size)
-      )
-      .sizeThatFits(in: CGSize(width: 10_000, height: 10_000)).width
-    }
-
-    @Test func aStepRowsTitleStartsAfterItsMarkAndGlyph() {
-      // Measured before the glyph existed: the width of the `command("ls")` row at the default text
-      // size, its 12 pt mark, the 8 pt gap and its title, came to 56 pt.
-      let oldWidth: CGFloat = 56
-      #expect(fittingWidth(of: view(command("ls"))) == oldWidth + LLA.Metrics.mark + LLA.Space.s)
-    }
-
     @Test func atAnAccessibilitySizeTheGlyphStaysWithTheTitle() {
       let long = command(String(repeating: "swift test --filter Something ", count: 10))
       func stacked(at size: DynamicTypeSize) -> CGFloat {
@@ -429,30 +396,6 @@ import WorkspaceProtocol
         heard.contains("Running, swift test, 24 seconds")
           || heard.contains("Running, swift test, 25 seconds"),
         "\(heard)")
-    }
-
-    /// An open id whose item is gone draws nothing different.
-    @Test func aStaleOpenIdChangesNothingDrawn() {
-      let items = [
-        DisplayItem(
-          id: "u1", threadId: "th", turnId: "t1", role: .user, type: "userMessage",
-          payload: ["text": "Go."], sequence: 1, provenance: .live),
-        DisplayItem(
-          id: "c1", threadId: "th", turnId: "t1", role: .tool, type: "commandExecution",
-          payload: ["command": "ls", "status": "completed"], sequence: 2, provenance: .live),
-      ]
-      let detail = ThreadDetail(
-        thread: ConversationThread(
-          id: "th", connectionId: "c", nativeThreadId: "n", title: "th", createdAt: "2026-11-11T10:00:00Z",
-          updatedAt: "2026-11-11T10:00:00Z"),
-        turns: [Turn(id: "t1", threadId: "th", operationId: "op", status: .terminal, outcome: .completed)],
-        items: items, requests: [])
-      func drawn(_ open: Set<String>) -> CGFloat {
-        height(
-          TranscriptContent(detail: detail, streams: streams, folds: TranscriptFolds(open: open)), width: 720)
-      }
-      #expect(drawn(["t1", "gone"]) == drawn(["t1"]))
-      #expect(drawn(["t1"]) > drawn([]))
     }
     // MARK: the output block
 

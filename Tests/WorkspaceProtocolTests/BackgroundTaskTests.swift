@@ -71,13 +71,6 @@ import Testing
     #expect(code(.nan) == nil)
   }
 
-  @Test func threadActivityCountsDefaultToZero() throws {
-    let json = #"{"pendingRequests":0,"lastActivityAt":"2026-12-14T00:00:00Z"}"#
-    let activity = try JSONCoding.decoder.decode(ThreadActivity.self, from: Data(json.utf8))
-    #expect(activity.runningTasks == 0)
-    #expect(activity.failedTasks == 0)
-  }
-
   @Test func threadReadResultDecodesWithoutBackgroundTasks() throws {
     let thread = ConversationThread(id: "th", connectionId: "c", nativeThreadId: "n")
     let old = ThreadRead.Result(thread: thread, turns: [], items: [], requests: [])

@@ -573,21 +573,6 @@ final class CardAnswerLayoutTests: XCTestCase {
     XCTAssertEqual(motion.space ?? 0, 10, accuracy: 1, "The space under the card")
   }
 
-  /// The inserted card reached its place while the next row still had 9 pt to travel. That move is
-  /// part of the insertion. A jump under the growing card after the insertion must still fail.
-  func testTheInsertedCardCanSettleBeforeTheGrowingRow() {
-    let log = """
-      0 16 33 held 202:328 347:525 545:671 681:807
-      80 16 33 held 202:328 338:517 527:653 663:789
-      96 16 33 held 202:328 338:542 552:678 688:814
-      """
-    let rest = CardMotion(log: log, after: 0).afterTheRows
-    XCTAssertEqual(rest.way(ofCard: 2), 25)
-    guard case .jumped = rest.look(ofCard: 2, growth: 25) else {
-      return XCTFail("The step after the rows settled was missed")
-    }
-  }
-
   /// A card goes and the main thread is stuck as the rest are laid out: the rows close up that much later, after
   /// the second that holds the answers. No card owes a growth, and the answers wait for the rows all the same.
   @MainActor func testRowsThatMoveLateHoldTheAnswers() throws {

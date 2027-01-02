@@ -37,6 +37,9 @@ struct ScriptTests {
     #expect(end("EOF", .shell, from: open) == .start)
     let quoted = end("cat <<'EOF'", .shell)
     #expect(roles("hello $X", .shell, from: quoted) == ["hello $X:string"])
+    let crlf = end("cat <<EOF\r", .shell)
+    #expect(crlf != .start)
+    #expect(end("EOF\r", .shell, from: crlf) == .start)
   }
 
   @Test func pythonBasics() {
@@ -61,13 +64,6 @@ struct ScriptTests {
     #expect(roles("- on: true", .yaml) == ["on:type", "true:number"])
     #expect(roles("plain: some words", .yaml) == ["plain:type"])
     #expect(roles("---", .yaml) == [])
-  }
-
-  /// With Windows line endings each line keeps its `\r`; the heredoc's word still ends it.
-  @Test func aHeredocClosesOnACRLFLine() {
-    let open = end("cat <<EOF\r", .shell)
-    #expect(open != .start)
-    #expect(end("EOF\r", .shell, from: open) == .start)
   }
 
   /// `<<` followed by a number is a shift, not a heredoc.

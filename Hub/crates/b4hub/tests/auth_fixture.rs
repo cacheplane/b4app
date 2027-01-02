@@ -59,20 +59,9 @@ fn round_trips<T: DeserializeOwned + Serialize>(name: &str) -> T {
 }
 
 #[test]
-fn config_matches_the_hub_type() {
-    let config: AuthConfigResponse = round_trips("config");
-    assert_eq!(config.passkeys.rp_id, "local.b4.run");
-    assert_eq!(config.signup, Signup::Open);
-}
-
-#[test]
-fn passkey_begin_matches_the_hub_type() {
+fn passkey_ceremony_examples_match_the_hub_types() {
     let begun: PasskeyBeginResponse = round_trips("passkeyBegin");
     assert!(begun.registration.is_some());
-}
-
-#[test]
-fn passkey_finish_variants_match_the_hub_type() {
     let assertion: PasskeyFinishRequest = round_trips("passkeyFinishAssertion");
     assert!(assertion.assertion.is_some() && assertion.attestation.is_none());
     assert!(assertion.device.device_id.is_some());
@@ -102,20 +91,18 @@ fn auth_session_matches_the_hub_type() {
         example("me")["userId"].as_str().unwrap(),
         "the session and `me` name the same user"
     );
-}
-
-#[test]
-fn profile_request_matches_the_hub_type() {
-    let request: ProfileRequest = round_trips("profileRequest");
-    assert_eq!(request.full_name, "Brian Love");
+    round_trips::<ProfileRequest>("profileRequest");
 }
 
 #[test]
 fn add_passkey_matches_the_hub_types() {
+    let config: AuthConfigResponse = round_trips("config");
+    assert_eq!(config.passkeys.rp_id, "local.b4.run");
+    assert_eq!(config.signup, Signup::Open);
     let begun: AddPasskeyBeginResponse = round_trips("addPasskeyBegin");
     assert_eq!(
         serde_json::to_value(&begun.registration).unwrap()["publicKey"]["rp"]["id"],
-        "local.b4.run"
+        config.passkeys.rp_id
     );
     let finish: AddPasskeyFinishRequest = round_trips("addPasskeyFinish");
     serde_json::from_value::<RegisterPublicKeyCredential>(finish.attestation)
@@ -258,34 +245,6 @@ fn same_shape(path: &str, real: &Value, example: &Value) {
             None => assert!(real.is_empty(), "{path} is empty in the example"),
         },
         (real, example) => assert_eq!(kind(real), kind(example), "type at {path}"),
-    }
-}
-
-#[test]
-fn shape_rejects_null_in_place_of_a_required_value() {
-    assert!(
-        std::panic::catch_unwind(|| same_shape("token", &Value::Null, &json!("token"))).is_err()
-    );
-}
-
-#[test]
-fn shape_rejects_an_empty_array_in_place_of_a_nonempty_example() {
-    assert!(
-        std::panic::catch_unwind(|| same_shape("items", &json!([]), &json!([{"id": "x"}])))
-            .is_err()
-    );
-}
-
-#[test]
-fn shape_accepts_only_a_string_or_null_for_the_nullable_timestamps() {
-    for path in ["identity.lastUsedAt", "me.usage.recountedAt"] {
-        let at = json!("2026-11-01T12:00:00Z");
-        same_shape(path, &at, &Value::Null);
-        same_shape(path, &Value::Null, &at);
-        assert!(
-            std::panic::catch_unwind(|| same_shape(path, &json!(42), &Value::Null)).is_err(),
-            "{path}"
-        );
     }
 }
 

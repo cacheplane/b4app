@@ -715,39 +715,5 @@
       #expect(heard.filter { $0.contains("npm run dev") }.count == 1, "\(heard)")
       await model.disconnect()
     }
-
-    /// With B4APP_SNAPSHOT_DIR: an approval opening and a turn ending, drawn along the way.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] != nil))
-    func capturesOfMotion() async throws {
-      let directory = try #require(ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"])
-      for (name, moments) in [("asks", [0.03, 0.08, 0.14, 0.22, 0.5]), ("ends", [0.3, 0.56, 0.62, 0.7, 1])] {
-        let transport = ScriptedTransport()
-        let items = Self.long + F.working + (name == "ends" ? [F.says("reply", "All done now.")] : [])
-        let model = try await model([F.ended(.completed, "t0"), F.turn()], items, transport: transport)
-        let screen = HostedScreen(
-          Live(model: model).background(LLA.Color.bg), size: CGSize(width: 560, height: 420))
-        defer { screen.close() }
-        try await screen.until("the card") { screen.has("card-doing") }
-        try await Task.sleep(for: .milliseconds(300))
-        let host = screen.window.host
-        let pictures = try moments.map { _ in
-          try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        }
-        if name == "asks" { try ask(model, transport, items) } else { try end(model, transport) }
-        let start = Date.now
-        for (moment, picture) in zip(moments, pictures) {
-          while Date.now.timeIntervalSince(start) < moment {
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(3))
-          }
-          host.cacheDisplay(in: host.bounds, to: picture)
-        }
-        for (index, picture) in pictures.enumerated() {
-          let data = try #require(picture.representation(using: .png, properties: [:]))
-          try data.write(to: URL(filePath: "\(directory)/motion-\(name)-\(index).png"))
-        }
-        await model.disconnect()
-      }
-    }
   }
 #endif

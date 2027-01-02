@@ -31,10 +31,6 @@ import Testing
     #expect(TranscriptEnd.intent(from: end, to: geometry(height: 2_400, top: 1_520)) == .unchanged)
     let back = geometry(height: 2_000, top: 600)
     #expect(TranscriptEnd.intent(from: back, to: geometry(height: 2_000, top: 900)) == .unchanged)
-  }
-
-  /// A layout pass that resizes the content moves the view with it; the reader did not scroll.
-  @Test func aLayoutPassThatMovesTheViewIsNotReading() {
     let before = geometry(height: 2_000, top: 1_200)
     #expect(TranscriptEnd.intent(from: before, to: geometry(height: 1_900, top: 1_100)) == .unchanged)
   }

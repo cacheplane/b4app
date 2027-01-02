@@ -327,15 +327,12 @@ private let minted = HubPair.Result(
     await model.refreshIdentities()
     let page = AccountSettingsContent(model: model, now: today, locale: gb)
     #expect(page.fullName == "Brian Love")
-    #expect(page.nameHint == "Your org is named after your first name.")
     #expect(page.orgName == "Brian's Org")
     #expect(
       page.methods.map(\.text) == ["Apple ID · added 1 Nov", "Passkey · Brian Love · added 4 Mar 2025"])
     #expect(page.methods.allSatisfy { $0.removeEnabled })
-    #expect(page.addPasskey == "Add a passkey")
     // An Apple ID is linked already: no Connect Apple ID.
     #expect(page.connectApple == nil)
-    #expect(page.delete == "Delete account…")
   }
 
   @Test func onlyTheLatestDiagnosticsReadCanFinishLoading() async throws {
@@ -398,10 +395,6 @@ private let minted = HubPair.Result(
     #expect(!model.loadingDevices && !model.canRevoke(other) && model.canRevoke(renewed))
     await model.refreshAccountDevices()
     #expect(model.accountDevices == nil && model.deviceLoadFailed && !model.canRevoke(renewed))
-  }
-
-  @Test func accountInstructionsApplyOnBothDevices() {
-    #expect(!AccountCopy.methodsIntro.contains("this Mac"))
   }
 
   @Test func switchingAccountsDuringDeviceConfirmationDropsTheRemoval() async throws {

@@ -22,14 +22,11 @@ import WorkspaceProtocol
   }
 
   @Test(arguments: [
-    (0, "0:00"), (59, "0:59"), (724, "12:04"), (3_599, "59:59"), (3_600, "1:00:00"), (90_061, "25:01:01"),
+    (-30, "0:00"), (0, "0:00"), (59, "0:59"), (724, "12:04"), (3_599, "59:59"), (3_600, "1:00:00"),
+    (90_061, "25:01:01"),
   ])
   func theTimeIsMinutesThenHours(_ seconds: Int, _ text: String) {
     #expect(model(startedAgo: seconds).time(now: now) == text)
-  }
-
-  @Test func aStartAheadOfThisClockReadsZero() {
-    #expect(model(startedAgo: -30).time(now: now) == "0:00")
   }
 
   @Test func anEndedRowHasNoTime() {
@@ -70,15 +67,6 @@ import WorkspaceProtocol
     #expect(model().outcomeIsDanger == false)
   }
 
-  @Test func theEndedLineCarriesTheExitCodeWhenKnown() {
-    let withCode = model(
-      status: "failed", details: ["v": 1, "command": "x", "exitCode": 1], startedAgo: 600, endedAgo: 180)
-    #expect(withCode.endedLine(now: now) == "exit 1 · 3 min. ago")
-    #expect(model(status: "failed", endedAgo: 180).endedLine(now: now) == "3 min. ago")
-    #expect(model(status: "failed", endedAgo: 10).endedLine(now: now) == "just now")
-    #expect(model().endedLine(now: now) == nil)
-  }
-
   /// The parts the ended line is made of, so a tile too narrow for one line puts each on its own.
   @Test func theEndedLinesPartsAreTheExitCodeThenTheTime() {
     let withCode = model(
@@ -86,6 +74,8 @@ import WorkspaceProtocol
     #expect(withCode.endedParts(now: now) == ["exit 1", "3 min. ago"])
     #expect(model(status: "failed", endedAgo: 180).endedParts(now: now) == ["3 min. ago"])
     #expect(model().endedParts(now: now).isEmpty)
+    #expect(BackgroundTaskTileModel.relative(stamp(59), now: now) == "just now")
+    #expect(BackgroundTaskTileModel.relative(nil, now: now) == "")
   }
 
   @Test func theCommandFallsBackToTheTitleThenAName() {
@@ -93,9 +83,6 @@ import WorkspaceProtocol
     #expect(model(title: "", details: ["v": 1]).command == "Background task")
     #expect(model(title: "  \n ", details: ["v": 1]).command == "Background task")
     #expect(model().command == "npm run dev")
-  }
-
-  @Test func aLongCommandIsKeptWhole() {
     let long = String(repeating: "a", count: 4_000)
     #expect(model(details: ["v": 1, "command": .string(long)]).command.count == 4_000)
   }
@@ -133,11 +120,6 @@ import WorkspaceProtocol
     }
   }
 
-  @Test func aMonitorHasItsCaption() {
-    #expect(model(details: ["v": 1, "monitor": true]).caption == "Monitor")
-    #expect(model().caption == nil)
-  }
-
   @Test func theSpokenLabel() {
     let running = model(
       details: ["v": 1, "command": "npm run dev", "url": "http://localhost:5173"], startedAgo: 724)
@@ -148,10 +130,5 @@ import WorkspaceProtocol
       status: "failed", details: ["v": 1, "command": "npm run dev", "exitCode": 1], startedAgo: 600,
       endedAgo: 180)
     #expect(failed.spokenLabel(now: now) == "npm run dev, failed, exit code 1, ended 3 min. ago")
-  }
-
-  @Test func relativeSaysJustNowUnderAMinute() {
-    #expect(BackgroundTaskTileModel.relative(stamp(59), now: now) == "just now")
-    #expect(BackgroundTaskTileModel.relative(nil, now: now) == "")
   }
 }

@@ -115,30 +115,10 @@ private nonisolated func edited(
   func threadDetailFitsTheMinimumWindow(_ variant: Variant) async throws {
     let model = try await openedModel(variant)
     let controller = NSHostingController(rootView: ThreadsView(model: model))
-    let atZero = controller.sizeThatFits(in: .zero)
-    let atDetailWidth = controller.sizeThatFits(in: CGSize(width: Self.detailWidth, height: 0))
-    #expect(
-      atZero.height <= Self.availableHeight,
-      "\(variant): minimum height \(atZero.height) at zero width exceeds the window's \(Self.availableHeight)"
-    )
-    #expect(
-      atDetailWidth.height <= Self.availableHeight,
-      "\(variant): minimum height \(atDetailWidth.height) at \(Self.detailWidth) wide exceeds \(Self.availableHeight)"
-    )
-    await model.disconnect()
-  }
-
-  /// Beside the open right panel the detail keeps `WindowColumns.middleFloor` (480 pt) of width, and
-  /// must still fit the window's height there.
-  @Test(arguments: try variants())
-  func threadDetailFitsBesideTheOpenPanel(_ variant: Variant) async throws {
-    let model = try await openedModel(variant)
-    let controller = NSHostingController(rootView: ThreadsView(model: model))
-    let width = WindowColumns.middleFloor
-    let height = controller.sizeThatFits(in: CGSize(width: width, height: 0)).height
-    #expect(
-      height <= Self.availableHeight,
-      "\(variant): minimum height \(height) at \(width) wide exceeds \(Self.availableHeight)")
+    for width in [0, Self.detailWidth, WindowColumns.middleFloor] {
+      let height = controller.sizeThatFits(in: CGSize(width: width, height: 0)).height
+      #expect(height <= Self.availableHeight, "\(variant) at \(width) wide needs \(height) points")
+    }
     await model.disconnect()
   }
 

@@ -15,6 +15,9 @@ import Testing
     focus.rest(after: focus.interaction)
     #expect(!focus.isFocused)
     #expect(!focus.waits)
+    focus.wake()
+    #expect(focus.isFocused)
+    #expect(focus.waits)
   }
 
   @Test func aLaterInteractionVoidsAnEarlierRest() {
@@ -25,14 +28,6 @@ import Testing
     #expect(focus.isFocused)
     focus.rest(after: focus.interaction)
     #expect(!focus.isFocused)
-  }
-
-  @Test func wakingBringsARestedStripBack() {
-    var focus = TabStripFocus()
-    focus.rest(after: focus.interaction)
-    focus.wake()
-    #expect(focus.isFocused)
-    #expect(focus.waits)
   }
 
   @Test func neverRestsUnderAFinger() {
@@ -110,6 +105,8 @@ import Testing
     let swipe = read([(-12, 3), (-40, 90)])
     #expect(swipe.moves == [false, false])
     #expect(!swipe.lift)
+    #expect(read([(9, -11)]).moves == [true])
+    #expect(read([(11, -9), (11, -200)]).moves == [false, false])
   }
 
   /// What puts a new thread's keyboard away: a drag down, past the slop, more down than sideways.
@@ -124,10 +121,5 @@ import Testing
     #expect(down([(0, -11), (0, 90)]) == [false, false])
     #expect(down([(12, 5), (12, 90)]) == [false, false])
     #expect(down([(-12, 11), (-12, 90)]) == [false, false])
-  }
-
-  @Test func theFirstMovePastTheSlopDecides() {
-    #expect(read([(9, -11)]).moves == [true])
-    #expect(read([(11, -9), (11, -200)]).moves == [false, false])
   }
 }

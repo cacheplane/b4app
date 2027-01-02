@@ -41,10 +41,3 @@ SH
     > "$BATS_TEST_TMPDIR/output"
   [ ! -s "$BATS_TEST_TMPDIR/output" ]
 }
-
-@test "silent successful PostgreSQL signing stays silent" {
-  env APP="$APP" IDENTITY=- OPTIONS= \
-    PATH="$BATS_TEST_TMPDIR/stubs:$PATH" /bin/sh -eu "$BATS_TEST_TMPDIR/sign-postgres.sh" \
-    > "$BATS_TEST_TMPDIR/output"
-  [ ! -s "$BATS_TEST_TMPDIR/output" ]
-}

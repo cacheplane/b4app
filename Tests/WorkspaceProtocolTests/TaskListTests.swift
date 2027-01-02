@@ -12,27 +12,18 @@ import Testing
     #expect(TaskList.status(nil) == .pending)
   }
 
-  @Test func thePayloadRoundTrips() {
+  @Test(arguments: [false, true]) func thePayloadRoundTrips(explained: Bool) {
     let list = TaskList(
       steps: [.init(text: "Read", status: .completed), .init(text: "Write", status: .inProgress)],
-      explanation: "Why")
+      explanation: explained ? "Why" : nil)
     #expect(TaskList(payload: list.payload) == list)
     #expect(list.payload["status"]?.stringValue == "completed")
     #expect(list.payload["type"]?.stringValue == "taskList")
     #expect(list.completedCount == 1)
-  }
-
-  @Test func aListWithNoExplanationStoresNone() {
-    let list = TaskList(steps: [.init(text: "Read", status: .pending)])
-    #expect(list.payload["explanation"] == nil)
-    #expect(TaskList(payload: list.payload) == list)
+    #expect(list.payload["explanation"]?.stringValue == list.explanation)
   }
 
   @Test func anotherItemIsNotAList() {
     #expect(TaskList(payload: ["type": "toolUse", "steps": []]) == nil)
-  }
-
-  @Test func theIdNamesTheTurn() {
-    #expect(TaskList.nativeItemId(turn: "t1") == "tasks:t1")
   }
 }

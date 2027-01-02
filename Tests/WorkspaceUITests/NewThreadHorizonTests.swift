@@ -26,6 +26,10 @@
     @Test func itSitsLowAndClearOfTheWords() {
       #expect(Self.top(height: 900, contentBottom: 520) == 675)
       #expect(Self.top(height: 700, contentBottom: 520) == 544)
+      #expect(HorizonPlace.capsules(height: 900, contentBottom: 520) == 675)
+      #expect(HorizonPlace.capsules(height: 700, contentBottom: 520) == 544)
+      #expect(HorizonPlace.capsules(height: 603, contentBottom: 540) == nil)
+      #expect(HorizonPlace.capsules(height: 900, contentBottom: nil) == nil)
     }
 
     @Test func itGoesWhereThereIsNoRoom() {
@@ -40,14 +44,6 @@
       #expect(Self.top(height: 780, contentBottom: 465) == 585)
       #expect(Self.top(height: 340, contentBottom: 245) == 269)
       #expect(Self.top(height: 300, contentBottom: 245) == nil)
-    }
-
-    /// They go by the room alone: with no light they are still there.
-    @Test func theCapsulesGoWhereTheCurveWould() {
-      #expect(HorizonPlace.capsules(height: 900, contentBottom: 520) == 675)
-      #expect(HorizonPlace.capsules(height: 700, contentBottom: 520) == 544)
-      #expect(HorizonPlace.capsules(height: 603, contentBottom: 540) == nil)
-      #expect(HorizonPlace.capsules(height: 900, contentBottom: nil) == nil)
     }
 
     @Test func itIsNotDrawnWhereItWouldBeInTheWay() {

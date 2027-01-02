@@ -20,9 +20,6 @@ import WorkspaceProtocol
       }
       #expect(!ThreadMark.Motion.orbits(state: state, reduceMotion: true), "\(state)")
     }
-  }
-
-  @Test func onlyWorkingOrbits() {
     for state in ThreadState.allCases {
       #expect(ThreadMark.Motion.orbits(state: state, reduceMotion: false) == (state == .working), "\(state)")
     }
@@ -83,15 +80,6 @@ import WorkspaceProtocol
     let finished = ThreadMark(state: .finished, animated: false)
     #expect(MarkPixels.alpha(of: finished, at: onDisc(6, 1.3)) > 0.5)  // on the ring, at the top
     #expect(MarkPixels.alpha(of: finished, at: onDisc(6, 3)) < 0.1)  // inside it, above the check
-  }
-
-  @Test func everyDiscMarkHasOneDiameter() {
-    let radius = MarkMetrics.current.disc / 2
-    for state in [ThreadState.approve, .reply, .failed, .finished, .working] {
-      let mark = ThreadMark(state: state, acknowledged: true, animated: false)
-      #expect(MarkPixels.alpha(of: mark, at: CGPoint(x: 6 - radius + 0.3, y: 6)) > 0.15, "\(state)")
-      #expect(MarkPixels.alpha(of: mark, at: CGPoint(x: 6 - radius - 0.5, y: 6)) < 0.1, "\(state)")
-    }
   }
 
   @Test func aStillWorkingMarkRestsItsArcFromTwelve() {

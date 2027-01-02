@@ -48,41 +48,24 @@ import WorkspaceSync
     await model.disconnect()
   }
 
-  @Test func requested_thread_opens_at_once_when_ready() async throws {
+  @Test(arguments: [false, true]) func openingWhenReadyPushesOnlyTheRequestedPage(
+    background: Bool
+  ) async throws {
     let transport = try mirroredTransport()
     let model = WorkspaceModel(transportProvider: { transport })
     model.connect()
     try #require(await model.settledLink() == .ready, "\(model.linkMessage ?? "no message")")
     #expect(model.selectedThreadId == nil)
 
-    model.requestOpenThread("thread-1")
+    if background {
+      model.requestOpenThread("thread-1", background: true)
+    } else {
+      model.requestOpenThread("thread-1")
+    }
     try await waitUntil("detail") { model.detail?.thread.id == "thread-1" }
     try await waitUntil("open completed") { model.pendingThreadOpen == nil }
     #expect(model.selectedThreadId == "thread-1")
-    await model.disconnect()
-  }
-
-  @Test func a_task_notification_opens_the_thread_with_its_background_page() async throws {
-    let transport = try mirroredTransport()
-    let model = WorkspaceModel(transportProvider: { transport })
-    model.connect()
-    try #require(await model.settledLink() == .ready)
-    model.requestOpenThread("thread-1", background: true)
-    try await waitUntil("detail") { model.detail?.thread.id == "thread-1" }
-    try await waitUntil("open completed") { model.pendingThreadOpen == nil }
-    #expect(model.backgroundPage == "thread-1")
-    await model.disconnect()
-  }
-
-  @Test func an_ordinary_open_pushes_no_page() async throws {
-    let transport = try mirroredTransport()
-    let model = WorkspaceModel(transportProvider: { transport })
-    model.connect()
-    try #require(await model.settledLink() == .ready)
-    model.requestOpenThread("thread-1")
-    try await waitUntil("detail") { model.detail?.thread.id == "thread-1" }
-    try await waitUntil("open completed") { model.pendingThreadOpen == nil }
-    #expect(model.backgroundPage == nil)
+    #expect(model.backgroundPage == (background ? "thread-1" : nil))
     await model.disconnect()
   }
 

@@ -55,14 +55,11 @@ lib() {
   [ "$output" = 01 ]
 }
 
-@test "collect_apns_vars with the flag off resolves nothing" {
+@test "collect_apns_vars only resolves enabled secrets and gives the three ARNs as --var flags" {
   run lib 'INCLUDE_APNS_SECRETS=0\n' 'collect_apns_vars 0; echo "${#apns_vars[@]}"'
   [ "$status" -eq 0 ]
   [ "$output" = 0 ]
   not_logged 'secretsmanager'
-}
-
-@test "collect_apns_vars with the flag on gives the three ARNs as --var flags" {
   run lib 'INCLUDE_APNS_SECRETS=1\n' 'collect_apns_vars 1; printf "%s\n" "${apns_vars[@]}"'
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | grep -c '^--var$')" -eq 3 ]
