@@ -45,9 +45,11 @@ test('only approved pinned public registry locks qualify for image preparation',
   const lock = JSON.parse(source.get('package-lock.json'))
   assert.equal(approvedLock(manifest, lock), false) // superseded CLI
   const cli = lock.packages['node_modules/@b4run/cli']
-  cli.resolved = cli.resolved.replace(cli.version, '0.15.18')
-  manifest.dependencies['@b4run/cli'] = lock.packages[''].dependencies['@b4run/cli'] = cli.version = '0.15.18'
-  assert.equal(approvedLock(manifest, lock), true)
+  for (const version of ['0.15.18', '0.15.19', '0.15.20']) {
+    cli.resolved = cli.resolved.replace(cli.version, version)
+    manifest.dependencies['@b4run/cli'] = lock.packages[''].dependencies['@b4run/cli'] = cli.version = version
+    assert.equal(approvedLock(manifest, lock), true, version)
+  }
   for (const changes of [{ resolved: 'https://registry.npmjs.org.invalid/package.tgz' },
     { link: true }, { integrity: 'bad' }, { name: 'other' }, { dependencies: { bad: 'file:../local' } }]) {
     const changed = structuredClone(lock)

@@ -25,7 +25,7 @@ A project can qualify for backup while remaining ineligible for deployment.
   Keep it within 1,000 files, 2 MiB per file and 8 MiB total. Local runtime
   output, `.env`, `.git` and `node_modules` stay out of the snapshot.
 - For an automatic preview use a private package, exact runtime pins,
-  B4 CLI 0.15.18 or 0.15.19, the reviewed private authentication and
+  B4 CLI 0.15.18, 0.15.19 or 0.15.20, the reviewed private authentication and
   thread access modules, and up to 32 static TypeScript agent routes.
   The operator checks the actual generated graphs and approved build.
   A local readiness result cannot authorize a deployment.

@@ -1,9 +1,9 @@
 {
   "status": "PUBLISHED_NPM",
   "package": "@b4run/sdk",
-  "version": "0.15.19",
-  "tarballSha256": "46cf883488e659fcce1abee75a8b8bfcd2591ce6a01791655d89b5d2cfc63e13",
-  "tarballBytes": 225869,
+  "version": "0.15.20",
+  "tarballSha256": "bb8592636b0afd56a38be3bcf4b6771ea08e458b84a98d3aa533d8e54f7e1b04",
+  "tarballBytes": 226239,
   "files": [
     {
       "path": "package/dist/agent-protocol.schema.json",
@@ -16,11 +16,11 @@
       "sha256": "37fb22423bcfd5eeee951f99f5365f4374d8ae85cc25950f8f308a70c3647248"
     }
   ],
-  "packSourceCommit": "d2f9bdd35b982a3cf7c8fa9bcc941115e0e2f814",
-  "sourceTree": "4510a83515558e6f0ef5abe2bcc03f8ad2493ce4",
-  "buildEvidence": "The npm archive matches the SHA-256, SHA-512, size and npm integrity in the v0.15.19 release manifest. Both imported files match the published SDK members.",
-  "command": "npm pack @b4run/sdk@0.15.19 --ignore-scripts --registry=https://registry.npmjs.org",
+  "packSourceCommit": "013b0166f9587cd03844c37688f10d5b0a2aa6c0",
+  "sourceTree": "4499f32a6533122e99321d64fbf8f95b9f6b5d83",
+  "buildEvidence": "The npm archive matches the SHA-256, SHA-512, size and npm integrity in the v0.15.20 release manifest. Both imported files match the published SDK members.",
+  "command": "npm pack @b4run/sdk@0.15.20 --ignore-scripts --registry=https://registry.npmjs.org",
   "limits": "Package identity and fixture provenance only. Runtime, live provider and device qualification require separate evidence.",
-  "npmIntegrity": "sha512-0teuLQEKbZLDvtVQ9/0WwK63Xs0n8qJZrTGAwti217U7UKiy2vZNV/9wh3tuNkajMqGRALSjRSExVETqx3qurQ==",
-  "tarballUrl": "https://registry.npmjs.org/@b4run/sdk/-/sdk-0.15.19.tgz"
+  "npmIntegrity": "sha512-E7CFmf2XEL8o9eIqolwY94dtQ++sQ3yQvE0uMEOCaZ8YV/qQOYUzA275LFpA+ZpCip8s9dqRVLveP9C3o8AlLg==",
+  "tarballUrl": "https://registry.npmjs.org/@b4run/sdk/-/sdk-0.15.20.tgz"
 }

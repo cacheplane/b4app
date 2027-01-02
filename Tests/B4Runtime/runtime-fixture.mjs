@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { LLMock } from '@copilotkit/aimock';
 import { parseEvents } from './sse.mjs';
 
@@ -117,6 +118,15 @@ export async function startRuntimeFixture({ parentDirectory = tmpdir(), artifact
     await mock.start();
     fixture.mockStarted = true;
     fixture.modelURL = mock.url;
+    // Production start consumes the tool manifests generated before launch.
+    await promisify(execFile)(process.execPath, [cli, 'typegen'], {
+      cwd: root, signal, timeout: 30_000,
+      env: {
+        PATH: dirname(process.execPath), TMPDIR: tmpdir(),
+        B4_TELEMETRY_DISABLED: '1',
+        OPENAI_BASE_URL: new URL(`${mock.url}/v1`).href,
+      },
+    });
     await fixture.start();
     return fixture;
   } catch (error) {
@@ -148,6 +158,7 @@ class RuntimeFixture {
         PATH: `${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
         TMPDIR: tmpdir(),
         OPENAI_API_KEY: 'fixture-only-not-a-real-key',
+        B4_TELEMETRY_DISABLED: '1',
         OPENAI_BASE_URL: endpoint.href,
         B4APP_FIXTURE_TOOL_LOG: join(this.root, 'tool-calls.jsonl'),
       },
