@@ -261,6 +261,24 @@ struct ComposerKeyTests {
         })
     }
 
+    /// Lays the window out until ten passes in a row have measured nothing, so that a measure that comes late is
+    /// counted for what caused it. False when that has not come in 30 s.
+    private func rest(
+      _ window: SnapshotWindow<some View>, _ coordinator: ComposerTextView.Coordinator
+    ) async -> Bool {
+      var last = coordinator.measured
+      var passes = 0
+      let end = ContinuousClock.now + .seconds(30)
+      while passes < 10, ContinuousClock.now < end {
+        window.host.layoutSubtreeIfNeeded()
+        try? await Task.sleep(for: .milliseconds(20))
+        let now = coordinator.measured
+        passes = now == last ? passes + 1 : 0
+        last = now
+      }
+      return passes >= 10
+    }
+
     /// c2: how often one key lays the whole draft out. The spec allows once; the budget holds what a key costs today.
     @Test(arguments: [1_024, 16_384], [false, true])
     func aKeyMeasuresTheDraftWithinItsBudget(_ size: Int, _ lines: Bool) async throws {
@@ -272,17 +290,21 @@ struct ComposerKeyTests {
       let textView = try #require(editor(in: window.host))
       let coordinator = try #require(textView.delegate as? ComposerTextView.Coordinator)
       try #require(textView.string.count == size)
+      var rested = await rest(window, coordinator)
       let atFirst = coordinator.measured.calls
       var keys: [Int] = []
       var characters: [Int] = []
       for _ in 1...4 {
         let before = coordinator.measured
         textView.insertText("b", replacementRange: textView.selectedRange())
-        await settle(window)
+        let still = await rest(window, coordinator)
+        rested = rested && still
         keys.append(coordinator.measured.calls - before.calls)
         characters.append(coordinator.measured.characters - before.characters)
       }
-      printCounts("c2 key \(size) lines \(lines): \(keys) measures of \(characters) characters")
+      let doubt = rested ? "" : "not judged (the field did not rest), "
+      printCounts("c2 key \(size) lines \(lines): \(doubt)\(keys) measures of \(characters) characters")
+      #expect(rested, "the field did not rest")
       #expect(atFirst > 0)
       let whole = keys.enumerated().map { $0.element * (size + $0.offset + 1) }
       #expect(characters == whole, "a measure was not of the whole draft")

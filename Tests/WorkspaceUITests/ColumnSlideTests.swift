@@ -15,14 +15,15 @@
     /// run 53259646464. The spec's c1 allows less, so both are found costs and not targets: whoever improves one
     /// lowers it.
     enum Budget {
-      /// Text widths in one slide; the spec allows 2. Measured: 6 at 10 turns, one of them at most made by a
-      /// scroll bar, and 3 at 60. How many there are depends on how many frames the Mac draws. The curve has the
-      /// text under its full width for the last 77 ms of 220 at most, and a pass takes 8 ms or more: about 11
-      /// widths, and some room for a pass that draws twice.
+      /// Text widths in one slide; the spec allows 2. Measured: 6 at 10 turns, one of them at most made by what
+      /// was read as a scroll bar, and 3 at 60. How many there are depends on how many frames the Mac draws. The
+      /// curve has the text under its full width for the last 77 ms of 220 at most, and a pass takes 8 ms or
+      /// more: about 11 widths, and some room for a pass that draws twice.
       static let widths = 16
       /// How far a held reader's row moves as the column narrows, in points; the spec allows 0.5. Measured: 24.0,
-      /// about a line of a reply, and 0.0 once the column was wide again. Both are read at rest, so how many
-      /// frames were drawn should not change them.
+      /// and 0.0 once the column was wide again. Both are read at rest, so how many frames were drawn should not
+      /// change them. It is the sum of the lines gained by every reply above the row, and in this workload (seed
+      /// 13, replies of 600 characters) that is one line. Another seed or length has another number.
       static let heldRow: CGFloat = 24
     }
 
@@ -236,8 +237,8 @@
     }
 
     /// What a scroll bar takes from the text beside the open panel at 1200 pt, whose full width is 612 pt: 0 without
-    /// one, and nil when the panel is not open. The bar cannot be kept away: in the run above it was back at the end
-    /// of one slide of four, and took 17 pt.
+    /// one, and nil when the panel is not open. Hiding the bar once does not settle it: in the run above one slide of
+    /// four ended 17 pt short, a bar's width.
     private func bar(at step: Step?) -> CGFloat? {
       guard let step, step.column == 660 else { return nil }
       return 612 - step.text
