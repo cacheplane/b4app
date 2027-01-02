@@ -2,9 +2,9 @@ import Foundation
 import WorkspaceClient
 import WorkspaceProtocol
 
-/// Counts what goes wrong while the app is used, times the opening of a thread, and keeps both, per
-/// build, in this device's preferences (`InUseReport`, whose `Faults` says what each counter means).
-/// Nothing here is sent.
+/// Counts what goes wrong while the app is used, times the opening of each thread and the turn of each
+/// message sent, and keeps it all, per build, in this device's preferences (`InUseReport`, whose `Faults`
+/// says what each counter means). Nothing here is sent.
 ///
 /// What is not yet written is held in memory and written at most once in `writeInterval`, or at once
 /// by `flush`, which the apps call as they quit or go to the background. Not observable: no view
@@ -41,6 +41,8 @@ import WorkspaceProtocol
   var opensPressed = 0
   /// The threads whose detail was published since launch.
   var threadsShown: Set<String> = []
+  /// The messages sent whose turns have not ended, oldest first.
+  var runningTurns: [RunningTurn] = []
 
   private var unsaved = InUseReport.Gathered()
   /// The one write that waits, nil while nothing is unsaved.
@@ -66,11 +68,12 @@ import WorkspaceProtocol
   // MARK: - Counting
 
   /// Takes what the last client still had to give, then follows this one. The client is held until the
-  /// next, since its counts are read from it.
+  /// next, since its counts are read from it. Another client may never bring the running turns' ends.
   func watch(_ client: WorkspaceClient) {
     collect()
     guard followed?.client !== client else { return }
     followed = (client, ClientFaults())
+    interruptTurns()
   }
 
   /// Adds what the followed client counted since last time.
@@ -89,6 +92,7 @@ import WorkspaceProtocol
   /// Every event the model applies.
   func heard(_ event: AdapterEvent) {
     eventsHeard += 1
+    turnEventHeard(event)
     switch event.kind {
     case .messageStarted, .messageCompleted, .toolStarted, .toolCompleted, .turnAcknowledged,
       .turnStateChanged, .turnFinished:
@@ -97,9 +101,12 @@ import WorkspaceProtocol
     }
   }
 
-  /// The desync loop took a signal. What the client counted for it is added too.
+  /// The desync loop took a signal. What the client counted for it is added too. An event may be lost and
+  /// the rest wait for the snapshot, so a running turn's times are not the wire's; an open's are its own
+  /// read's.
   func repairTaken() {
     collect()
+    interruptTurns()
     count { $0.repairs += 1 }
   }
 

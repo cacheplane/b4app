@@ -831,6 +831,10 @@ public final class WorkspaceModel {
     inUse = InUseRecorder(preferences: preferences)
     self.streams = streams
     streams.onEndBurst = { [inUse] in inUse.endBurst(characters: $0) }
+    streams.onShown = { [weak self] in
+      guard let self else { return }
+      self.inUse.textShown(threadId: self.detail?.thread.id)
+    }
   }
 
   /// Unarchived threads under the connection filter: approve, reply, failed, finished, working, and
@@ -2411,18 +2415,25 @@ public final class WorkspaceModel {
     }
     let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return }
+    let span = UUID().uuidString
+    inUse.sendPressed(
+      span, threadId: detail.thread.id, kind: connection(id: detail.thread.connectionId)?.kind)
     let generation = accountGeneration
     composerText = ""
     countOwnSend(in: detail.thread.id)
     sendingThreadId = detail.thread.id
     defer { if sendingThreadId == detail.thread.id { sendingThreadId = nil } }
-    let sent: Turn? = await perform {
+    let sent: TurnSend.Result? = await perform {
       try await $0.request(
         TurnSend.self,
         TurnSend.Params(
           threadId: detail.thread.id, text: text, allowRestart: allowRestart ? true : nil),
-        options: Self.mutation(timeout: .seconds(90))
-      ).turn
+        options: Self.mutation(timeout: .seconds(90)))
+    }
+    if let sent {
+      inUse.sendAccepted(span, turnId: sent.turn.id, joined: sent.itemId != nil)
+    } else {
+      inUse.sendRefused(span)
     }
     // A refusal can already have a terminal turn (for example, a stopped B4 endpoint). Keep the
     // input for deliberate recovery even when no active turn remains; never overwrite newer text.
@@ -2988,6 +2999,10 @@ public final class WorkspaceModel {
     case .messageDelta:
       // The stream is outside `detail`: a token re-evaluates only the row that reads it.
       if let itemId = event.nativeIds["itemId"], let delta = event.payload["delta"]?.stringValue {
+        // Before the append, inside which text that is not paced is shown.
+        if !delta.isEmpty {
+          inUse.deltaHeard(threadId: current.thread.id, paced: streams.pacing == .paced)
+        }
         streams.append(delta, to: itemId)
       }
       // For cost only: `detail` is unchanged, and not assigning it keeps a token from re-evaluating

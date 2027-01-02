@@ -1,10 +1,11 @@
 import Foundation
 import Testing
+import WorkspaceClient
 import WorkspaceProtocol
 
 @testable import WorkspaceUI
 
-/// Where the time of a thread's opening goes, by a clock moved by hand.
+/// Where the time of a thread's opening and of a turn goes, by a clock moved by hand.
 @Suite(.serialized) @MainActor struct InUseSpanTests {
   private let clock = TestClock()
 
@@ -15,12 +16,14 @@ import WorkspaceProtocol
   }
 
   /// A Mac model with `t1` and `t2`, `t1` open and settled, its spans on the test clock.
-  private func model(_ transport: ScriptedTransport) async throws -> WorkspaceModel {
+  private func model(
+    _ transport: ScriptedTransport, streams: MessageStreamStore = MessageStreamStore()
+  ) async throws -> WorkspaceModel {
     let threads = [thread("t1"), thread("t2")]
     for thread in threads {
       transport.setRead(ThreadRead.Result(thread: thread, turns: [], items: [], requests: []))
     }
-    let model = try await Phone.macModel(transport, threads: threads)
+    let model = try await Phone.macModel(transport, threads: threads, streams: streams)
     model.inUse.clock = clock
     model.draftSaveDelay = .seconds(600)
     model.refetchDelay = .seconds(600)
@@ -129,5 +132,262 @@ import WorkspaceProtocol
     #expect(transport.recorded(.threadRead).count > reads)
     #expect(opens(model).count == 1 && !model.inUse.isOpening)
     await model.disconnect()
+  }
+
+  // MARK: Turns
+
+  private func turns(_ model: WorkspaceModel) -> [TurnRecord] {
+    model.inUse.report().builds.last?.turns ?? []
+  }
+
+  private func event(
+    _ kind: EventKind, _ id: String, role: DisplayItemRole = .assistant
+  ) throws -> AdapterEvent {
+    let item = DisplayItem(
+      id: id, threadId: "t1", turnId: "u1", nativeItemId: "n-\(id)", role: role, type: "agentMessage",
+      payload: ["text": ""], sequence: 1, provenance: .live)
+    return AdapterEvent(
+      kind: kind, connectionId: "codex-1", threadId: "t1", turnId: "u1", nativeIds: ["itemId": "n-\(id)"],
+      payload: ["displayItem": try JSONValue(encoding: item), "delta": "Twelve words of text to show"])
+  }
+
+  private func end(_ outcome: TurnOutcome) -> AdapterEvent {
+    var turn = PhoneFixture.turn("u1", operationId: "op", status: .terminal)
+    turn.outcome = outcome
+    return PhoneFixture.turnEvent(.turnFinished, turn)
+  }
+
+  /// Sends in `t1`; the reply comes after 40 ms and names the turn `u1`.
+  private func sendGo(
+    _ model: WorkspaceModel, _ transport: ScriptedTransport, itemId: String? = nil
+  ) async throws {
+    transport.script(.turnSend, [.hold])
+    model.composerText = "Go"
+    let sending = Task { await model.send() }
+    try await waitUntil("the send is out") { transport.heldCount(.turnSend) == 1 }
+    clock.advance(by: .milliseconds(40))
+    let result = TurnSend.Result(turn: PhoneFixture.turn("u1", operationId: "op"), itemId: itemId)
+    transport.release(.turnSend, with: try reply(result))
+    await sending.value
+  }
+
+  /// A stopped turn keeps its outcome.
+  @Test func eachStageOfATurnIsSinceTheSend() async throws {
+    let transport = ScriptedTransport()
+    let ticker = ManualTicker()
+    let model = try await self.model(
+      transport, streams: MessageStreamStore(pacing: .paced, makeTicker: { ticker }))
+    try await sendGo(model, transport)
+    model.apply(try event(.messageCompleted, "mine", role: .user))  // the owner's own message
+    model.apply(
+      PhoneFixture.turnEvent(.turnStateChanged, PhoneFixture.turn("u1", operationId: "op")))
+    clock.advance(by: .milliseconds(300))
+    model.apply(try event(.messageStarted, "a"))
+    clock.advance(by: .milliseconds(20))
+    model.apply(try event(.messageDelta, "a"))
+    clock.advance(by: .milliseconds(16))
+    ticker.fire()
+    clock.advance(by: .milliseconds(100))
+    model.apply(try event(.messageDelta, "a"))
+    clock.advance(by: .milliseconds(24))
+    model.apply(end(.cancelled))
+    #expect(
+      turns(model) == [
+        TurnRecord(
+          kind: .codex, outcome: .cancelled, text: .delta, paced: true, accepted: 40_000,
+          firstEvent: 340_000, firstDelta: 360_000, firstShown: 376_000, lastDelta: 476_000,
+          ended: 500_000)
+      ])
+    await model.disconnect()
+  }
+
+  @Test func aTurnLeftMidwayHasNoLaterDeltas() async throws {
+    let transport = ScriptedTransport()
+    let model = try await self.model(transport)
+    try await sendGo(model, transport)
+    await model.openThread(id: "t2")
+    model.apply(try event(.messageStarted, "a"))
+    model.apply(try event(.messageDelta, "a"))
+    model.apply(end(.completed))
+    let turn = try #require(turns(model).first)
+    #expect(turn.firstEvent != nil && turn.ended != nil)
+    #expect(turn.firstDelta == nil && turn.lastDelta == nil && turn.text == TurnRecord.Text.none)
+    await model.disconnect()
+  }
+
+  /// A quick runtime can end the turn before the answer to the send.
+  @Test func anEndBeforeTheAcceptanceCounts() async throws {
+    let recorder = InUseRecorder(preferences: InMemoryPreferences(), clock: clock)
+    recorder.sendPressed("s1", threadId: "t1", kind: .agentProtocol)
+    recorder.heard(end(.completed))
+    clock.advance(by: .milliseconds(5))
+    recorder.sendAccepted("s1", turnId: "u1", joined: false)
+    let turn = try #require(recorder.report().builds.last?.turns.first)
+    #expect(turn.accepted == 5_000 && turn.ended == 0)
+    #expect(turn.text == .reread)  // B4 text comes by rereading
+  }
+
+  @Test func aSendThatJoinedIsTaggedAndARefusedOneIsNoTurn() async throws {
+    let transport = ScriptedTransport()
+    let model = try await self.model(transport)
+    try await sendGo(model, transport, itemId: "i-steer")
+    model.apply(end(.completed))
+    #expect(turns(model).map(\.joined) == [true])
+    transport.script(.turnSend, [.failure(WorkspaceError(.internalError, "No."))])
+    model.composerText = "Again"
+    await model.send()
+    model.apply(end(.completed))
+    #expect(turns(model).count == 1)
+    await model.disconnect()
+  }
+
+  /// Sends "Go" from the phone; the link loses the answer, and the lookup 30 s after the tap says `found`.
+  private func sendUnanswered(
+    _ transport: ScriptedTransport, lookup: (PendingSend) -> ScriptedTransport.Reply
+  ) async throws -> (model: WorkspaceModel, sent: PendingSend) {
+    transport.script(.turnSend, [PhoneFixture.notConfirmed("timeout")])
+    let model = try await PhoneFixture.model(transport, clock: clock)
+    model.inUse.clock = clock
+    model.composerText = "Go"
+    await model.send()
+    let sent = try #require(model.pendingSends["t1"])
+    try #require(sent.state == .notConfirmed)
+    transport.script(.turnLookup, [lookup(sent)])
+    clock.advance(by: .seconds(30))
+    return (model, sent)
+  }
+
+  /// The wait is the owner's: from the tap to the lookup that found the turn.
+  @Test func aRelayedSendIsTimedThroughItsLookup() async throws {
+    let (model, sent) = try await sendUnanswered(PhoneFixture.transport()) {
+      PhoneFixture.lookup(.found, PhoneFixture.turn("turn-9", operationId: $0.id))
+    }
+    try await waitUntil("found") { model.pendingSends["t1"]?.state == .accepted(turnId: "turn-9") }
+    model.apply(
+      PhoneFixture.turnEvent(
+        .turnFinished, PhoneFixture.turn("turn-9", operationId: sent.id, status: .terminal)))
+    #expect(
+      turns(model) == [
+        TurnRecord(kind: .codex, outcome: .completed, accepted: 30_000_000, ended: 30_000_000)
+      ])
+    await model.disconnect()
+  }
+
+  @Test func aSendThatDidNotReachIsNoTurn() async throws {
+    let (model, sent) = try await sendUnanswered(PhoneFixture.transport()) { _ in PhoneFixture.lookup(.none) }
+    try await waitUntil("did not reach") { model.pendingSends["t1"]?.state == .didNotReach }
+    model.apply(
+      PhoneFixture.turnEvent(
+        .turnFinished, PhoneFixture.turn("turn-9", operationId: sent.id, status: .terminal)))
+    #expect(turns(model).isEmpty && model.inUse.runningTurns.isEmpty)
+    await model.disconnect()
+  }
+
+  @Test func aStartedThreadsTurnIsTimed() async throws {
+    let transport = PhoneFixture.transport()
+    transport.set(environments: [PhoneFixture.environment])
+    let model = try await PhoneFixture.model(transport, clock: clock, open: nil)
+    model.inUse.clock = clock
+    transport.script(.threadStart, [.hold])
+    let starting = Task {
+      await model.startThread(environmentId: "p1", connectionId: "c1", folder: nil, text: "Go")
+    }
+    try await waitUntil("starting") { transport.heldCount(.threadStart) == 1 }
+    let sent = try #require(model.pendingSends.values.first)
+    let thread = PhoneFixture.thread(sent.threadId)
+    transport.setRead(ThreadRead.Result(thread: thread, turns: [], items: [], requests: []))
+    clock.advance(by: .milliseconds(40))
+    transport.release(.threadStart, with: Phone.started(thread, sent.id))  // names the turn `turn-1`
+    _ = await starting.value
+    model.apply(
+      PhoneFixture.turnEvent(
+        .turnFinished,
+        PhoneFixture.turn("turn-1", in: thread.id, operationId: sent.id, status: .terminal)))
+    #expect(
+      turns(model) == [TurnRecord(kind: .codex, outcome: .completed, accepted: 40_000, ended: 40_000)])
+    await model.disconnect()
+  }
+
+  @Test func aRelayedSendRefusedIsNotTimed() async throws {
+    let transport = PhoneFixture.transport()
+    transport.script(.turnSend, [.failure(WorkspaceError(.rateLimited, "Too many messages."))])
+    let model = try await PhoneFixture.model(transport, clock: clock)
+    model.composerText = "Go"
+    await model.send()
+    try #require(model.pendingSends["t1"]?.state.isUnsettled == false)
+    #expect(model.inUse.runningTurns.isEmpty)
+    await model.disconnect()
+  }
+
+  // MARK: The recorder alone
+
+  private func bareRecorder() -> InUseRecorder {
+    InUseRecorder(preferences: InMemoryPreferences(), clock: clock)
+  }
+
+  /// The end of turn `u<n>` of thread `t<n>`.
+  private func end(of number: Int) -> AdapterEvent {
+    PhoneFixture.turnEvent(
+      .turnFinished,
+      PhoneFixture.turn("u\(number)", in: "t\(number)", operationId: "op", status: .terminal))
+  }
+
+  @Test func atMostTwentyTurnsRun() {
+    let recorder = bareRecorder()
+    for number in 1...21 {
+      recorder.sendPressed("s\(number)", threadId: "t\(number)", kind: .codex)
+      recorder.sendAccepted("s\(number)", turnId: "u\(number)", joined: false)
+      clock.advance(by: .milliseconds(1))
+    }
+    for number in 1...21 { recorder.heard(end(of: number)) }
+    // The first would have ended after 21 ms: it was dropped.
+    let ended = (recorder.report().builds.last?.turns ?? []).compactMap(\.ended)
+    #expect(ended == (1...20).reversed().map { $0 * 1_000 })
+  }
+
+  /// A send that joined shares its turn with the one that made it.
+  @Test func twoSendsOfOneTurnBothEnd() {
+    let recorder = bareRecorder()
+    for (key, joined) in [("s1", false), ("s2", true)] {
+      recorder.sendPressed(key, threadId: "t1", kind: .codex)
+      recorder.sendAccepted(key, turnId: "u1", joined: joined)
+    }
+    recorder.heard(end(of: 1))
+    let turns = recorder.report().builds.last?.turns ?? []
+    #expect(turns.map(\.joined) == [false, true] && turns.allSatisfy { $0.outcome == .completed })
+  }
+
+  @Test func anotherClientInterruptsTheRunningTurns() {
+    let recorder = bareRecorder()
+    recorder.sendPressed("s1", threadId: "t1", kind: .codex)
+    recorder.sendAccepted("s1", turnId: "u1", joined: false)
+    recorder.watch(WorkspaceClient(transport: ScriptedTransport()))
+    recorder.heard(end(of: 1))
+    #expect(recorder.report().builds.last?.turns.map(\.interrupted) == [true])
+  }
+
+  /// A turn's times are not the wire's after a gap. An open's are its own read's.
+  @Test func aRepairInterruptsTheRunningTurn() {
+    let recorder = bareRecorder()
+    recorder.sendPressed("s1", threadId: "t1", kind: .codex)
+    recorder.sendAccepted("s1", turnId: "u1", joined: false)
+    let mark = recorder.openPressed(threadId: "t2")
+    recorder.repairTaken()
+    recorder.heard(end(of: 1))
+    recorder.openPublished(mark, items: 0, prepared: false)
+    while recorder.loopWaited() {}
+    let build = recorder.report().builds.last
+    #expect(build?.turns.map(\.interrupted) == [true])
+    #expect(build?.opens.map(\.interrupted) == [false])
+  }
+
+  @Test func aTurnLeftBehindIsInterrupted() {
+    let recorder = bareRecorder()
+    recorder.sendPressed("s1", threadId: "t1", kind: .codex)
+    recorder.sendAccepted("s1", turnId: "u1", joined: false)
+    recorder.isSeen = false
+    recorder.isSeen = true
+    recorder.heard(end(of: 1))
+    #expect(recorder.report().builds.last?.turns.map(\.interrupted) == [true])
   }
 }
