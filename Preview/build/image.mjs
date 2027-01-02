@@ -22,7 +22,7 @@ export function approvedLock(manifest, lock) {
       Object.keys(manifest.scripts ?? {}).some(k => /^(pre|post)?(install|prepare|publish)$/.test(k)) ||
       lock?.lockfileVersion !== 3 || !root || root.workspaces !== undefined || root.hasInstallScript !== undefined ||
       root.name !== manifest.name || root.version !== manifest.version ||
-      !['0.15.18', '0.15.19'].includes(manifest.dependencies?.['@b4run/cli'])) return false
+      !['0.15.18', '0.15.19', '0.15.20'].includes(manifest.dependencies?.['@b4run/cli'])) return false
   for (const name of runtime) {
     const entry = packages['node_modules/' + name]
     if (!entry || (entry.name ?? name) !== name || manifest.dependencies[name] !== entry.version) return false

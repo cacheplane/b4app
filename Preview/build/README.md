@@ -26,7 +26,7 @@ Pass the captured image ID to the worker as B4_PREVIEW_BUILD_IMAGE. The default
 socket is /var/run/docker.sock. Prepare one private image per approved pair
 of package.json and package-lock.json and assign it to its own worker. Keep
 dependency descriptors and the local build cache private. The standalone
-ESM project must be private. Pin `@b4run/cli` to 0.15.18 or 0.15.19 and
+ESM project must be private. Pin `@b4run/cli` to 0.15.18, 0.15.19 or 0.15.20 and
 declare exact versions of `@b4run/sdk`, `@b4run/langchain` and
 `@langchain/langgraph-sdk`. Each runtime version must match the installed
 package in the v3 lock. The lock needs public registry archives
