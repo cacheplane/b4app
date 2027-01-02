@@ -59,7 +59,7 @@ The first run to compile this step, [53245783256](https://github.com/cacheplane/
 
 The measuring run above compiled this step and was red in the "Swift package tests" job, by the findings and by step 12's test. That job took 37 minutes of its 45. Its "App builds" job (164935683539) built the iPhone's app for the Simulator and the Mac's, both in Debug, and passed the macOS smoke tests. The iOS layout tests had not finished when this was written.
 
-The branch's own run, 53255814529 on `bdf0c71b`, passed its "App builds" job (164923835339) too. Its Swift tests, which are at the thresholds from before the measuring run, and its iOS layout tests had not finished.
+The branch's own run, 53255814529 on `bdf0c71b`, passed its "App builds" job (164923835339) too. Its Swift tests, at the thresholds from before the measuring run, then finished red by the same findings and printed a second set of counts, on another hosted Mac: every count held by a test is the same as in the measuring run (6 and 3 widths, 1 in both controls, 24.0 pt and 0.0 pt for the held row, 10 and 5 measures a key, 0 measures in 51 reveals, 3 splits a key). Only the number of columns a slide drew differs (8 for 7 at 60 turns, 31 for 22 and 12 for 11 in the controls), which is why the widths are held by a bound. Its iOS layout tests had not finished.
 
 The green run, on this branch with the thresholds as they are now: **Not yet run.**
 
