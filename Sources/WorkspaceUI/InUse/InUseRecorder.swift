@@ -26,6 +26,8 @@ import WorkspaceProtocol
   /// noted on the last one mean nothing on this.
   var clock: any Clock<Duration> {
     didSet {
+      // A copy: the compiler opens a local's type for `reader`, and not a stored property's.
+      let clock = clock
       elapsed = Self.reader(clock)
       minute = LastMinute()
       turnEndedAt = nil
