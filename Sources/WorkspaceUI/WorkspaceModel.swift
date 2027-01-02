@@ -1295,8 +1295,6 @@ public final class WorkspaceModel {
     tabsHaveThreads = true
     let filterBefore = connectionFilter
     connections = snapshot.connections
-    // Progress from before the snapshot may never see its closing event.
-    checks = [:]
     let listedThreadIds = Set(snapshot.threads.filter { $0.userDeletedAt == nil }.map(\.id))
     for id in Set(threads.map(\.id)).union(requestTargetRevisions.keys) where !listedThreadIds.contains(id) {
       requestTargetRevisions[id, default: 0] += 1
@@ -2829,6 +2827,8 @@ public final class WorkspaceModel {
     case .connectionChanged:
       if inSnapshot { break }
       noteCheck(event)
+      // One thread's process that exited (Claude) says a status that its connection never had.
+      if event.nativeIds["threadId"] == nil { note(.connection(event), at: sequence) }
       // A change made elsewhere (a rename, a new key) carries the whole connection.
       if let connection = try? event.payload["connection"]?.decode(Connection.self) { merge(connection) }
       // A connection this client has not seen (added by the CLI or another window): refetch.
@@ -2836,12 +2836,7 @@ public final class WorkspaceModel {
         Task { try? await refreshSnapshot() }
       }
       if let index = connections.firstIndex(where: { $0.id == event.connectionId }) {
-        if let status = event.payload["status"]?.stringValue.flatMap(ConnectionStatus.init(rawValue:)) {
-          connections[index].status = status
-        }
-        if let auth = event.payload["authStatus"]?.stringValue.flatMap(AuthStatus.init(rawValue:)) {
-          connections[index].authStatus = auth
-        }
+        connections[index].follow(event)
       }
     case .hostPresence:
       applyPresence(event)

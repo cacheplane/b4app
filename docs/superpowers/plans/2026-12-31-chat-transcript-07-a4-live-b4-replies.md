@@ -2,9 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+Amended 2027-01-01 for D-430 and what landed since; Task 4 dropped at the owner's word.
+
 **Goal:** A healthy B4 reply no longer says "Partial reply." while it grows, on the Mac and the iPhone.
 
-**Architecture:** The coordinator already knows whether a message's record is open in the running turn, so it writes `payload.live = true` beside `partial`. One property on `DisplayItem` reads it and `TranscriptRow.note` stays silent for a live partial reply. The flag is stored and synced, so it is taken back when the observer ends for good and at start-up, and a quiet run with no local turn is reread until it ends.
+**Architecture:** The coordinator already knows whether a message's record is open in the running turn, so it writes `payload.live = true` beside `partial`. One property on `DisplayItem` reads it and `TranscriptRow.note` stays silent for a live partial reply. The flag is stored and synced, so it is taken back when the observer ends for good and at start-up. A run with no local turn needs nothing more: since D-430 its observer rereads the thread when the Run's stream ends and every 30 seconds.
 
 **Tech Stack:** Swift 6 (Swift Testing), PostgreSQL through `WorkspaceStorage`, SwiftUI; the Rust hub's test suite is run, its code is not changed.
 
@@ -15,7 +17,7 @@
 ## Global Constraints
 
 - Payload key, exactly: `live`, a JSON `true`; absent otherwise, never `false`. No migration, no new column.
-- `payload.partial` keeps its meaning (record `open` or `interrupted`): `DenseTranscript.replies(in:)` reads it to keep an unfinished reply out of the fold.
+- `payload.partial` keeps its meaning (record `open` or `interrupted`): `DenseTranscript.replies(in:orLast:)` reads it to keep an unfinished reply out of the fold.
 - Live means: the record is `open`, its `turnID` is `recovery.turn.turnID`, and that turn's state is `running` or `waiting`. Never reuse `runningSegment` (nil while an approval is pending) and never infer it from a local turn or a null `turnId`.
 - Words, verbatim: "Partial reply.", "External effects are uncertain.", "Partial reply. External effects are uncertain."
 - `WorkspaceProtocol` stays Foundation-only. `WorkspaceUI` reads the flag only through the `DisplayItem` property. Only `WorkspaceStorage` runs SQL.
@@ -23,6 +25,7 @@
 - `Tests/Fixtures/sync/agent-protocol.json` is read by three suites, two Swift and one Rust. Run all three when it changes.
 - Before each commit: `swift format lint --strict --recursive Sources Tests Apps Package.swift`. Commits end with the attribution trailer the session gives. Do not push until the last task.
 - `Scripts/ci_scope.py` needs no change: it already maps `Tests/Fixtures/` and no suite gains an input. `Scripts/tests` is not touched.
+- If another session holds the Mac, leave out the local Swift and hub runs and let CI be the first build. Do not weaken a test to save a run. The verification record then says that nothing was built or run locally and that no test was seen to fail before its change, and it gives the CI run and commit.
 
 ## Review Focus
 
@@ -34,12 +37,14 @@
 
 ## What the code says where the spec is brief
 
-Checked at `3dd6359d`; every anchor in A.4 is right to within a line or two. Points that shaped the tasks:
+Read at `3dd6359d` and again at `d727690d`, after D-430, D-436 to D-441 and D-444. The spec's line numbers are from the first; find places by name. Points that shaped the tasks:
 
+- Since D-430 the real client is a `ProtocolRunTransport`: `observeStagedProtocolThread` hands it to `observeRuns` (`Sources/Coordinator/ProtocolRunObserver.swift`) and never reaches `peer.observe`, which only fixture peers use. `observeRuns` rereads the thread when the Run's stream ends and every 30 seconds, local turn or not, so the spec's third case ("a run with no local turn is never rechecked") no longer holds. `refreshQuietTurns` stays as it is. Both paths return or throw inside the same observer task, so one clear covers both.
+- Ruled: the spec's third case is not built (Task 4). A run started elsewhere whose end goes unannounced is found within about 30 seconds, not 4.
 - `RecoveryPeer`'s "recover" thread (`ProtocolPermissionTests.seed`, line 502) has no local turn and a `waiting` turn, so the fixture comparison in `seed` is already the spec's "open record on a thread with no local turn". A second one is not needed; Task 1 asserts there are no turns.
 - `installProtocolRecovery` deletes the protocol rows an authorized image no longer shows, so a new generation leaves no old live row behind.
 - `refreshQuietTurns` runs in its own `Task`. It must be cancelled before the flag is taken back: a reread waiting on `agent(id:)` does not check the observer again before it installs, but it does check cancellation.
-- `threadRead` opens an observer only when `protocolConversations` holds none, and the model rereads the open thread on `thread.updated`. Hence Review Focus 4. A server that serves the thread but refuses every subscribe already makes an open client reread for ever today, because `recoverProtocolImage` publishes each image before the subscribe. The clear adds one event to each of those rounds. This plan does not fix that; Task 5 records it.
+- `threadRead` opens an observer only when `protocolConversations` holds none, and the model rereads the open thread on `thread.updated`. Hence Review Focus 4. A server that serves the thread but keeps refusing or dropping the running Run's stream already makes an open client reread for as long as the run lasts, because `recoverProtocolImage` publishes each image before the observer follows the run. The flag adds to each round one event and two synced writes of the reply's row (set, then taken back), so the note comes and goes. This plan does not fix the loop; Task 5 records it.
 - `LocalServerService.events()` hands every caller the one shared stream, and cancelling a reader ends it. A second `SessionService` that calls `start()` in a test therefore gets a context without `servers`.
 - Start-up publishes nothing: `AccountScope` calls `start()` before its hub starts and before a client can read the scope, and the phone hears through the synced rows.
 
@@ -51,7 +56,7 @@ Checked at `3dd6359d`; every anchor in A.4 is right to within a line or two. Poi
 | `Sources/Coordinator/ProtocolRecovery.swift` | The pure rule, and filling the presentation |
 | `Sources/WorkspaceStorage/ProtocolProjection.swift` | Writing the key |
 | `Sources/WorkspaceStorage/ProtocolRecovery.swift` | Taking it back (SQL) |
-| `Sources/Coordinator/ProtocolConversation.swift` | When an observer's end takes it back; the quiet reread |
+| `Sources/Coordinator/ProtocolConversation.swift` | When an observer's end takes it back |
 | `Sources/Coordinator/SessionService.swift` | Taking it back at start-up |
 | `Sources/WorkspaceUI/TranscriptView.swift` | The note rule |
 
@@ -61,14 +66,14 @@ Checked at `3dd6359d`; every anchor in A.4 is right to within a line or two. Poi
 
 **Files:**
 - Create: `Sources/WorkspaceProtocol/LiveReply.swift`, `Tests/WorkspaceProtocolTests/LiveReplyTests.swift`
-- Modify: `Sources/Coordinator/ProtocolRecovery.swift` (`:115`, `recoveryMessages` `:166-194`, beside `runningSegment` `:458`)
+- Modify: `Sources/Coordinator/ProtocolRecovery.swift` (`:118`, `recoveryMessages` `:169-219`, beside `runningSegment` `:469`)
 - Modify: `Sources/WorkspaceStorage/ProtocolProjection.swift` (`ProtocolProjectionPresentation` `:78-98`, `sameImage` `:626`, `savePresentation` `:678`)
 - Modify: `Tests/Fixtures/sync/agent-protocol.json:65-68`
-- Test: `Tests/CoordinatorTests/ProtocolPermissionTests.swift` (`showReply` `:73`, `verifyResumedReply` `:326`, `seed` `:502`), `Tests/WorkspaceMirrorTests/MirrorStoreTests.swift:229`
+- Test: `Tests/CoordinatorTests/ProtocolPermissionTests.swift` (`showReply` `:73`, `verifyResumedReply` `:326`, `seed` `:502`), `Tests/WorkspaceMirrorTests/MirrorStoreTests.swift:229`, `Tests/CoordinatorTests/ProtocolRuntimeCheck.swift` (`waitForPartialReply` `:182`, `verifyReply` `:214`)
 
 **Interfaces:**
 - Consumes: nothing from earlier Order steps.
-- Produces, for Tasks 2 to 4 and later for D.13:
+- Produces, for Tasks 2 and 3 and later for D.13:
   - `extension DisplayItem { public static let liveKey = "live"; public var isLiveReply: Bool { get } }`
   - `ProtocolProjectionPresentation.live: Bool`, an `init` parameter `live: Bool = false` after `partial`
   - `extension AgentProtocol.Activity { func isLive(in turn: AgentProtocol.TurnSummary?) -> Bool }`
@@ -158,9 +163,10 @@ Expected: does not compile, no `liveKey`, `isLiveReply` or `isLive(in:)`. Add th
 - [ ] **Step 5: Implement**
 
 - `LiveReply.swift`: `isLiveReply` is true for an id with the prefix `protocol.v1.` whose payload's `liveKey` is `true`. Its comment says who writes the key and that a missing key means "not known to be growing".
-- `isLive(in:)` beside `runningSegment`, by the rule in Global Constraints. Its comment says why `runningSegment` will not do.
-- `recoveryMessages` gains `turn: AgentProtocol.TurnSummary? = nil` and sets `live: fact?.isLive(in: turn) == true`. The call at `:115` passes `recovery?.turn`; the history call at `:295` passes nothing.
+- `isLive(in:)` beside `runningSegment`, by the rule in Global Constraints, in an extension of its own: the file's `AgentProtocol.Activity` extension (`:533`) is private, and the test calls this. Its comment says why `runningSegment` will not do.
+- `recoveryMessages` gains `turn: AgentProtocol.TurnSummary? = nil` and sets `live: fact?.isLive(in: turn) == true`. The call at `:118` passes `recovery?.turn`; the history call at `:298` passes nothing.
 - `savePresentation` writes `content[DisplayItem.liveKey] = true` when `item.live`; `sameImage` compares `live`.
+- In `ProtocolRuntimeCheck`, `waitForPartialReply` takes the partial text only from an item whose `isLiveReply` is true, and `verifyReply` also requires that no assistant item is live. CI compiles this check and does not run it.
 
 - [ ] **Step 6: Run the Swift suites**
 
@@ -175,7 +181,7 @@ Expected: PASS, `public_protocol_payloads_round_trip_through_feed_and_snapshot` 
 - [ ] **Step 8: Lint and commit**
 
 ```bash
-git add Sources/WorkspaceProtocol/LiveReply.swift Sources/Coordinator/ProtocolRecovery.swift Sources/WorkspaceStorage/ProtocolProjection.swift Tests/WorkspaceProtocolTests/LiveReplyTests.swift Tests/CoordinatorTests/ProtocolPermissionTests.swift Tests/WorkspaceMirrorTests/MirrorStoreTests.swift Tests/Fixtures/sync/agent-protocol.json
+git add Sources/WorkspaceProtocol/LiveReply.swift Sources/Coordinator/ProtocolRecovery.swift Sources/WorkspaceStorage/ProtocolProjection.swift Tests/WorkspaceProtocolTests/LiveReplyTests.swift Tests/CoordinatorTests/ProtocolPermissionTests.swift Tests/CoordinatorTests/ProtocolRuntimeCheck.swift Tests/WorkspaceMirrorTests/MirrorStoreTests.swift Tests/Fixtures/sync/agent-protocol.json
 git commit -m "Say in a B4 reply's payload that it is still growing"
 ```
 
@@ -184,7 +190,7 @@ git commit -m "Say in a B4 reply's payload that it is still growing"
 ### Task 2: No "Partial reply." under a live reply
 
 **Files:**
-- Modify: `Sources/WorkspaceUI/TranscriptView.swift:813-825` (`TranscriptRow.note(for:)` and its comment)
+- Modify: `Sources/WorkspaceUI/TranscriptView.swift:944-956` (`TranscriptRow.note(for:)` and its comment)
 - Test: `Tests/WorkspaceUITests/ConnectionsModelTests.swift`, after `protocolCardsUseOnlyAuthorizedChoicesAndSeparateUncertainEffects` (`:42`)
 
 **Interfaces:**
@@ -238,22 +244,84 @@ git commit -m "Leave out the partial note while a B4 reply grows"
 
 **Files:**
 - Modify: `Sources/WorkspaceStorage/ProtocolRecovery.swift` (after `appendProtocolHistory`, `:238`)
-- Modify: `Sources/Coordinator/ProtocolConversation.swift:156-167` (the observer task's body)
+- Modify: `Sources/Coordinator/ProtocolConversation.swift:167-178` (the observer task's body)
 - Modify: `Sources/Coordinator/SessionService.swift:154-207` (`start()` and its comment)
-- Test: `Tests/CoordinatorTests/ProtocolOperationTests.swift` (`OperationPeer` `:630`), `Tests/CoordinatorTests/ProtocolPermissionTests.swift:545`, `Tests/CoordinatorTests/AccountManagerTests.swift` (beside `:699`)
+- Test: `Tests/CoordinatorTests/ProtocolOperationTests.swift` (`OperationPeer` `:633`), `Tests/CoordinatorTests/ProtocolPermissionTests.swift:545`, `Tests/CoordinatorTests/AccountManagerTests.swift` (beside `:699`)
 
 **Interfaces:**
 - Consumes: `DisplayItem.liveKey`, `isLiveReply` (Task 1).
 - Produces:
   - `package func clearLiveReplies(threadId: String? = nil) throws -> Int` on `WorkspaceDatabase`: one `UPDATE` in one `write` removes the key from `protocol.v1.` rows that hold it, of one thread or of all, and answers how many it changed.
   - `func endLiveReplies(threadId: String, of conversation: ProtocolConversation) async` on `SessionService` (internal, so that a test can call it).
-  - In the tests, for Task 4: `OperationPeer.showReply(_ text: String, state: String, head: Head)` and `ProtocolOperationTests.LiveReplyHarness` below.
+  - In the tests: `OperationPeer.showReply(_ text: String)`, `OperationPeer.follow()` and `follows`, `RunPeer` and `ProtocolOperationTests.LiveReplyHarness` below.
 
-- [ ] **Step 1: Give `OperationPeer` a message record**
+- [ ] **Step 1: Give `OperationPeer` a message record, and add the peer that is followed by its run**
 
-`showReply(_:state:head:)` sets the head and the reply in one call, so no read sees half of it. While a reply is set, `thread(id:)` answers `messages` with one message `{"id":"reply","role":"assistant","content":<text>}` and `activity` with one record: `id` "reply", `namespace` `[]`, `runId` `current`, `turnId` `runID`, `type` "message", `payload` `{"messageId":"reply"}`, `state` as given, `sourceSeq` 1, `effectsUncertain` false. With none set it answers as today (`activity` empty, `:870`).
+`showReply(_:)` sets the head to `.running` and the reply in one call, so no read sees half of it. While a reply is set, `thread(id:)` answers `messages` with one message `{"id":"reply","role":"assistant","content":<text>}` and `activity` with one record: `id` "reply", `namespace` `[]`, `runId` `current`, `turnId` `runID`, `type` "message", `payload` `{"messageId":"reply"}`, `state` "open", `sourceSeq` 1, `effectsUncertain` false. With none set it answers as today (`activity` empty, `:885`). `thread(id:)` already has a local named `reply`, so name the stored text something else (`growing`).
+
+Add the peer for the path the app takes. `RunPeer` wraps an `OperationPeer` and passes every call on. Its `submitRun` records an issue and throws, since nothing here sends. Its `followRun` calls the new `OperationPeer.follow()`, which counts the call (`follows`), sets `disconnectStream`, waits until that is called, and then throws `AgentProtocolTransportError.unavailable(code: nil)`. A cancelled wait just returns.
+
+The two blocks below are uncompiled: written from `ProtocolOperationTransport` and `ProtocolRunTransport` (`Sources/Coordinator/ProtocolOperations.swift:16-31`) and `ProtocolRecoveryTransport` (`Sources/Coordinator/ProtocolRecovery.swift:6-9`), whose members they name in full. `OperationPeer` must not become a `ProtocolRunTransport` itself: every test that uses it would leave the thread's stream.
+
+In `OperationPeer`, beside `observe`:
+
+```swift
+  /// How often the run's own stream was opened (`RunPeer`).
+  private(set) var follows = 0
+
+  /// The run's stream: open until `disconnect`, which loses it.
+  func follow() async throws {
+    let ended = AsyncStream<Void>.makeStream()
+    disconnectStream = { ended.continuation.finish() }
+    follows += 1
+    for await _ in ended.stream {}
+    guard !Task.isCancelled else { return }
+    throw AgentProtocolTransportError.unavailable(code: nil)
+  }
+```
+
+At the end of the file:
+
+```swift
+/// The same peer on the path the app takes: its observer follows the run's stream (D-430).
+private struct RunPeer: ProtocolRecoveryTransport, ProtocolRunTransport {
+  let peer: OperationPeer
+
+  // ProtocolRunTransport
+  func submitRun(_ submission: AgentProtocol.RunSubmission) async throws -> AgentProtocol.B4Run {
+    Issue.record("Nothing here sends")
+    throw AgentProtocolTransportError.invalidResponse
+  }
+  func followRun(_ run: UUID, changed: @Sendable () -> Void) async throws { try await peer.follow() }
+
+  // ProtocolRecoveryTransport
+  func history(thread: UUID, before: String) async throws -> [AgentProtocol.B4ThreadState] {
+    try await peer.history(thread: thread, before: before)
+  }
+  func observe(threadID: String, body: AgentProtocol.Value) async throws -> AgentProtocolClient.Observation {
+    try await peer.observe(threadID: threadID, body: body)
+  }
+
+  // ProtocolOperationTransport
+  func agent(id: String) async throws -> AgentProtocol.Agent { try await peer.agent(id: id) }
+  func createThread(_ request: AgentProtocol.ThreadCreateRequest) async throws -> AgentProtocol.Thread {
+    try await peer.createThread(request)
+  }
+  func thread(id: UUID) async throws -> AgentProtocol.Thread { try await peer.thread(id: id) }
+  func run(id: UUID) async throws -> AgentProtocol.Run { try await peer.run(id: id) }
+  func lookupOperation(_ query: AgentProtocol.OperationLookupRequest) async throws -> [AgentProtocol.B4Run] {
+    try await peer.lookupOperation(query)
+  }
+  func command(threadID: String, command: AgentProtocol.Command) async throws -> AgentProtocolFrame {
+    try await peer.command(threadID: threadID, command: command)
+  }
+  func cancelRun(id: UUID, wait: Bool) async throws { try await peer.cancelRun(id: id, wait: wait) }
+}
+```
 
 - [ ] **Step 2: Write the harness and the failing tests**
+
+This block is uncompiled too.
 
 ```swift
   /// A thread whose run another client started: an open reply and no local turn.
@@ -263,14 +331,17 @@ git commit -m "Leave out the partial note while a B4 reply grows"
     let context: SessionService.Context
     let sessions: SessionService
     let thread: ConversationThread
+    let runs: Bool
 
-    init(_ scope: AccountScope, quiet: Duration = .seconds(4)) async throws {
+    /// `runs`: the observer follows the run's own stream, as the app does; else the thread's.
+    init(_ scope: AccountScope, runs: Bool) async throws {
+      self.runs = runs
       let peer = self.peer
+      let transport: any ProtocolRecoveryTransport = runs ? RunPeer(peer: peer) : peer
       await peer.allowObservation()
-      await peer.showReply("growing", state: "open", head: .running)
+      await peer.showReply("growing")
       var context = await scope.sessions.context
-      context.protocolTransport = { _ in peer }
-      context.protocolQuietInterval = quiet
+      context.protocolTransport = { _ in transport }
       // The scope's own session reads the servers' one event stream, which a second reader's end would close.
       context.servers = nil
       self.context = context
@@ -294,18 +365,25 @@ git commit -m "Leave out the partial note while a B4 reply grows"
         .filter { $0.event.threadId == thread.id }.map(\.event.kind)
     }
 
-    /// An ordinary read opens the observer.
+    /// An ordinary read opens the observer. `observeRuns` shows its image before its reader has opened the
+    /// run's stream, so this waits for that too: a `disconnect` before it would find no stream to end.
     func open(_ service: SessionService? = nil) async throws -> (
       owner: ProtocolConversation, task: Task<Void, Never>
     ) {
       let service = service ?? sessions
+      let follows = await peer.follows
       _ = try await service.threadRead(.init(threadId: thread.id))
+      let deadline = ContinuousClock.now + .seconds(20)
+      while runs, await peer.follows == follows, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      if runs { try #require(await peer.follows > follows) }
       return try #require(await service.protocolConversations[Data(thread.id.utf8)])
     }
   }
 
-  static func verifyEndedObserver(in scope: AccountScope) async throws {
-    let h = try await LiveReplyHarness(scope)
+  static func verifyEndedObserver(in scope: AccountScope, runs: Bool) async throws {
+    let h = try await LiveReplyHarness(scope, runs: runs)
     defer { Task { await h.sessions.shutdown() } }
     let log = h.context.eventLog
     let first = try await h.open()
@@ -342,7 +420,7 @@ git commit -m "Leave out the partial note while a B4 reply grows"
   }
 
   static func verifyLiveReplyAtStartUp(in scope: AccountScope) async throws {
-    let h = try await LiveReplyHarness(scope)
+    let h = try await LiveReplyHarness(scope, runs: true)
     let observer = try await h.open()
     await h.sessions.shutdown()
     await observer.task.value
@@ -359,27 +437,27 @@ git commit -m "Leave out the partial note while a B4 reply grows"
   }
 ```
 
-In `AccountManagerTests`, beside `aQuietProtocolTurnIsReadAgainAfterAnOutage` and in its form (`protocolRig()`, close in a `defer`): `aProtocolReplyIsNotLiveOnceItsObserverEnds` runs `verifyEndedObserver`, and `aProtocolReplyIsNotLiveAfterARestart` runs `verifyLiveReplyAtStartUp`.
+In `AccountManagerTests`, beside `aQuietProtocolTurnIsReadAgainAfterAnOutage` and in its form (`protocolRig()`, close in a `defer`): `aProtocolReplyIsNotLiveOnceItsObserverEnds` is `@Test(arguments: [false, true])` with a parameter `runs: Bool`, which it passes to `verifyEndedObserver`, and `aProtocolReplyIsNotLiveAfterARestart` runs `verifyLiveReplyAtStartUp`.
 
 In `ProtocolPermissionTests.verify`, after the `partial` check at `:545`, for the real scope's restart: `#expect(replies.last?.payload["live"] == nil)`.
 
 - [ ] **Step 3: Run them to see them fail**
 
 Run: `./Scripts/test-swift.sh --filter 'AccountManagerTests/(aProtocolReplyIsNotLive|stagedProtocolPermissionTestsRecoverAfterRestart)'`
-Expected: does not compile without `endLiveReplies`. With an empty stub: the three `!isLiveReply` checks, the event check and `verify`'s new check fail.
+Expected: does not compile without `endLiveReplies`. With an empty stub: the three `!isLiveReply` checks (two of them on both paths), the event check and `verify`'s new check fail.
 
 - [ ] **Step 4: Implement**
 
 - `clearLiveReplies`: pass `DisplayItem.liveKey` as a parameter. The change log's triggers then sync the rows to the phone as any other update.
 - `endLiveReplies`: return at once when `closing`, or when `protocolConversations[Data(threadId.utf8)]` holds a conversation other than `conversation` (none held counts as this one). Clear; when the count is over 0, read the thread again and publish `AdapterEvent.threadUpdated(thread)` through `publishVisibleEvent`, which already leaves out a deleted thread. Log a failed write. No `await` between the check and the write.
-- The observer task calls it last in its body, after `try? await observeStagedProtocolThread(...)`, and calls `refresh.cancel()` first. A task cancelled before it began opens no observer but still calls it, so today's early `return` becomes a condition around the observing: the conversation it replaced left the flag to it. The `defer`s stay. A reconnect inside `observeStagedProtocolThread` never reaches it.
+- The observer task calls it last in its body, after `try? await observeStagedProtocolThread(...)` (its arguments unchanged, `reconcileOnOpen` among them), and calls `refresh.cancel()` first. A task cancelled before it began opens no observer but still calls it, so today's early `return` becomes a condition around the observing: the conversation it replaced left the flag to it. The `defer`s stay. A reconnect inside `observeStagedProtocolThread` never reaches it.
 - `start()`: call `clearLiveReplies()` in a `do`/`catch` of its own that logs like its neighbours, before anything that can open an observer. Amend the comment: historical B4 facts stay unchanged, except that no reply is live until an observer says so again.
 - A restored backup needs no sweep of its own: start-up and the next ordinary read cover it. Say so in the decision (Task 5).
 
 - [ ] **Step 5: Run them with their neighbours**
 
 Run: `./Scripts/test-swift.sh --filter 'AccountManagerTests|ProtocolPermissionTests|ProtocolOperationTests'`
-Expected: PASS. `verifyCoordinator`'s read counts after `closeProtocolConversation` (`:220`) are unchanged.
+Expected: PASS. `verifyCoordinator`'s read counts after `closeProtocolConversation` (`:223`) are unchanged.
 
 - [ ] **Step 6: Lint and commit**
 
@@ -390,62 +468,9 @@ git commit -m "Take a B4 reply's live flag back when nobody watches its run"
 
 ---
 
-### Task 4: A quiet run with no local turn is reread
+### Task 4: Not needed since D-430
 
-**Files:**
-- Modify: `Sources/Coordinator/ProtocolConversation.swift:341-385` (`refreshQuietTurns` and its comment)
-- Test: `Tests/CoordinatorTests/ProtocolOperationTests.swift`, after `verifyQuietReads` (`:253`); `Tests/CoordinatorTests/AccountManagerTests.swift`
-
-**Interfaces:**
-- Consumes: `LiveReplyHarness`, `OperationPeer.showReply(_:state:head:)` (Task 3).
-- Produces: no new name.
-
-- [ ] **Step 1: Write the failing test**
-
-```swift
-  static func verifyQuietRunWithoutATurn(in scope: AccountScope) async throws {
-    let h = try await LiveReplyHarness(scope, quiet: .milliseconds(20))
-    defer { Task { await h.sessions.shutdown() } }
-    _ = try await h.open()
-    #expect(try h.db.turns(threadId: h.thread.id).isEmpty)
-    #expect(try h.reply().isLiveReply)
-    // The run ends and no event says so.
-    await h.peer.showReply("done", state: "completed", head: .completed)
-    let deadline = ContinuousClock.now + .seconds(20)
-    while try h.reply().isLiveReply && ContinuousClock.now < deadline {
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    let settled = try h.reply()
-    #expect(settled.payload == ["text": "done"])
-    // There is no local turn whose result could be looked up, and nothing is sent.
-    #expect(await h.peer.runReads == 0)
-    #expect(await h.peer.commands.isEmpty)
-    #expect(try h.db.turns(threadId: h.thread.id).isEmpty)
-  }
-```
-
-`AccountManagerTests.aQuietProtocolRunWithNoLocalTurnIsReadUntilItEnds` runs it through `protocolRig()`.
-
-- [ ] **Step 2: Run it to see it fail**
-
-Run: `./Scripts/test-swift.sh --filter 'AccountManagerTests/aQuietProtocolRunWithNoLocalTurnIsReadUntilItEnds'`
-Expected: FAIL after the deadline, the payload is still `{"text": "growing", "partial": true, "live": true}`.
-
-- [ ] **Step 3: Implement**
-
-The check after the quiet interval goes on in two cases: a local active turn that is not `.waitingForUser` (as today), or no local active turn and `current.recovery?.turn?.state == .running`. A database read that throws still skips, so keep an error apart from "no turn". The settled branch, which counts lookups by `active.id` and calls `reconcileProtocolReceipts`, runs only with a local turn. Say in the comment that a run nobody here started costs one thread read per quiet interval while it is silent.
-
-- [ ] **Step 4: Run it with the quiet reads**
-
-Run: `./Scripts/test-swift.sh --filter 'AccountManagerTests/(aQuietProtocol|protocolCoordinator|protocolApproval)'`
-Expected: PASS, every `QuietRefusal` case among them.
-
-- [ ] **Step 5: Lint and commit**
-
-```bash
-git add Sources/Coordinator/ProtocolConversation.swift Tests/CoordinatorTests
-git commit -m "Reread a quiet B4 run that has no local turn"
-```
+`observeRuns` already finds the end of a run with no local turn: when its stream ends, and otherwise at its 30 second refresh. `refreshQuietTurns` is left alone. Reading the whole thread every 4 seconds for a silent run that nobody here started is not worth its cost. This departs from the spec's third case, whose premise no longer holds.
 
 ---
 
@@ -456,12 +481,12 @@ git commit -m "Reread a quiet B4 run that has no local turn"
 - Modify: `AGENTS.md` (Layout, the `Sources/Coordinator/SessionService.swift` entry), `docs/milestones.md`
 
 **Interfaces:**
-- Consumes: the names of Tasks 1 to 4.
+- Consumes: the names of Tasks 1 to 3.
 - Produces: the decision number that D.13 would cite.
 
 - [ ] **Step 1: Write the decision**
 
-`D-NNN` is a placeholder until Step 4 takes the number. Its form is in AGENTS.md, "Decisions and gate records". It **extends D-316** and amends nothing in D-252. It records: what live means and why `turnId` and `runningSegment` cannot say it; that `partial` is unchanged and why; the three ways the flag is taken back or refreshed; that a clear publishes only when it changed a row; that start-up publishes nothing and a restored backup has no sweep of its own. Known limits, in its words: the note can show for a moment while an observer is replaced; until the Mac's next start a phone keeps the flag of a coordinator that died; an older phone ignores the key and shows today's note; an open client goes on rereading a thread whose server refuses every subscribe, as before; B4 text still arrives in steps (D.13, the owner's decision).
+`D-NNN` is a placeholder until Step 4 takes the number. Its form is in AGENTS.md, "Decisions and gate records". It **extends D-316 and D-430** (the observer whose end takes the flag back) and amends nothing in D-252. It records: what live means and why `turnId` and `runningSegment` cannot say it; that `partial` is unchanged and why; the two ways the flag is taken back (the observer's end and start-up), and that D-430's own rereads find a missed end, so the quiet-turn check is not widened; that a clear publishes only when it changed a row; that start-up publishes nothing and a restored backup has no sweep of its own. Known limits, in its words: the note can show for a moment while an observer is replaced; until the Mac's next start a phone keeps the flag of a coordinator that died; an older phone ignores the key and shows today's note; an open client goes on rereading a thread whose running Run's stream keeps being refused, as before, and there the note comes and goes with each round; a run's end that its stream does not announce is found within about 30 seconds, and until then the reply shows no note; on the phone, after a reconnect, a page of history read while the reply grew can keep the flag until the newest page is read again (D-444); B4 text still arrives in steps (D.13, the owner's decision).
 
 - [ ] **Step 2: Add the rule to AGENTS.md**
 
@@ -469,11 +494,19 @@ One sentence in the `SessionService.swift` entry: a growing B4 reply's `live` (`
 
 - [ ] **Step 3: Run the whole checks**
 
+Where the Mac is free:
+
 ```bash
 ./Scripts/test-swift.sh
 (cd Hub && source <(./scripts/test-db.sh) && cargo test --workspace --locked)
 swift format lint --strict --recursive Sources Tests Apps Package.swift
 ```
+
+Otherwise run only the lint, `Scripts/docs-index.sh --check` (after Step 4 has taken the number) and `git diff --check`, and take the rest from the pull request's CI. The shared fixture makes `ci_scope.py` select every job, the hub's among them.
+
+When the Mac is free, also run `node Tests/B4Runtime/check-coordinator.mjs` as `Tests/B4Runtime/README.md` says: a published B4 server with a simulated provider, and no inference. If it was not run, the record says that no real B4 server was seen to write an `open` record for a growing reply.
+
+The record lists which tests fail on the old code and which are guards.
 
 Expected: all pass, and `git diff --stat origin/main...HEAD -- Hub` is empty. Write what ran, and at which commit, in the verification record; say that no live B4 reply was watched unless one was. `docs/milestones.md` gets one row in the table that ends the file, in its form: the behaviour with its decision number, `Fixture-tested`, and `LiveReplyTests`, `AccountManagerTests` and the verification record as evidence.
 

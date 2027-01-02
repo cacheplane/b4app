@@ -64,7 +64,8 @@
    "type": "agentMessage",
    "payload": {
     "text": "partial 7",
-    "partial": true
+    "partial": true,
+    "live": true
    },
    "sequence": 1,
    "provenance": "snapshot",
