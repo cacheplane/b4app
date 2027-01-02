@@ -6,12 +6,12 @@ The audit found 6,662 declarations on `ea64f132`. Each parameterized function co
 
 | Decision | Declarations | Disposition |
 | --- | ---: | --- |
-| Keep | 6,064 | Retain a distinct failure mode, input boundary or integration path. |
-| Trim or combine | 236 | Cut redundant work or take on a check from another test. |
-| Merge into another test | 204 | Move the useful part into 182 surviving tests, often as another input or an assertion on an existing fixture. |
+| Keep | 6,066 | Retain a distinct failure mode, input boundary or integration path. |
+| Trim or combine | 235 | Cut redundant work or take on a check from another test. |
+| Merge into another test | 203 | Move the useful part into 181 surviving tests, often as another input or an assertion on an existing fixture. |
 | Delete | 158 | Remove the entire case. |
 
-One new test exercises both workers and the steps the layout gate depends on. **6,301 declarations remain**, down 361 (5.4%). Parameterized tests can still run each input separately. The number of declarations retired overstates the reduction in work.
+One new test exercises both workers and the steps the layout gate depends on. **6,302 declarations remain**, down 360 (5.4%). Parameterized tests can still run each input separately. The number of declarations retired overstates the reduction in work.
 
 The first pass removed 24 declarations, trimmed 28 and repaired ten flaky scenarios. In a second pass, small agents reviewed all 6,638 surviving originals in 40 groups. Each review identified what could break, compared similar tests and named a destination for each proposed merge. We checked the proposed cuts against the source and the failure records. Where two tests have the same outcome but cover different failure paths, both paths still need an assertion. All 88 tests with evidence of catching a regression or a deliberately introduced fault survived.
 
@@ -45,6 +45,10 @@ Three isolated warm runs per version on the same checkout, with the Swift Testin
 | Minimum detail size, six variants | 1.056 s | 0.607 s | 1.7× |
 
 These improvements apply to the selected tests. A tenfold improvement across all 16 families would require about 6m35s, less than the baseline time for the Swift package alone.
+
+During the hosted run, D-453 changed the pacing tests on main. The short-backlog test now stays independent. It checks the exact text after each of three ticks, the ticker stopping when empty and the first character after it restarts. The longer test checks the fractional step. This restores one declaration from the earlier review.
+
+At [061cabed](https://github.com/cacheplane/b4app/actions/runs/53253955200), the two hosted workers ran exactly the same 118 iOS tests as the local bundle, with no skips, retries or overlap. The 35 affected journeys became 19 and took 5m51s instead of 9m57s in the local full runs. The number of iOS app launches dropped from 154 to 135. The first local layout run took 39m48s and failed in an unchanged case, `testAListHiddenBeforeTheWindowNarrowsReadsNothing`. After a tap in a wide window, the main thread stayed in SwiftUI in 87 consecutive samples. XCTest could not get a snapshot. The cause is open. The same case passed three focused repetitions and the whole bundle passed in 34m03s on a fresh Simulator. Xcode also had trouble entering desktop automation before running any tests. The pull request reports those starts separately.
 
 ### Local measurements
 

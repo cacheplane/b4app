@@ -21,12 +21,21 @@ import Testing
     #expect(stream.shown.count == 10)  // ceil(120 / 12)
     ticker.fire()
     #expect(stream.shown.count == 20)  // 10 + ceil(110 / 12)
-    ticker.fire(120)
-    #expect(stream.shown.count == 120 && !ticker.running)
+  }
+
+  @Test func aSmallBacklogTricklesOneCharacterPerTickAndTheTickerStopsWhenEmpty() {
+    let ticker = ManualTicker()
+    let stream = MessageStream(pacing: .paced, ticker: ticker)
+    stream.append("abc")
+    for prefix in ["a", "ab", "abc"] {
+      ticker.fire()
+      #expect(stream.shown == prefix)
+    }
+    #expect(!ticker.running)
     stream.append("d")
     #expect(ticker.running)
     ticker.fire()
-    #expect(stream.shown.hasSuffix("d") && !ticker.running)
+    #expect(stream.shown == "abcd" && !ticker.running)
   }
 
   @Test func completionDrainsWithinNineTicksAndFinishesOnce() {
