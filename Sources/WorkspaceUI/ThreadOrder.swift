@@ -59,3 +59,34 @@ struct ThreadOrder {
     }
   }
 }
+
+/// The last order asked for, which the Mac's transcript and card share: built again only for other items, or for
+/// another set of superseded sends. Not observable: it is asked as they are drawn, and draws nothing again.
+@MainActor final class ThreadOrderMemo {
+  /// The items are kept so that their storage lives: an edit then makes a copy elsewhere, and no later array can
+  /// stand at their address. So one address and one count are the same items, and what they hold is never
+  /// compared: that would read every payload for each drawing.
+  private var last: (items: [DisplayItem], order: ThreadOrder)?
+
+  func order(items: [DisplayItem], turns: [Turn]) -> ThreadOrder {
+    if let last, Self.areOne(last.items, items), last.order.superseded == ThreadOrder.superseded(in: turns) {
+      return last.order
+    }
+    let order = ThreadOrder(items: items, turns: turns)
+    last = (items, order)
+    return order
+  }
+
+  /// Both are alive here, so they cannot have one address by turns.
+  private static func areOne(_ kept: [DisplayItem], _ items: [DisplayItem]) -> Bool {
+    kept.count == items.count
+      && kept.withUnsafeBufferPointer { $0.baseAddress } == items.withUnsafeBufferPointer { $0.baseAddress }
+  }
+}
+
+extension ThreadOrderMemo? {
+  /// With no memo (the iPhone, a preview, a test) the order is built.
+  func order(items: [DisplayItem], turns: [Turn]) -> ThreadOrder {
+    self?.order(items: items, turns: turns) ?? ThreadOrder(items: items, turns: turns)
+  }
+}

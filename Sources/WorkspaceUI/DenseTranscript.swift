@@ -189,14 +189,14 @@ enum DenseTranscript {
   /// `open` holds the groups whose lines are open and the ids of the step rows that are open; an agent's
   /// row draws its children only while its id is there, and in the card's form a plan's step its work.
   /// `holds`: an ended turn the card keeps (`CardProblem.heldTurn`). `unfolded`: turns drawn as the card's is,
-  /// as their messages.
+  /// as their messages. `orders` keeps the order of the items between calls.
   static func entries(
     items: [DisplayItem], turns: [Turn], open: Set<String>, tasks: [BackgroundTask] = [], form: Form = .line,
-    holds: String? = nil, unfolded: Set<String> = []
+    holds: String? = nil, unfolded: Set<String> = [], orders: ThreadOrderMemo? = nil
   ) -> [Entry] {
     let thread = items.first?.threadId
     RenderWork.note(.projections, in: thread)
-    let order = ThreadOrder(items: items, turns: turns)
+    let order = orders.order(items: items, turns: turns)
     let turns = turns.filter { !order.superseded.contains($0.id) }
     let known = Dictionary(turns.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     // The groups, their answers, counts and running names see only the top level.
@@ -884,10 +884,11 @@ extension DenseTranscript {
   /// for an item the thread does not have: one the order leaves out (of a send that never left, or a plan the
   /// agent emptied) is a `.row` with nothing to open, and no row is found for it (D-438).
   static func reveal(
-    itemId: String, items: [DisplayItem], turns: [Turn], form: Form = .line, holds: String? = nil
+    itemId: String, items: [DisplayItem], turns: [Turn], form: Form = .line, holds: String? = nil,
+    orders: ThreadOrderMemo? = nil
   ) -> Destination {
     guard items.contains(where: { $0.id == itemId }) else { return .missing }
-    let order = ThreadOrder(items: items, turns: turns)
+    let order = orders.order(items: items, turns: turns)
     let ancestors = ancestors(of: itemId, in: order.ordered, tree: order.tree)
     var groups = Set(ancestors.map(\.id))
     let root = ancestors.last?.id ?? itemId
@@ -904,9 +905,8 @@ extension DenseTranscript {
       }
     }
     // Drawn with nothing open: nothing to open.
-    if entries(items: items, turns: turns, open: [], form: form, holds: holds).contains(where: {
-      $0.id == itemId
-    }) {
+    let closed = entries(items: items, turns: turns, open: [], form: form, holds: holds, orders: orders)
+    if closed.contains(where: { $0.id == itemId }) {
       return .row(Reveal(groups: [], rowId: itemId))
     }
     return .row(Reveal(groups: groups, rowId: itemId))

@@ -395,6 +395,38 @@
     // MARK: To look at
 
     /// With B4APP_SNAPSHOT_DIR, each state in both appearances at the narrowest and the full column.
+    #if DEBUG
+      /// The transcript and the card read the same order of it.
+      @Test func oneNewItemIsPutInOrderOnce() async throws {
+        let work = try await WorkloadModel(
+          TranscriptWorkload(seed: 9, turns: 4, toolsPerTurn: 3, textLength: 40, mix: .tools))
+        let thread = work.workload.detail.thread.id
+        let screen = try await screen(work.model)
+        defer { screen.close() }
+        func orders() -> Int { RenderWork.counts(of: thread)[.orders] ?? 0 }
+        /// Ten passes at rest that build none.
+        func settled() async throws {
+          var (last, passes) = (-1, 0)
+          try await screen.until("nothing left to draw") {
+            passes = work.isAtRest && orders() == last ? passes + 1 : 0
+            last = orders()
+            return passes == 10
+          }
+        }
+        try await screen.until("the card") { screen.has("turn-card") }
+        try await settled()
+        let before = orders()
+        #expect(before > 0)
+        work.transport.emit(try #require(work.workload.events.first { $0.kind == .toolStarted }))
+        try await screen.until("the new command") {
+          work.model.detail?.items.contains { $0.id == "s4.new" } == true
+        }
+        try await settled()
+        #expect(orders() - before == 1)
+        await work.model.disconnect()
+      }
+    #endif
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] != nil))
     func captures() async throws {
       let directory = try #require(ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"])

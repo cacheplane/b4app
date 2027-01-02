@@ -93,6 +93,17 @@ import WorkspaceProtocol
     // is merged, dropped or doubled.
     let groups = Set(
       scenario.turns.map(\.id) + scenario.items.compactMap(\.turnId) + scenario.items.map { "h-\($0.id)" })
+    // One order kept for all of it draws what an order built each time does.
+    let memo = ThreadOrderMemo()
+    for form in [DenseTranscript.Form.line, .card] {
+      for open in [[], groups] {
+        let kept = DenseTranscript.entries(
+          items: scenario.items, turns: scenario.turns, open: open, form: form, orders: memo)
+        let built = DenseTranscript.entries(
+          items: scenario.items, turns: scenario.turns, open: open, form: form)
+        #expect(kept == built, "\(scenario.name), \(open.count) open: the kept order")
+      }
+    }
     do {
       let rows = dense(scenario, open: groups)
       for invocation in scenario.invocations {

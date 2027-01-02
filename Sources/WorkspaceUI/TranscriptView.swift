@@ -251,6 +251,7 @@ struct TranscriptView: View {
   /// The last request taken, which this view does not take again. A view made again has none: there the model
   /// gives no request that was answered (`WorkspaceModel.unansweredReveal`).
   @State private var taken: TranscriptReveal?
+  @Environment(\.threadOrders) private var orders
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   init(
@@ -413,7 +414,8 @@ struct TranscriptView: View {
     taken = request
     let target: DenseTranscript.Reveal
     switch DenseTranscript.reveal(
-      itemId: request.itemId, items: detail.items, turns: detail.turns, form: card.form, holds: card?.holds)
+      itemId: request.itemId, items: detail.items, turns: detail.turns, form: card.form, holds: card?.holds,
+      orders: orders)
     {
     case .row(let reveal): target = reveal
     case .card: return revealed(request, .inCard)
@@ -421,7 +423,7 @@ struct TranscriptView: View {
     }
     let entries = DenseTranscript.entries(
       items: detail.items, turns: detail.turns, open: folds.open.union(target.groups), form: card.form,
-      holds: card?.holds)
+      holds: card?.holds, orders: orders)
     folds.reveal(target, in: entries)
     // The row exists once the opened rows have been laid out. It waits by sleeping: a row of yields can come
     // round again before the run loop lays anything out.
@@ -514,6 +516,8 @@ struct TranscriptContent: View {
   var lineOpened: (String, OpenedLine) -> Void = { _, _ in }
   /// The line pressed open, until its rows have been laid out.
   @State private var opening: String?
+  /// The Mac's card asks it too.
+  @Environment(\.threadOrders) private var orders
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var closing = ClosingRows<Run>()
   @State private var closed: Date?
@@ -558,7 +562,7 @@ struct TranscriptContent: View {
     let interval = TranscriptSignposts.begin("project")
     let entries = DenseTranscript.entries(
       items: detail.items, turns: detail.turns, open: folds.open,
-      tasks: detail.backgroundTasks, form: card.form, holds: card?.holds, unfolded: unfolded)
+      tasks: detail.backgroundTasks, form: card.form, holds: card?.holds, unfolded: unfolded, orders: orders)
     defer { interval.end(detail.items.count, entries.count) }
     // A preview has no reader: nothing is noted of what it draws.
     guard let previewLimit else { return folds.draw(entries) }

@@ -7,6 +7,8 @@ import WorkspaceProtocol
     let model: WorkspaceModel
     let detail: ThreadDetail
     @Environment(\.cardRoom) private var room
+    /// The transcript asks it too.
+    @Environment(\.threadOrders) private var orders
     /// The steps, agents and commands that are open, for the turn named.
     @State private var folds = CardFolds()
     /// A second, from when what moved them stands still.
@@ -45,7 +47,7 @@ import WorkspaceProtocol
       let interval = TranscriptSignposts.begin("card")
       let card = WorkCard.of(
         detail, isSending: model.sendingThreadId == detail.thread.id,
-        open: folds.open(in: detail, asking: asking), asking: asking)
+        open: folds.open(in: detail, asking: asking), asking: asking, orders: orders)
       interval.end(card?.rows.count ?? 0)
       return card
     }
@@ -92,7 +94,7 @@ import WorkspaceProtocol
       // A background task's "Show in Transcript", for work the card holds.
       .onChange(of: model.transcriptReveal) { _, request in
         guard let request, request.threadId == id else { return }
-        folds.reveal(request.itemId, in: detail, asking: model.asking(in: detail.thread))
+        folds.reveal(request.itemId, in: detail, asking: model.asking(in: detail.thread), orders: orders)
       }
     }
   }
@@ -118,9 +120,11 @@ import WorkspaceProtocol
       target = nil
     }
 
-    func reveal(_ itemId: String, in detail: ThreadDetail, asking: WorkCard.Asking) {
+    func reveal(
+      _ itemId: String, in detail: ThreadDetail, asking: WorkCard.Asking, orders: ThreadOrderMemo? = nil
+    ) {
       guard let turn = Self.turn(in: detail, asking),
-        let holders = WorkCard.holders(of: itemId, in: detail, asking: asking)
+        let holders = WorkCard.holders(of: itemId, in: detail, asking: asking, orders: orders)
       else { return }
       ids = (turnId == turn.id ? ids : []).union(holders)
       turnId = turn.id

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WorkspaceProtocol
 
@@ -21,4 +22,46 @@ import WorkspaceProtocol
     #expect(ThreadOrder.superseded(in: [unsent("t1")]) == [])
     #expect(ThreadOrder.superseded(in: [unsent("t1"), F.ended(.failed, "t2"), unsent("t3")]) == ["t1"])
   }
+
+  #if DEBUG
+    private func made(_ ids: [String], thread: String) -> [DisplayItem] {
+      F.numbered(ids.map { F.runs($0) }).map { item in
+        var item = item
+        item.threadId = thread
+        return item
+      }
+    }
+
+    @Test func theMemoBuildsForNewItemsAndForASupersededSendAlone() {
+      let thread = "memo-\(UUID().uuidString)"
+      func built() -> Int { RenderWork.counts(of: thread)[.orders] ?? 0 }
+      let memo = ThreadOrderMemo()
+      var items = made(["c1", "c2"], thread: thread)
+      let unsent = F.ended(.failed, "t1", submission: .prepared)
+      #expect(memo.order(items: items, turns: [F.turn()]).ordered.count == 2)
+      // The turn's end moves nothing.
+      #expect(memo.order(items: items, turns: [F.ended()]).ordered.count == 2)
+      #expect(memo.order(items: items, turns: [unsent]).ordered.count == 2)
+      #expect(built() == 1)
+      // A later turn, and the same items: the send that never left goes.
+      #expect(memo.order(items: items, turns: [unsent, F.turn("t2")]).ordered.isEmpty)
+      #expect(built() == 2)
+      // Nothing is superseded any more: another order of the same items.
+      #expect(memo.order(items: items, turns: [F.turn()]).ordered.count == 2)
+      #expect(built() == 3)
+      // One rewritten in place: as many items and the same turns, another content.
+      items[1].payload = ["command": "changed"]
+      #expect(memo.order(items: items, turns: [F.turn()]).ordered[1].payload["command"] == "changed")
+      #expect(built() == 4)
+    }
+
+    /// The memo keeps the array it read, so no later one can stand at its address.
+    @Test func anArrayThatHasGoneIsNeverTakenForAnother() {
+      let memo = ThreadOrderMemo()
+      for index in 0..<200 {
+        let one = made(["c\(index)"], thread: "gone")
+        #expect(memo.order(items: one, turns: [F.turn()]).ordered.first?.id == "c\(index)")
+      }
+    }
+  #endif
 }

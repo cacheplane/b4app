@@ -49,4 +49,6 @@ nonisolated enum CardHeight {
 extension EnvironmentValues {
   /// The Mac thread's column's.
   @Entry var cardRoom: CardRoom?
+  /// The Mac thread's, for its transcript and its card. Nil elsewhere.
+  @Entry var threadOrders: ThreadOrderMemo?
 }

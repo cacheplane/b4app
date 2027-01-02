@@ -7,12 +7,14 @@
   @testable import WorkspaceUI
 
   /// The most work one event may make of a thread on screen. First measured 2026-12-31 at 20 and 400 items,
-  /// the key press at 20 only. Whoever improves a number lowers it.
+  /// the key press at 20 only; the orders were read from the code. Whoever improves a number lowers it.
   enum TranscriptBudget {
     static let toolProjections = 1
     static let toolCards = 1
+    static let toolOrders = 1
     static let flushProjections = 1
     static let flushCards = 1
+    static let flushOrders = 1
     static let keyPressDiffSplits = 3
   }
 
@@ -148,6 +150,7 @@
         let bodies = spent[.blockBodies, default: 0]
         #expect(spent[.projections, default: 0] == 0, "\(spent)")
         #expect(spent[.cards, default: 0] == 0, "\(spent)")
+        #expect(spent[.orders, default: 0] == 0, "\(spent)")
         #expect(spent[.parses, default: 0] == 0, "\(spent)")
         #expect(reveals > 0)
         #expect(bodies > 0 && bodies <= reveals, "\(bodies) bodies for \(reveals) reveals")
@@ -159,13 +162,16 @@
     // MARK: a tool
 
     private func expectWithin(
-      _ spent: Counts, turns: Int, projections most: Int, cards mostCards: Int,
+      _ spent: Counts, turns: Int, projections most: Int, cards mostCards: Int, orders mostOrders: Int,
       _ location: SourceLocation = #_sourceLocation
     ) {
       let projections = spent[.projections, default: 0]
       let cards = spent[.cards, default: 0]
+      let orders = spent[.orders, default: 0]
       #expect(projections > 0 && projections <= most, "\(spent)", sourceLocation: location)
       #expect(cards > 0 && cards <= mostCards, "\(spent)", sourceLocation: location)
+      // The transcript and the card share it.
+      #expect(orders > 0 && orders <= mostOrders, "\(spent)", sourceLocation: location)
       #expect(
         spent[.turnsLaidOut, default: 0] == turns * projections, "\(spent)", sourceLocation: location)
       // The page, and the 30 rows it may look back for a turn's start.
@@ -188,7 +194,7 @@
         let spent = try await spent(screen, live) { try await emit(start, screen, live) }
         expectWithin(
           spent, turns: turns, projections: TranscriptBudget.toolProjections,
-          cards: TranscriptBudget.toolCards)
+          cards: TranscriptBudget.toolCards, orders: TranscriptBudget.toolOrders)
       }
     }
 
@@ -202,7 +208,7 @@
         let spent = try await spent(screen, live) { try await emit(events[1], screen, live) }
         expectWithin(
           spent, turns: turns, projections: TranscriptBudget.flushProjections,
-          cards: TranscriptBudget.flushCards)
+          cards: TranscriptBudget.flushCards, orders: TranscriptBudget.flushOrders)
       }
     }
 
