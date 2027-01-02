@@ -110,6 +110,15 @@ enum ComposerKey: Equatable {
       private let measureLayout = NSLayoutManager()
       private let measureContainer = NSTextContainer()
 
+      #if DEBUG
+        /// How often the draft was laid out to find its height, and how much of it, for tests.
+        struct Measured: Equatable {
+          var calls = 0
+          var characters = 0
+        }
+        private(set) var measured = Measured()
+      #endif
+
       init(_ parent: ComposerTextView) {
         self.parent = parent
         textView = ComposerNSTextView.make()
@@ -126,6 +135,10 @@ enum ComposerKey: Equatable {
         measureContainer.size = NSSize(width: width, height: .greatestFiniteMagnitude)
         measureStorage.setAttributedString(
           NSAttributedString(string: textView.string, attributes: [.font: font]))
+        #if DEBUG
+          measured.calls += 1
+          measured.characters += measureStorage.length
+        #endif
         measureLayout.ensureLayout(for: measureContainer)
         var used = measureLayout.usedRect(for: measureContainer).maxY
         // A trailing newline lays out as the extra line fragment, which `usedRect` leaves out.

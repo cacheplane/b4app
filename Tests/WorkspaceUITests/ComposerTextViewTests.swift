@@ -250,4 +250,45 @@ struct ComposerKeyTests {
     #expect(handled == false)
     #expect(draft.returns == 0)
   }
+
+  #if DEBUG
+    /// A draft of `characters`: one paragraph, or a line break every 80 characters.
+    private func long(_ characters: Int, lines: Bool) -> String {
+      String(
+        (0..<characters).map { at -> Character in
+          if lines, at % 80 == 79 { return "\n" }
+          return at % 6 == 5 ? " " : "a"
+        })
+    }
+
+    /// c2: one key lays the whole draft out once, whatever its length.
+    @Test(arguments: [1_024, 16_384], [false, true])
+    func aKeyMeasuresTheDraftOnce(_ size: Int, _ lines: Bool) async throws {
+      let draft = Draft()
+      draft.text = long(size, lines: lines)
+      let window = host(draft)
+      defer { window.window.close() }
+      await settle(window)
+      let textView = try #require(editor(in: window.host))
+      let coordinator = try #require(textView.delegate as? ComposerTextView.Coordinator)
+      try #require(textView.string.count == size)
+      #expect(coordinator.measured.calls > 0)
+      var keys: [Int] = []
+      for typed in 1...4 {
+        let before = coordinator.measured
+        textView.insertText("b", replacementRange: textView.selectedRange())
+        await settle(window)
+        let calls = coordinator.measured.calls - before.calls
+        let characters = coordinator.measured.characters - before.characters
+        #expect(characters == calls * (size + typed), "a measure was not of the whole draft")
+        keys.append(calls)
+      }
+      print("c2 key \(size) lines \(lines): \(keys) measures")
+      #expect(draft.text.count == size + 4)
+      // A changed draft has to be measured.
+      #expect(keys.allSatisfy { $0 >= 1 }, "\(keys)")
+      let most = try #require(keys.max())
+      #expect(most <= TranscriptBudget.keyPressMeasures, "\(keys) measures a key at \(size), lines \(lines)")
+    }
+  #endif
 }

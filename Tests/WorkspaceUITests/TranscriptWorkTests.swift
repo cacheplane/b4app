@@ -16,6 +16,10 @@
     static let flushCards = 1
     static let flushOrders = 1
     static let keyPressDiffSplits = 3
+    /// Layouts of the whole draft to find the Mac field's height, for a key and for one reveal of a reply. Not
+    /// measured yet: they start at the thresholds of the spec's c2.
+    static let keyPressMeasures = 1
+    static let tickMeasures = 0
   }
 
   /// How much of a hosted thread one event draws again: by count, never by the clock. Each workload is a
@@ -165,6 +169,67 @@
         #expect(bodies > 0 && bodies <= reveals, "\(bodies) bodies for \(reveals) reveals")
         let shown = live.model.streams.stream(for: reply.native)?.shown
         #expect(shown == Reply.text(reply.opening + reply.rest))
+      }
+    }
+
+    /// c2: a reply that grows does not measure a draft that does not.
+    @Test(arguments: [0, 1_024, 16_384]) func aTickLeavesTheDraftUnmeasured(_ size: Int) async throws {
+      let workload = made(turns: 4)
+      let reply = try Reply(workload)
+      try await hosted(workload) { screen, live in
+        live.model.composerText = String((0..<size).map { at -> Character in at % 6 == 5 ? " " : "a" })
+        try await settled(screen, live)
+        try await stream(reply.opening, to: reply.native, screen, live)
+        try await settled(screen, live)
+        // An immediate store reveals with no tick, and a zero would prove nothing.
+        #expect(live.model.streams.pacing == .paced)
+        let textView = try #require(editor(in: screen.window.host))
+        let coordinator = try #require(textView.delegate as? ComposerTextView.Coordinator)
+        try #require(textView.string.count == size)
+
+        // `settled` watches the thread's counts alone, which the field's are not among.
+        var last = coordinator.measured
+        var passes = 0
+        try await screen.until("the field to rest") {
+          let now = coordinator.measured
+          passes = now == last ? passes + 1 : 0
+          last = now
+          return passes >= 10
+        }
+        // The control: with no delta the field is not measured, though the card's clock is drawn twice. The
+        // deadline only ends a test that would otherwise hang.
+        var clock = screen.label("card-doing")
+        var redraws = 0
+        let deadline = ContinuousClock.now + .seconds(30)
+        while redraws < 2, ContinuousClock.now < deadline {
+          await pass(screen)
+          let now = screen.label("card-doing")
+          if now != clock { (clock, redraws) = (now, redraws + 1) }
+        }
+        let moved = coordinator.measured.calls - last.calls
+        print("c2 tick \(size): \(moved) measures with no delta, \(redraws) redraws of the clock")
+        #expect(redraws == 2, "the control saw no clock")
+        #expect(moved == 0, "the control")
+
+        let before = coordinator.measured
+        let revision = live.model.streams.revision
+        try await stream(reply.rest, to: reply.native, screen, live)
+        await drain(screen, live)
+        try await settled(screen, live)
+        let reveals = live.model.streams.revision - revision
+        let calls = coordinator.measured.calls - before.calls
+        print("c2 tick \(size): \(calls) measures, \(reveals) reveals")
+        #expect(reveals > 0)
+        #expect(live.model.composerText.count == size)
+        #expect(
+          calls <= TranscriptBudget.tickMeasures * reveals,
+          "\(calls) measures in \(reveals) reveals at \(size)")
+
+        // The zero was not a dead counter's.
+        let untyped = coordinator.measured.calls
+        try press("b", in: screen)
+        try await settled(screen, live)
+        #expect(coordinator.measured.calls > untyped)
       }
     }
 
