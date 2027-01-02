@@ -114,12 +114,12 @@
       let second = store.document(for: item)
       #expect(first == second)
       #expect(store.settledParses == 1)
-      // Another text for the same item is parsed afresh; another thread forgets the cache.
+      // Another text for the same item is parsed afresh; another thread does not forget the documents.
       _ = store.document(for: reply("a1", native: nil, text: "Changed."))
       #expect(store.settledParses == 2)
       store.reset()
       _ = store.document(for: reply("a1", native: nil, text: "Changed."))
-      #expect(store.settledParses == 3)
+      #expect(store.settledParses == 2)
     }
 
     #if DEBUG

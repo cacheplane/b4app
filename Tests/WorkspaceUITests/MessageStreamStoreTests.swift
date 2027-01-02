@@ -1,4 +1,5 @@
 import Foundation
+import StreamingMarkdown
 import SwiftUI
 import Testing
 import WorkspaceProtocol
@@ -9,9 +10,9 @@ import WorkspaceProtocol
   let store = MessageStreamStore(pacing: .immediate, makeTicker: { ManualTicker() })
 
   /// An assistant reply whose stream is `native`, stored with `text`.
-  private func item(_ native: String, text: String) -> DisplayItem {
+  private func item(_ native: String, text: String, thread: String = "th") -> DisplayItem {
     DisplayItem(
-      id: "item-\(native)", threadId: "th", turnId: "t1", nativeItemId: native, role: .assistant,
+      id: "item-\(native)", threadId: thread, turnId: "t1", nativeItemId: native, role: .assistant,
       type: "agentMessage", payload: ["text": .string(text)], sequence: 1, provenance: .live)
   }
 
@@ -240,5 +241,123 @@ import WorkspaceProtocol
     store.append("Hello", to: "m1")
     store.turnFinished()
     #expect(bursts == 0)
+  }
+
+  private func reading(_ transport: ScriptedTransport, _ id: String) -> DisplayItem {
+    let reply = item("n-\(id)", text: "Reply of \(id)", thread: id)
+    transport.setRead(
+      ThreadRead.Result(
+        thread: PhoneFixture.thread(id, owner: nil), turns: [], items: [reply], requests: []))
+    return reply
+  }
+
+  @Test func goingBackToAThreadParsesNothing() async throws {
+    let transport = ScriptedTransport()
+    let model = try await Phone.macModel(
+      transport, threads: ["a", "b"].map { PhoneFixture.thread($0, owner: nil) })
+    let (a, b) = (reading(transport, "a"), reading(transport, "b"))
+    for (id, reply) in [("a", a), ("b", b), ("a", a)] {
+      await model.openThread(id: id)
+      try #require(model.detail?.thread.id == id)
+      _ = model.streams.document(for: reply)
+    }
+    #expect(model.streams.settledParses == 2)
+    await model.disconnect()
+  }
+
+  private func makeStore(_ documents: SettledDocuments) -> MessageStreamStore {
+    MessageStreamStore(pacing: .immediate, makeTicker: { ManualTicker() }, documents: documents)
+  }
+
+  @Test func aChangedTextIsParsedAndReplacesItsOwn() {  // a B4 reply that grows
+    let documents = SettledDocuments()
+    _ = makeStore(documents).document(for: item("m1", text: "Hel"))
+    let other = makeStore(documents)
+    #expect(other.document(for: item("m1", text: "Hello")) == MarkdownParser.parse("Hello"))
+    #expect(other.settledParses == 1 && documents.bytes == 5)
+  }
+
+  /// The live store takes over a page whose replies the page's own store has parsed.
+  @Test func aSecondStoreOnTheCacheDoesNotParse() {
+    let documents = SettledDocuments()
+    let (page, live) = (makeStore(documents), makeStore(documents))
+    let reply = item("m1", text: "Hello")
+    let drawn = page.document(for: reply)
+    live.append("Hello", to: "m1")
+    live.turnFinished()
+    #expect(live.document(for: reply) == drawn)
+    #expect(page.settledParses == 1 && live.settledParses == 0)
+    #expect(!live.hasReplies)  // the handed-over document is not left waiting
+  }
+
+  @Test func aReplyThatStreamedIsKeptWithoutAParse() {
+    let documents = SettledDocuments()
+    let (live, page) = (makeStore(documents), makeStore(documents))
+    live.append("Hello", to: "m1")
+    live.turnFinished()
+    let reply = item("m1", text: "Hello")
+    _ = live.document(for: reply)
+    _ = page.document(for: reply)
+    #expect(live.settledParses == 0 && page.settledParses == 0)
+  }
+
+  @Test func theThreadReadLongestAgoGoesFirstAndTheNewestStays() {
+    let documents = SettledDocuments(limit: 10)
+    let (a, b, c) = (
+      item("a", text: "éé", thread: "a"), item("b", text: "bbbb", thread: "b"),
+      item("c", text: "cccc", thread: "c")
+    )
+    let first = makeStore(documents)
+    _ = first.document(for: a)
+    _ = first.document(for: b)
+    #expect(documents.bytes == 8)  // UTF-8 bytes, not characters
+    _ = makeStore(documents).document(for: a)  // read again: now newer than b
+    _ = first.document(for: c)
+    #expect(documents.document(for: b, text: "bbbb") == nil && documents.bytes == 8)
+    #expect(documents.document(for: a, text: "éé") != nil)
+    let text = String(repeating: "d", count: 20)  // longer than the limit by itself
+    let long = item("d", text: text, thread: "d")
+    let drawn = first.document(for: long)
+    #expect(documents.bytes == 20 && documents.document(for: long, text: text) == drawn)
+    // What a store has on screen is its own, whatever the cache let go.
+    let parses = first.settledParses
+    _ = first.document(for: b)
+    #expect(first.settledParses == parses)
+  }
+
+  /// It holds message text, so a deleted thread, open or not, and an account that left leave none.
+  @Test func aForgottenThreadOrAccountLeavesNoText() async throws {
+    let transport = ScriptedTransport()
+    let model = try await Phone.macModel(
+      transport, threads: ["a", "b", "c"].map { PhoneFixture.thread($0, owner: nil) })
+    let replies = ["a", "b", "c"].map { reading(transport, $0) }
+    await model.openThread(id: "a")
+    for reply in replies { _ = model.streams.document(for: reply) }
+    let documents = model.streams.documents
+    model.forget(threadId: "b")
+    #expect(documents.document(for: replies[1], text: "Reply of b") == nil)
+    #expect(documents.document(for: replies[0], text: "Reply of a") != nil)
+    model.forget(threadId: "a")
+    #expect(documents.document(for: replies[0], text: "Reply of a") == nil)
+    #expect(documents.bytes == "Reply of c".utf8.count)
+    model.forgetWorkspace()
+    #expect(documents.bytes == 0)
+    await model.disconnect()
+  }
+
+  /// A thread deleted elsewhere while the link was down is only missing from the next snapshot.
+  @Test func aThreadMissingFromASnapshotLeavesNoText() async throws {
+    let transport = ScriptedTransport()
+    let threads = ["a", "b"].map { PhoneFixture.thread($0, owner: nil) }
+    let model = try await Phone.macModel(transport, threads: threads)
+    let replies = ["a", "b"].map { reading(transport, $0) }
+    await model.openThread(id: "a")
+    for reply in replies { _ = model.streams.document(for: reply) }
+    let documents = model.streams.documents
+    transport.set(threads: [threads[0]])
+    try await model.refreshSnapshot()
+    #expect(documents.document(for: replies[1], text: "Reply of b") == nil)
+    #expect(documents.document(for: replies[0], text: "Reply of a") != nil)
+    await model.disconnect()
   }
 }

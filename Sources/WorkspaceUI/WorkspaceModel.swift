@@ -1301,6 +1301,8 @@ public final class WorkspaceModel {
     }
     deferredRenames.removeAll()
     threads = snapshot.threads
+    // A thread deleted while its event could not be heard is only missing here.
+    streams.documents.keepOnly(threadIds: listedThreadIds)
     pendingRequestTargets = pendingRequestTargets.filter { listedThreadIds.contains($0.value.threadId) }
     // A filter cleared with its connection was rebased on the threads from before this snapshot.
     if arrivalsAwaitSnapshot || connectionFilter != filterBefore {
@@ -2219,6 +2221,7 @@ public final class WorkspaceModel {
       composerText = ""
       restoringDraft = false
     }
+    streams.documents.forget(threadId: threadId)
     dropSelection(of: threadId)
   }
 
@@ -3136,6 +3139,7 @@ public final class WorkspaceModel {
     activeTurns = [:]
     detail = nil
     streams.reset()
+    streams.documents.removeAll()
     selectedThreadId = nil
     sidebarRequest += 1
     // An open request of the account that left must not move the next sign-in to an empty thread

@@ -251,7 +251,17 @@ struct TabPageBuffer {
     let selected: Bool
     let preview: ThreadDetail?
     let limit: Int?
-    @State private var still = MessageStreamStore()
+    @State private var still: MessageStreamStore
+
+    /// The page's store draws from the model's documents, so a reply parsed for one is not parsed again.
+    init(model: WorkspaceModel, id: String, selected: Bool, preview: ThreadDetail?, limit: Int?) {
+      self.model = model
+      self.id = id
+      self.selected = selected
+      self.preview = preview
+      self.limit = limit
+      _still = State(initialValue: MessageStreamStore(documents: model.streams.documents))
+    }
 
     var body: some View {
       let live = selected ? model.detail.flatMap { $0.thread.id == id ? $0 : nil } : nil

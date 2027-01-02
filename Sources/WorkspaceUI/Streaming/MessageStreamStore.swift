@@ -32,8 +32,12 @@ import WorkspaceProtocol
 
   /// A settled reply's document and the text it was parsed from.
   private typealias Settled = (text: String, document: MarkdownDocument)
-  /// Settled replies by item id. A cache: reading it never changes what a view observes.
+  /// The settled replies drawn from this store, by item id: what is on screen is never let go. A cache:
+  /// reading it never changes what a view observes.
   @ObservationIgnored private var settled: [String: Settled] = [:]
+  /// The documents of the threads read lately, shared by the model's stores. `reset()` leaves it alone, so
+  /// another thread does not forget them; the model forgets what is gone.
+  let documents: SettledDocuments
   /// The last documents of the streams a turn's end let go, by native item id, with the text each
   /// received: the row takes one in place of a parse when its stored text is that text.
   @ObservationIgnored private var handedOver: [String: Settled] = [:]
@@ -43,14 +47,20 @@ import WorkspaceProtocol
   /// once for the turn, all its streams together, and not at all when none were.
   @ObservationIgnored var onEndBurst: (@MainActor (Int) -> Void)?
 
-  public convenience init() {
-    self.init(pacing: .paced, makeTicker: { DisplayTicker() })
+  public convenience init() { self.init(documents: SettledDocuments()) }
+
+  convenience init(documents: SettledDocuments) {
+    self.init(pacing: .paced, makeTicker: { DisplayTicker() }, documents: documents)
   }
 
-  init(pacing: RevealPacing, makeTicker: @escaping @MainActor () -> any RevealTicker) {
+  init(
+    pacing: RevealPacing, makeTicker: @escaping @MainActor () -> any RevealTicker,
+    documents: SettledDocuments = SettledDocuments()
+  ) {
     self.pacing = pacing
     preferredPacing = pacing
     self.makeTicker = makeTicker
+    self.documents = documents
   }
 
   /// The transcripts that draw this store, by an id each makes for itself: two windows can show one
@@ -143,20 +153,27 @@ import WorkspaceProtocol
   }
 
   /// The document the row draws, chosen as `text(for:)` chooses. The stream's own document when it
-  /// wins, so a reveal re-evaluates only the row that reads that stream; otherwise the stored text
-  /// parsed once, cached by item id and text, or the last document of the item's stream when the turn's
-  /// end handed it over with this very text.
+  /// wins, so a reveal re-evaluates only the row that reads that stream; otherwise the document
+  /// of the stored text: this store's own, the shared cache's, the last document of the item's stream when
+  /// the turn's end handed it over with this very text, or a parse.
   func document(for item: DisplayItem) -> MarkdownDocument {
     let stored = item.payload["text"]?.stringValue ?? ""
     if let stream = winningStream(for: item, stored: stored) { return stream.document }
     if let entry = settled[item.id], entry.text == stored { return entry.document }
+    // Taken whichever document is used: one left waiting would keep a page on the live store.
+    let handed = item.nativeItemId.flatMap { handedOver.removeValue(forKey: $0) }
     let document: MarkdownDocument
-    if let id = item.nativeItemId, let handed = handedOver.removeValue(forKey: id), handed.text == stored {
-      document = handed.document
+    if let kept = documents.document(for: item, text: stored) {
+      document = kept
     } else {
-      settledParses += 1
-      RenderWork.note(.parses, in: item.threadId)
-      document = MarkdownParser.parse(stored)
+      if let handed, handed.text == stored {
+        document = handed.document
+      } else {
+        settledParses += 1
+        RenderWork.note(.parses, in: item.threadId)
+        document = MarkdownParser.parse(stored)
+      }
+      documents.keep(document, for: item, text: stored)
     }
     settled[item.id] = (stored, document)
     return document
