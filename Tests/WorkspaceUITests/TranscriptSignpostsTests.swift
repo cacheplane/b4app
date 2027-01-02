@@ -25,24 +25,48 @@
         ])
     }
 
-    /// Marks made outside a probe reach the system alone.
-    @Test func aProbeHearsOnlyItsOwnTest() {
+    @Test func anEndCanHaveOneValueOrNone() {
       let probe = TranscriptSignposts.Probe()
-      TranscriptSignposts.begin("card").end(1)
-      #expect(probe.marks.isEmpty)
+      heard(by: probe) {
+        TranscriptSignposts.begin("open").end()
+        TranscriptSignposts.begin("card").end(1)
+      }
+      #expect(
+        probe.marks == [
+          Mark(phase: .began, name: "open"), Mark(phase: .ended, name: "open"),
+          Mark(phase: .began, name: "card"), Mark(phase: .ended, name: "card", values: [1]),
+        ])
     }
 
-    /// Nothing the wrapper takes can hold a text.
+    /// A task begun under a probe is heard by it, and another suite's, which runs meanwhile, is not.
+    @Test func aProbeHearsOnlyItsOwnTest() async {
+      let probe = TranscriptSignposts.Probe()
+      await TranscriptSignposts.$probe.withValue(probe) {
+        TranscriptSignposts.begin("card").end(1)
+        await Task { TranscriptSignposts.begin("card").end(2) }.value
+        await Task.detached { @MainActor in TranscriptSignposts.begin("card").end(3) }.value
+      }
+      TranscriptSignposts.begin("card").end(4)
+      #expect(ends("card", in: probe) == [[1], [2]])
+    }
+
+    /// Nothing the wrapper takes can hold a text. What it may take is listed, since a text has many types (`some
+    /// StringProtocol`, a generic, a `URL`).
     @Test func theWrapperTakesNoText() throws {
       let sources = try SourceScan.code(in: "Sources/WorkspaceUI")
       let wrapper = try #require(sources["Sources/WorkspaceUI/TranscriptSignposts.swift"])
       // To the body's brace, so a signature over several lines is read whole.
       let signatures = try SourceScan.matches(of: #"\b(?:func\s+\w+|init)\b[^{]*"#, in: wrapper).map { $0[0] }
       #expect(signatures.count >= 3)
+      let allowed: Set = ["StaticString", "EventKind?", "Int?", "OSSignpostIntervalState", "Mark"]
       for signature in signatures {
-        let texts = try SourceScan.matches(of: #"\b(?:String|Substring|Any|JSONValue)\b"#, in: signature)
-        #expect(texts.isEmpty, "\(signature)")
+        // What follows each colon: a parameter's type, or a generic's bound.
+        let types = try SourceScan.matches(of: #":\s*([^,=)]*[^,=)\s])"#, in: signature).map { $0[1] }
+        #expect(!types.isEmpty && allowed.isSuperset(of: types), "\(signature)")
       }
+      // Nor can one be set on it: only the tests' mark and probe have a variable that is not private.
+      let variables = try SourceScan.matches(of: #"^(?!.*\bprivate\b).*\bvar\s+(\w+)"#, in: wrapper)
+      #expect(variables.map { $0[1] } == ["phase", "name", "kind", "values", "probe"])
     }
 
     // MARK: - The model's marks
@@ -124,6 +148,22 @@
       await TranscriptSignposts.$probe.withValue(probe) { await model.openThread(id: "t1") }
       #expect(ends("read", in: probe) == [[]] && ends("open", in: probe) == [[]])
       await model.disconnect()
+    }
+
+    @Test func aLinkThatDropsDuringTheReadEndsBothWithNoValue() async throws {
+      let transport = ScriptedTransport()
+      let model = try await model(transport)
+      transport.script(.threadRead, [.hold])
+      let probe = TranscriptSignposts.Probe()
+      try await TranscriptSignposts.$probe.withValue(probe) {
+        let opening = Task { await model.openThread(id: "t1") }
+        try await waitUntil("the read") { transport.heldCount(.threadRead) == 1 }
+        #expect(ends("read", in: probe).isEmpty && ends("open", in: probe).isEmpty)
+        await model.disconnect()
+        await opening.value
+      }
+      #expect(model.detail == nil)
+      #expect(ends("read", in: probe) == [[]] && ends("open", in: probe) == [[]])
     }
 
     @Test func anOpenOvertakenByAnotherStillEnds() async throws {
@@ -245,16 +285,20 @@
       let detail = F.detail(turns, items)
       let built = DenseTranscript.entries(items: detail.items, turns: detail.turns, open: []).count
       try #require(built > 12)
-      let probe = TranscriptSignposts.Probe()
-      try heard(by: probe) {
-        let screen = HostedScreen(
-          TranscriptView(
-            detail: detail, streams: MessageStreamStore(), folds: TranscriptFolds(initialRows: 12)),
-          size: CGSize(width: 720, height: 480))
-        defer { screen.close() }
-        try screen.layout("the transcript") { !ends("project", in: probe).isEmpty }
+      // The thread's own page, and a neighbour's, which is cut on a path of its own.
+      for previewLimit in [nil, 12] as [Int?] {
+        let probe = TranscriptSignposts.Probe()
+        try heard(by: probe) {
+          let screen = HostedScreen(
+            TranscriptView(
+              detail: detail, streams: MessageStreamStore(), folds: TranscriptFolds(initialRows: 12),
+              previewLimit: previewLimit),
+            size: CGSize(width: 720, height: 480))
+          defer { screen.close() }
+          try screen.layout("the transcript") { !ends("project", in: probe).isEmpty }
+        }
+        #expect(ends("project", in: probe).first == [40, built])
       }
-      #expect(ends("project", in: probe).first == [40, built])
     }
 
     @Test func theCardIsMarkedWithItsRows() async throws {
