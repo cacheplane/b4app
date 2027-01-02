@@ -69,6 +69,15 @@ import Testing
     #expect(stream.shown == "a")
   }
 
+  /// No time, or a clock that went back, shows nothing and takes nothing from the time that comes after.
+  @Test func timeThatDidNotPassCountsForNothing() {
+    var pace = RevealPace()
+    let none = [Duration.zero, .seconds(-5)].map { pace.advance(by: $0, backlog: 120, minimumStep: 1) }
+    #expect(none == [0, 0])
+    let one = pace.advance(by: RevealPace.beat, backlog: 120, minimumStep: 1)
+    #expect(one == 10)
+  }
+
   /// A Mac that slept through the reply shows it whole on waking.
   @Test func aVeryLateTickShowsEverythingOnce() {
     let ticker = ManualTicker()
@@ -278,12 +287,16 @@ import Testing
   }
 
   /// The ticker measures from the start that began its loop: neither a second `start()` nor idle time counts.
+  /// The clock is read before the tick, so the time a tick's own work takes is in the next one.
   @Test func aDisplayTickerReportsTheTimeSinceTheLastTick() async {
     let frames = ManualFrames()
     var time = ContinuousClock.now
     var elapsed: [Duration] = []
     let ticker = DisplayTicker(frame: { try await frames.wait() }, now: { time })
-    ticker.onTick = { elapsed.append($0) }
+    ticker.onTick = {
+      elapsed.append($0)
+      if elapsed.count == 1 { time += .milliseconds(5) }  // the first tick's work
+    }
     func frame(after wait: Duration) async {
       await frames.requested()
       time += wait
@@ -299,7 +312,31 @@ import Testing
     ticker.start()
     await frame(after: .milliseconds(16))
     ticker.stop()
-    #expect(elapsed == [.milliseconds(40), .milliseconds(10), .milliseconds(16)])
+    #expect(elapsed == [.milliseconds(40), .milliseconds(15), .milliseconds(16)])
+  }
+
+  /// A reply that ends and another that begins inside one tick: the new loop measures from its own start.
+  @Test func aDisplayTickerRestartedInsideATickMeasuresFromThere() async {
+    let frames = ManualFrames()
+    var time = ContinuousClock.now
+    var elapsed: [Duration] = []
+    let ticker = DisplayTicker(frame: { try await frames.wait() }, now: { time })
+    ticker.onTick = { [weak ticker] passed in
+      elapsed.append(passed)
+      guard elapsed.count == 1 else { return }
+      time += .milliseconds(7)
+      ticker?.stop()
+      ticker?.start()
+    }
+    ticker.start()
+    for wait in [Duration.milliseconds(40), .milliseconds(10)] {
+      await frames.requested()
+      time += wait
+      frames.release()
+      await frames.requested()
+    }
+    ticker.stop()
+    #expect(elapsed == [.milliseconds(40), .milliseconds(10)])  // not 17
   }
 }
 

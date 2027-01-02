@@ -11,9 +11,10 @@ struct RevealPace {
   /// The time heard of and not yet shown for, in nanoseconds.
   private var owed: Int64 = 0
 
-  /// The characters to show now: one step for each whole beat owed, until the backlog is empty.
+  /// The characters to show now: one step for each whole beat owed, until the backlog is empty. An
+  /// `elapsed` below zero counts as none, so it never holds back time already owed.
   mutating func advance(by elapsed: Duration, backlog: Int, minimumStep: Int) -> Int {
-    let (seconds, attoseconds) = elapsed.components
+    let (seconds, attoseconds) = max(elapsed, .zero).components
     owed += seconds * 1_000_000_000 + attoseconds / 1_000_000_000
     var left = backlog
     // Ends with the backlog, so hours asleep are not counted beat by beat.
