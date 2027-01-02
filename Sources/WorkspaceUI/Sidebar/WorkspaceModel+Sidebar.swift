@@ -1,6 +1,9 @@
 import Foundation
 import WorkspaceProtocol
 
+/// TEMPORARY (the stall meter's control): the rows and cards tapped, and how many of the taps were held.
+var stallControl = (taps: 0, held: 0)
+
 extension WorkspaceModel {
   /// What the sidebar draws: the threads under the connection filter, arranged by the view
   /// settings, with the cards the owner hid left as rows and the held failed card kept (none is held at
@@ -121,6 +124,15 @@ extension WorkspaceModel {
   /// before showing the detail, so the detail coming on screen cannot mark the thread that was open
   /// before (still loaded until `openThread` replaces it) read.
   func openFromSidebar(_ thread: ConversationThread, showDetail: @escaping @MainActor () -> Void) {
+    // TEMPORARY (the stall meter's control): before the `Task`, so that it holds the tap itself, from the
+    // sixth tap on. The first five are what opening a thread costs by itself.
+    if ProcessInfo.processInfo.environment["LAYOUT_STALL_CONTROL"] == "1" {
+      stallControl.taps += 1
+      if stallControl.taps > 5 {
+        usleep(100_000)
+        stallControl.held += 1
+      }
+    }
     Task {
       selectedThreadId = thread.id
       showDetail()
