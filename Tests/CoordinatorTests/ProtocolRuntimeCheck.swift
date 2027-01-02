@@ -65,7 +65,7 @@ enum ProtocolRuntimeCheck {
       stage = .settlement
       try await waitForTurn(database, operation: operation, outcome: .completed)
       stage = .transcript
-      try verifyReply(database, thread: thread, prompt: prompt, expected: expected)
+      try await verifyReply(database, thread: thread, prompt: prompt, expected: expected)
       await sessions.shutdown()
 
       stage = .reopen
@@ -76,7 +76,7 @@ enum ProtocolRuntimeCheck {
       guard duplicate.turn.id == started.turn.id, duplicate.turn.nativeTurnId == root,
         duplicate.turn.outcome == .completed, try database.turns(threadId: thread).count == 1
       else { throw Failure.replay }
-      try verifyReply(database, thread: thread, prompt: prompt, expected: expected)
+      try await verifyReply(database, thread: thread, prompt: prompt, expected: expected)
 
       stage = .stop
       // A final model step can legitimately finish after Stop. Hold a real tool instead so the
@@ -156,7 +156,7 @@ enum ProtocolRuntimeCheck {
       tools.first?.payload == ["name": "fixture_guarded", "status": status]
     else { throw Failure.tool }
     // Tool proposals can have an empty assistant message before the final text.
-    try verifyReply(
+    try await verifyReply(
       database, thread: thread, prompt: prompt,
       expected: decision == .allowOnce ? "The tool ran once." : "The guarded tool was refused.",
       toolProposal: true)
@@ -212,23 +212,30 @@ enum ProtocolRuntimeCheck {
     throw outcome == .cancelled ? Failure.stop : Failure.settlement
   }
 
+  /// A run that is over before its submission returns ends the turn by its receipt, before the observer has
+  /// read the last image, so this looks again for a while: less than the observer's own 30-second reread,
+  /// which must not stand in for a missed end.
   private static func verifyReply(
     _ database: WorkspaceDatabase, thread: String, prompt: String, expected: String,
     toolProposal: Bool = false
-  ) throws {
-    let messages = try database.displayItems(threadId: thread)
-    func texts(_ role: DisplayItemRole) -> [String] {
-      messages.filter { $0.role == role }.compactMap {
-        $0.payload["text"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+  ) async throws {
+    func settled() throws -> Bool {
+      let messages = try database.displayItems(threadId: thread)
+      func texts(_ role: DisplayItemRole) -> [String] {
+        messages.filter { $0.role == role }.compactMap {
+          $0.payload["text"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
       }
+      let reply = texts(.assistant)
+      return texts(.user) == [prompt]
+        && (reply == [expected] || (toolProposal && reply == ["", expected]))
+        // A reply that has settled no longer says it is growing.
+        && !messages.contains { $0.role == .assistant && $0.isLiveReply }
     }
-    let reply = texts(.assistant)
-    guard texts(.user) == [prompt], reply == [expected] || (toolProposal && reply == ["", expected]) else {
-      throw Failure.transcript
-    }
-    // A reply that has settled no longer says it is growing.
-    guard !messages.contains(where: { $0.role == .assistant && $0.isLiveReply }) else {
-      throw Failure.transcript
+    let deadline = ContinuousClock.now + .seconds(10)
+    while try !settled() {
+      guard ContinuousClock.now < deadline else { throw Failure.transcript }
+      try await Task.sleep(for: .milliseconds(50))
     }
   }
 }
