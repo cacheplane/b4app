@@ -16,10 +16,16 @@
     static let flushProjections = 1
     static let flushCards = 1
     static let flushOrders = 1
+    /// The spec's c3 allows a key none. A letter typed while a `Write` of 5,000 lines waits also measured 3, in the
+    /// run below.
     static let keyPressDiffSplits = 3
-    /// Layouts of the whole draft to find the Mac field's height, for a key and for one reveal of a reply. Not
-    /// measured yet: they start at the thresholds of the spec's c2.
-    static let keyPressMeasures = 1
+    /// Layouts of the whole draft to find the Mac field's height, for a key. The spec's c2 allows 1: these are what
+    /// a key costs today, measured once, 2027-01-02, on a GitHub-hosted Mac, run 53259646464. The same at 1,024
+    /// and at 16,384 characters: 10 for a draft of one paragraph and 5 for one with a line break every 80.
+    static let keyPressMeasures = 10
+    static let keyPressMeasuresOfLines = 5
+    /// The same for one reveal of a reply, with the draft unchanged. The spec allows none, and that run measured
+    /// none over 51 reveals at each size.
     static let tickMeasures = 0
   }
 

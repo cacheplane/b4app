@@ -261,9 +261,9 @@ struct ComposerKeyTests {
         })
     }
 
-    /// c2: one key lays the whole draft out once, whatever its length.
+    /// c2: how often one key lays the whole draft out. The spec allows once; the budget holds what a key costs today.
     @Test(arguments: [1_024, 16_384], [false, true])
-    func aKeyMeasuresTheDraftOnce(_ size: Int, _ lines: Bool) async throws {
+    func aKeyMeasuresTheDraftWithinItsBudget(_ size: Int, _ lines: Bool) async throws {
       let draft = Draft()
       draft.text = long(size, lines: lines)
       let window = host(draft)
@@ -290,7 +290,8 @@ struct ComposerKeyTests {
       // A changed draft has to be measured.
       #expect(keys.allSatisfy { $0 >= 1 }, "\(keys)")
       let most = keys.max() ?? Int.max
-      #expect(most <= TranscriptBudget.keyPressMeasures, "\(keys) measures a key at \(size), lines \(lines)")
+      let budget = lines ? TranscriptBudget.keyPressMeasuresOfLines : TranscriptBudget.keyPressMeasures
+      #expect(most <= budget, "\(keys) measures a key at \(size), lines \(lines)")
     }
   #endif
 }

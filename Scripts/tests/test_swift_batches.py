@@ -73,7 +73,7 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
             for case in ('CalloutEdgeWindowTests/aLitCardChangesColourInPlace', 'LayerMotionTests/aStoppedRingKeepsItsPlace',
                          'NewThreadHorizonTests/itTravelsToTheFieldAndBack',
                          'ProjectCapsulesViewTests/theRingsStopWhenTheWindowIsNotInFront',
-                         'ColumnSlideTests/theTextIsWrappedOnceForASlide'):
+                         'ColumnSlideTests/aSlideWrapsTheTextWithinItsBudget'):
                 self.assertEqual(batches(f'WorkspaceUITests.{case}()'), [3])
             for run in runs[2:4]:
                 self.assertTrue(run.startswith('1 0 test --skip-build --filter '))
