@@ -117,6 +117,34 @@ import Testing
     #expect(allowed == listed, "\(listed.subtracting(allowed).sorted())")
   }
 
+  /// The Swift files of `Sources` and `Apps` that name one of `words` outside a comment line.
+  private func files(naming words: [String]) throws -> Set<String> {
+    var files: Set<String> = []
+    for directory in ["Sources", "Apps"] {
+      for (path, text) in try SourceScan.code(in: directory)
+      where words.contains(where: { text.contains($0) }) { files.insert(path) }
+    }
+    return files
+  }
+
+  /// The transcript's marks go through a wrapper that no text can be passed to.
+  @Test func theSignposterIsInOneFile() throws {
+    #expect(
+      try files(naming: ["OSSignposter", "os_signpost"]) == ["Sources/WorkspaceUI/TranscriptSignposts.swift"])
+  }
+
+  /// The pure rules and the parser are timed from outside.
+  @Test func onlyTheModelTheRevealAndTwoViewsMakeMarks() throws {
+    // The wrapper may name itself.
+    let callers = try files(naming: ["TranscriptSignposts."])
+      .subtracting(["Sources/WorkspaceUI/TranscriptSignposts.swift"])
+    #expect(
+      callers == [
+        "Sources/WorkspaceUI/WorkspaceModel.swift", "Sources/WorkspaceUI/Streaming/MessageStream.swift",
+        "Sources/WorkspaceUI/TranscriptView.swift", "Sources/WorkspaceUI/ThreadCard/ThreadCardView.swift",
+      ])
+  }
+
   @Test func theRolesAreTheSpecs() {
     #expect(GlyphRole.control.spec(phone: false) == .init(size: 14, weight: .regular, textStyle: .body))
     #expect(GlyphRole.control.spec(phone: true) == .init(size: 18, weight: .regular, textStyle: .body))

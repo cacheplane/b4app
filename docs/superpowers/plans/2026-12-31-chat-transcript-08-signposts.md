@@ -1,8 +1,10 @@
 # Transcript Signposts Implementation Plan (Order step 8, B2)
 
+Amended 2027-01-01 for what landed since (D-436 to D-444); the Release build and the recording wait for a free Mac.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A recording of either app in Instruments shows when a thread opens, is read, takes an event, is projected, draws its card and reveals text, with sizes and no content.
+**Goal:** A recording of either app in Instruments shows when a thread opens, is read, takes an event, is projected, draws its card (the Mac's alone) and reveals text, with sizes and no content.
 
 **Architecture:** One file, `TranscriptSignposts.swift`, holds the app's only `OSSignposter` behind a wrapper that has no parameter a text could go in. The model, the reveal and two views call it around work that already happens; the pure rules and the parser are not touched. A DEBUG-only task-local probe lets tests see the marks.
 
@@ -10,7 +12,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-31-chat-transcript-defects-and-evidence-design.md`, section B item 5 ("Signposts") and "Where the sections disagree, this holds". `UI/` is `Sources/WorkspaceUI/`, `UT/` is `Tests/WorkspaceUITests/`.
 
-**Depends on:** step 2 (`SourceScan`, for the source checks). It is step 8, so branch `blove/transcript-signposts` from a freshly fetched `origin/main` after steps 1 to 7. One branch, one pull request.
+**Depends on:** step 2 (`SourceScan`, for the source checks). One branch, one pull request. The branch is `blove/chat-transcript-08-signposts`, made from main at `1793ce04` (D-444), before step 7 (D-446, pull request 562) had merged. Name that commit in the gate record, and merge main in before this merges. Pull request 558 (D-442) is not needed. It edits `WorkspaceModel.swift`, `AGENTS.md` and the end of the milestones table, so whichever lands second merges main again.
 
 ## Global Constraints
 
@@ -19,30 +21,39 @@
 - Call it from views and the model, never inside `DenseTranscript.entries`, `WorkCard` or `StreamingMarkdown`. `StreamingMarkdown` stays Foundation-only.
 - Exactly these names: `open`, `read`, `apply`, `project`, `card`, `reveal`, and the event `turn-ended`.
 - No behaviour changes: no write to `detail`, await, or return moves. No speed is claimed, and no test reads a clock.
-- Nothing is sent or stored by the app; README line 3, "There is no telemetry.", stays as it is.
+- The app neither sends nor stores the marks: D-437's "Local only" holds for them too. The README is not edited.
 - Tests: `./Scripts/test-swift.sh --filter '...'`, one run at a time. Fixtures and fake runtimes only.
 - Before each commit: `swift format lint --strict --recursive Sources Tests Apps Package.swift`. Stage files by name. Trailer: `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`.
+- While another session holds the Mac, no step that builds, tests, runs or records is done locally, and CI's run is the first build. Run only the format lint, `Scripts/docs-index.sh --check`, `python3 Scripts/check_target_dependencies.py` and `git diff --check`. Do not weaken a test to save a run, and do not push tests ahead of the code only to see them fail.
+- The Swift in this plan is uncompiled text. Where a block does not fit the code, keep what it is for and say so in the report.
 
 ## The marks
 
-Anchors are `3dd6359d`, all checked there. Steps 4 to 6 edit `WorkspaceModel.swift` and `TranscriptView.swift` first, so **find each place by the statement, not the line**.
+Lines were read again at `1793ce04`, after D-436 to D-444; step 7's head (`0a76f747`) moves none of them. Find each place by its function **and** statement: `detail = next` stands twice in the model and `streams.turnFinished()` three times.
 
-| Name | Where at HEAD | Begins | Ends | Values at the end |
+| Name | Where | Begins | Ends | Values at the end |
 |---|---|---|---|---|
-| `open` | `WorkspaceModel.loadDetail`, 1622 | after `guard let client` | right after `detail = next` (1695) | items published |
-| `read` | the `client.request(ThreadRead.self, …)` at 1644 (`loadDetail`) and 2222 (`refetch`) | before the request | when it answers | items in the answer |
-| `apply` | `applyToDetail`, 2830, not for `.messageDelta` | after the guard for the open thread; carries the event kind | when the function returns | none |
-| `project` | `TranscriptContent.window`, `TranscriptView.swift:446` | before `entries` | after the cut | items, then entries |
-| `card` | `WorkCard.of` in `ThreadCardView.body`, `ThreadCardView.swift:47` | before | after | rows; 0 with no card |
-| `reveal` | `MessageStream.reveal(upTo:)`, `MessageStream.swift:119` | after its guard | after `onReveal` | UTF-8 bytes revealed |
-| `turn-ended` | beside `streams.turnFinished()` at 2857, for `.turnFinished` only | an event | | none |
+| `open` | `WorkspaceModel.loadDetail`, 1686 | after `guard let client` (1689) | right after `detail = next` at 1765; the other one, 1886, is `reconcileThread`'s and stays unmarked | items published |
+| `read` | `client.request(ThreadRead.self, …)` at 1711 (`loadDetail`) and 2301 (`refetch`, the branch that is not a peek) | before the request | when it answers | items in the answer, before `upToDate(_:asked:)` |
+| `apply` | `applyToDetail(_:item:)`, 2964, not for `.messageDelta` | after the guard for the open thread (2966); carries the event kind | when the function returns | none |
+| `project` | `TranscriptContent.window`, `TranscriptView.swift:557` | before `entries` | after the cut | items, then entries |
+| `card` | `WorkCard.of` in `ThreadCardView.body`, `ThreadCardView.swift:47`, macOS only | before | after | rows; 0 with no card |
+| `reveal` | `MessageStream.reveal(upTo:)`, `MessageStream.swift:122` | after its guard | after `onReveal` | UTF-8 bytes revealed |
+| `turn-ended` | inside the `if` at 2994, beside `streams.turnFinished()` at 2997, for `.turnFinished` only; the calls at 2336 (`refetch`) and 3058 (`keepStreams`) mark nothing | an event | | none |
 
 Calls the spec leaves open, made here:
 
 - **An interval that did not finish ends with no value.** A superseded open, a refused read and a deleted thread all leave early. An interval left open would run to the end of the recording.
 - **`entries` in `project` is every entry built, before the window is cut.** That is the work the mark is around.
-- **Not marked:** a peek (2220), `reconcileThread`'s read, pages of `thread.history`, the card `SidebarErrorBanner` builds, `TranscriptView.reveal`'s projection, and a final text that replaces the received one (`MessageStream.replace`). The spec names none of them.
-- **`loadDetail` also refreshes the open thread**, so an `open` is not always a press. The spec's F3 spans tell those apart; these marks do not.
+- **Not marked:** a peek (2299), `reconcileThread`'s read, pages of `thread.history`, the card `SidebarErrorBanner` builds, `TranscriptView.reveal`'s projection, and a final text that replaces the received one (`MessageStream.replace`). The spec names none of them. Also not marked: the neighbours' peeks (`NeighbourDetails`), the read behind a prepared thread (`prepareThread`), the patch a page from the Mac makes (`patchItems`), `upToDate(_:asked:)`, `LiveRows` and `hearItem(of:at:)`. An `apply` is what an event did to the thread on screen. Events that never reach the body of `applyToDetail` have none: `thread.updated`, background tasks, a request event that `applyRequestTarget` refuses, a runtime's own retry (`noteRetry`), and whatever comes before the thread's detail is on screen. So no `apply` does not mean no event. Events a repair held (D-441) are marked when they are applied. A running tool's output reaches the model as `tool.started` and is marked.
+- **`loadDetail` also refreshes the open thread:** after each `refreshSnapshot` (a gap's repair included), after a wake, and after a Stop that the turn's own end beat. So an `open` is not always a press. On the phone a thread prepared ahead gives an `open` with no `read`, and one opened from outside gives an `open` for each try until it is found. The spec's F3 spans tell those apart; these marks do not.
+- **A neighbour page in the iPhone's pager is projected by the same function,** so it makes `project` marks of its own, several as it grows.
+
+Rulings made on 2027-01-01, where what landed differs from the plan:
+
+- **Step 7 is not waited for.** No mark stands on it: its one change in `WorkspaceUI` is the words of `TranscriptRow.note`.
+- **A `read` ends before the merge (D-436, D-444).** It says what the answer held, and `open` says what was shown, so the two can differ.
+- **The Release build and the recording are no condition for merging.** They wait for a free Mac, and the recording also for the owner's yes.
 
 ## Review Focus
 
@@ -63,7 +74,8 @@ Calls the spec leaves open, made here:
 
 **Interfaces:**
 - Consumes: `EventKind` (`WorkspaceProtocol/Events.swift`); step 2's `SourceScan.code(in:)`, which gives each file by its path from the root with its comment lines emptied.
-- Produces, for Tasks 2 and 3 (main actor, as all of `WorkspaceUI` is by default):
+- **While the Mac is held** (Global Constraints) the **Run** steps are not done and CI's run is the first. Say so in the report; never report an expected result as seen.
+- Produces, for Tasks 2 and 3 (main actor, as all of `WorkspaceUI` is by default). Uncompiled text:
 
 ```swift
 enum TranscriptSignposts {
@@ -91,7 +103,7 @@ enum TranscriptSignposts {
 }
 ```
 
-- [ ] **Step 1: Write the failing source check** in `GlyphTests`. It reads the sources through `SourceScan`; do not write a second scanner.
+- [ ] **Step 1: Write the failing source check** in `GlyphTests`. It reads the sources through `SourceScan`; do not write a second scanner. Uncompiled text.
 
 ```swift
 /// The Swift files of `Sources` and `Apps` that name one of `words` outside a comment line.
@@ -112,7 +124,7 @@ private func files(naming words: [String]) throws -> Set<String> {
 
 - [ ] **Step 2: Run it.** `./Scripts/test-swift.sh --filter 'GlyphTests/theSignposterIsInOneFile'`. Expected: FAIL, the set is empty.
 
-- [ ] **Step 3: Write the wrapper's tests** in the new file. The suite is `@MainActor`, and the file's tests are inside `#if DEBUG`.
+- [ ] **Step 3: Write the wrapper's tests** in the new file. The suite is `@MainActor`, and the file's tests are inside `#if DEBUG`. Uncompiled text.
 
 ```swift
 @Suite @MainActor struct TranscriptSignpostsTests {
@@ -143,15 +155,20 @@ private func files(naming words: [String]) throws -> Set<String> {
 
   /// Nothing the wrapper takes can hold a text.
   @Test func theWrapperTakesNoText() throws {
-    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-      .deletingLastPathComponent().appendingPathComponent("Sources/WorkspaceUI/TranscriptSignposts.swift")
-    let signatures = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
-      .filter { $0.contains("func ") || $0.contains("init(") }
+    let sources = try SourceScan.code(in: "Sources/WorkspaceUI")
+    let wrapper = try #require(sources["Sources/WorkspaceUI/TranscriptSignposts.swift"])
+    // To the body's brace, so a signature over several lines is read whole.
+    let signatures = try SourceScan.matches(of: #"\b(?:func\s+\w+|init)\b[^{]*"#, in: wrapper).map { $0[0] }
     #expect(signatures.count >= 3)
-    for line in signatures { #expect(!line.contains(/\bString\b|\bAny\b|JSONValue/), "\(line)") }
+    for signature in signatures {
+      let texts = try SourceScan.matches(of: #"\b(?:String|Substring|Any|JSONValue)\b"#, in: signature)
+      #expect(texts.isEmpty, "\(signature)")
+    }
   }
 }
 ```
+
+  `StaticString` is one word, so `\bString\b` does not match it. In the wrapper write no `.init(` call, which the pattern would take for a signature.
 
   Run `./Scripts/test-swift.sh --filter 'TranscriptSignpostsTests'`. Expected: the build FAILS, no `TranscriptSignposts` in scope.
 
@@ -161,6 +178,7 @@ private func files(naming words: [String]) throws -> Set<String> {
   - The begin message is `"\(kind.rawValue, privacy: .public)"`, or none. The end message is the values, each `privacy: .public`, separated by a space, or none.
   - The probe is a task local, not a shared list, so suites that run in parallel cannot hear each other. Its writes are inside `#if DEBUG`; the signposts are not. A probe is needed because the system keeps no signpost that nobody is recording: `OSLogStore(scope: .currentProcessIdentifier)` returned none in a scratch program on this Mac. In that program a task local was also read inside a hosted view's `body` during `layoutSubtreeIfNeeded()`, and by a `Task` begun under it.
   - The file's comment says what the marks are not: `project` does not contain layout, and `reveal` is not a drawn frame.
+  - If CI does not compile it, look first at `@TaskLocal` under the target's main-actor default (`Package.swift:10`; the repository's only other task local is in a test target), and at the interval state kept in `Interval`, which is not `Sendable`.
 
 - [ ] **Step 5: Run.** `./Scripts/test-swift.sh --filter 'GlyphTests|TranscriptSignpostsTests'`. Expected: PASS.
 
@@ -173,11 +191,12 @@ private func files(naming words: [String]) throws -> Set<String> {
 - Test: `Tests/WorkspaceUITests/TranscriptSignpostsTests.swift`
 
 **Interfaces:**
-- Consumes: Task 1's `begin`, `event`, `Interval.end`, `Probe`. Test helpers at HEAD: `ScriptedTransport` (`script`, `heldCount`, `release`, `setRead`, `recorded`), `Phone.macModel(_:threads:connections:)`, `PhoneFixture.thread(_:owner:)`, `CardFixture` (`working`, `turn`, `ended`, `numbered`), `waitUntil`, `AdapterEvent.threadUpdated`.
-- From earlier steps, to live beside and not to change: A3's `upToDate(_:asked:)` in both reads, and the `at:` and `inSnapshot:` of `apply`; A2's held events. An event A3 finds covered by a read still reaches `applyToDetail`, so it is still marked.
+- Consumes: Task 1's `begin`, `event`, `Interval.end`, `Probe`. Test helpers, read at `1793ce04`: `ScriptedTransport` (`script`, `heldCount`, `release`, `setRead`, `recorded`), `Phone.macModel(_:threads:connections:)`, `PhoneFixture.thread(_:owner:)`, `CardFixture` (`working`, `turn`, `ended`, `numbered`), `waitUntil`, `AdapterEvent.threadUpdated`.
+- To live beside and not to change: `upToDate(_:asked:)` in both reads (D-436, D-444), which runs after the `read` mark has ended; `hearItem(of:at:)`, which `apply(_:at:inSnapshot:)` calls before `applyToDetail(_:item:)`; and `EventHold` with `repairAfterGap` (D-441). An item event that a read already covers still reaches `applyToDetail`, where only its row is not written, so it is still marked.
 - Produces: the marks `open`, `read`, `apply`, `turn-ended`.
+- **While the Mac is held** (Global Constraints) the **Run** steps are not done and CI's run is the first. Say so in the report; never report an expected result as seen.
 
-- [ ] **Step 1: Write the failing tests.** Helpers in the suite:
+- [ ] **Step 1: Write the failing tests.** Helpers in the suite (uncompiled text; the helpers they call were read at `1793ce04`):
 
 ```swift
 typealias F = CardFixture
@@ -233,7 +252,7 @@ private func count(_ phase: Mark.Phase, _ name: String, in probe: TranscriptSign
 }
 ```
 
-Tests:
+Tests (uncompiled text):
 
 ```swift
 @Test func openingAThreadMarksTheOpenAndTheReadInIt() async throws {
@@ -300,7 +319,7 @@ Tests:
   await model.disconnect()
 }
 
-@Test func everyEventOfTheOpenThreadButATokenIsMarkedWithItsKind() async throws {
+@Test func anEventAppliedToTheThreadOnScreenIsMarkedButNotAToken() async throws {
   let model = try await model(ScriptedTransport())
   await model.openThread(id: "t1")
   let probe = TranscriptSignposts.Probe()
@@ -333,15 +352,38 @@ Tests:
   // Another turn is still at work.
   #expect(try await marks([F.turn(), F.turn("t2")], event(.turnFinished, turn: F.ended())) == 0)
 }
+
+@Test func theReadCountsItsAnswerAndTheOpenWhatItShows() async throws {
+  let transport = ScriptedTransport()
+  let model = try await model(transport)
+  transport.script(.threadRead, [.hold])
+  let answer = try JSONValue(
+    encoding: read(thread("t1"), turns: [F.turn()], items: F.numbered(F.working)))
+  let probe = TranscriptSignposts.Probe()
+  try await TranscriptSignposts.$probe.withValue(probe) {
+    let opening = Task { await model.openThread(id: "t1") }
+    try await waitUntil("the read") { transport.heldCount(.threadRead) == 1 }
+    // Heard while the thread opens, after the read was asked for: it stands over the answer.
+    model.apply(try event(.toolStarted, item: F.runs("c9", status: "inProgress")), at: 1)
+    #expect(transport.release(.threadRead, with: .result(answer)))
+    await opening.value
+  }
+  #expect(ends("read", in: probe) == [[F.working.count]])
+  #expect(ends("open", in: probe) == [[F.working.count + 1]])
+  #expect(count(.began, "apply", in: probe) == 0)  // nothing was on screen for it to change
+  await model.disconnect()
+}
 ```
 
-- [ ] **Step 2: Run.** `./Scripts/test-swift.sh --filter 'TranscriptSignpostsTests'`. Expected: the six new tests FAIL with no marks recorded; Task 1's pass.
+The last is the only one that tells a `read` ended before the merge from one ended after it. Its `at: 1` is needed: without a place the event is heard at `appliedSequence`, 0 here, which the answer (no position, so judged at 0) covers.
 
-- [ ] **Step 3: Mark `loadDetail`.** Begin `open` after `guard let client`, with a `defer` that ends it with no value. Call `end(next.items.count)` on the line after `detail = next`. In the branch that sends the request (not the prepared one), begin `read`, `defer` its bare end inside that branch, and end it with `read.items.count` once answered.
+- [ ] **Step 2: Run.** `./Scripts/test-swift.sh --filter 'TranscriptSignpostsTests'`. Expected: the seven new tests FAIL with no marks recorded; Task 1's pass.
 
-- [ ] **Step 4: Mark `refetch`** the same way, in the branch that is not a peek.
+- [ ] **Step 3: Mark `loadDetail`.** Call the intervals `openInterval` and `readInterval`: `mark` (D-437's ticket), `read` and `opening` are taken in `loadDetail`, and `mark` and `read` in `refetch`. Begin `openInterval` after `guard let client`, with a `defer` that ends it with no value, and end it with `next.items.count` on the line after `detail = next`. In the branch that sends the request (not the prepared one), begin `readInterval`, `defer` its bare end inside that branch, and end it with `read.items.count` on the line after the answer, which is before `upToDate(_:asked:)` changes `read.items`. Leave `inUse.readAsked`, `readLanded` and `readMerged` where they are.
 
-- [ ] **Step 5: Mark `applyToDetail`.** After the guard on `detail`, begin `apply` with `event.kind` unless it is `.messageDelta`, and end it in a `defer`. Where `streams.turnFinished()` is called for turn events, make the event `turn-ended` first, only if `event.kind == .turnFinished`.
+- [ ] **Step 4: Mark `refetch`**: `readInterval` only, in the branch that is not a peek, ended the same way.
+
+- [ ] **Step 5: Mark `applyToDetail`.** After the guard on `detail`, begin `apply` with `event.kind` unless it is `.messageDelta`, and end it in a `defer`. Make the event `turn-ended` inside the `if` that holds `streams.turnFinished()`, directly before that call, only if `event.kind == .turnFinished`. Not beside `inUse.turnEnded()`, which also counts a turn that ends while another runs.
 
 - [ ] **Step 6: Run.** `./Scripts/test-swift.sh --filter 'TranscriptSignpostsTests|AttentionModelTests|MessageStreamStoreTests|MirrorModelTests|ThreadOpenRequestTests'`. Expected: PASS.
 
@@ -356,10 +398,11 @@ Tests:
 - Test: `Tests/WorkspaceUITests/TranscriptSignpostsTests.swift`, `Tests/WorkspaceUITests/GlyphTests.swift`
 
 **Interfaces:**
-- Consumes: Task 1's wrapper; Task 2's test helpers; `HostedScreen` and its synchronous `layout(_:until:)`; `ManualTicker`. After step 4 (A1), `TranscriptContent.window(_:)` cuts with `folds.draw(_:)` instead of `DenseTranscript.window(_:shown:)`: the mark goes around whichever is there.
+- Consumes: Task 1's wrapper; Task 2's test helpers; `HostedScreen` and its synchronous `layout(_:until:)`; `ManualTicker`. `TranscriptContent.window(_:)` has two returns since D-438: `folds.draw(entries)`, and `DenseTranscript.window(entries, shown: previewLimit)` for a neighbour page that is still growing.
 - Produces: `reveal`, which B3's hand trace reads main-thread CPU between; `project`; `card`. Step 9 (C 9, `ThreadOrder`) keeps `project` and `card` around the same two calls. Step 10 (C 10a) keeps one `reveal` mark for one reveal, however many beats it covers.
+- **While the Mac is held** (Global Constraints) the **Run** steps are not done and CI's run is the first. Say so in the report; never report an expected result as seen.
 
-- [ ] **Step 1: Write the failing tests.**
+- [ ] **Step 1: Write the failing tests.** Uncompiled text.
 
 ```swift
 @Test func aRevealIsMarkedWithTheBytesItShowed() {
@@ -416,7 +459,7 @@ Tests:
 }
 ```
 
-Beside `theSignposterIsInOneFile`, with Task 1's `files(naming:)`:
+Beside `theSignposterIsInOneFile`, with Task 1's `files(naming:)` (uncompiled text):
 
 ```swift
 /// The pure rules and the parser are timed from outside.
@@ -438,11 +481,11 @@ The hosted tests read the first mark: it is made as the test's own screen is fir
 
 - [ ] **Step 3: Mark `MessageStream.reveal(upTo:)`** after its guard, ended after `onReveal?()` with `end` less the old `revealed`.
 
-- [ ] **Step 4: Mark `TranscriptContent.window(_:)`** around both the entries and the cut, ended with `detail.items.count` and the number of entries before the cut.
+- [ ] **Step 4: Mark `TranscriptContent.window(_:)`.** Begin `project` before `DenseTranscript.entries`. Right after the entries are built, write `defer { interval.end(detail.items.count, entries.count) }`, so that both returns end it after the cut. `folds.draw` notes what was drawn: call it once, as now.
 
 - [ ] **Step 5: Mark the card.** Add `private func card(asking: WorkCard.Asking) -> WorkCard?` to `ThreadCardView`, holding the `WorkCard.of` call `body` makes today, unchanged, inside the mark; end it with `rows.count`, or 0 for nil. `body` calls it once. A `ViewBuilder` cannot hold the statement pair itself.
 
-- [ ] **Step 6: Run.** `./Scripts/test-swift.sh --filter 'TranscriptSignpostsTests|GlyphTests|MessageStreamTests|MarkdownViewTests|DenseTranscriptViewTests'`, then `./Scripts/test-swift.sh --filter 'ThreadCardViewTests'` by itself. Expected: PASS, with `aTokenDoesNotRerunTheGrouping` unchanged.
+- [ ] **Step 6: Run.** `./Scripts/test-swift.sh --filter 'TranscriptSignpostsTests|GlyphTests|MessageStreamTests|MarkdownViewTests|DenseTranscriptViewTests'`, then `./Scripts/test-swift.sh --filter 'ThreadCardViewTests|TranscriptWorkTests'` by itself. Expected: PASS, with `aTokenDoesNotRerunTheGrouping` (in `MarkdownViewTests`) and every `TranscriptBudget` number unchanged. `TranscriptWorkTests` counts the two calls this task wraps, so it catches a card made twice from `body`.
 
 - [ ] **Step 7: Commit.** `feat: mark the reveal, the projection and the card`
 
@@ -450,17 +493,17 @@ The hosted tests read the first mark: it is made as the test's own screen is fir
 
 **Files:**
 - Create: `docs/decisions/D-NNN-transcript-signposts.md`, `docs/verification/YYYY-MM-DD-transcript-signposts.md` (the day it is run)
-- Modify: `AGENTS.md` (Layout, the `Sources/StreamingMarkdown` bullet), `docs/milestones.md`
+- Modify: `AGENTS.md` (Layout, a bullet of its own after the `RenderWork.swift` one), `docs/milestones.md`
 
 **Interfaces:**
 - Consumes: every mark.
-- Produces: the recording commands B3's hand trace starts from.
+- Produces: recording commands for B3's hand trace, not yet run.
 
-- [ ] **Step 1: Build what ships.** The tests are Debug, so a call left inside `#if DEBUG`, or a probe outside it, shows only here.
-  - `swift build -c release --target WorkspaceUI`. Expected: succeeds with no new warning.
-  - `./Scripts/generate-project.sh && xcodebuild build -project B4App.xcodeproj -scheme B4App-iOS -destination 'generic/platform=iOS Simulator'`. Expected: BUILD SUCCEEDED.
+- [ ] **Step 1: The builds.** CI's App builds job builds both apps in Debug: cite its run. CI builds nothing in Release, so `swift build -c release --target WorkspaceUI` (expected: no new warning) waits for the Mac and is no condition for merging. Until then read `TranscriptSignposts.swift` with its `#if DEBUG` blocks taken out: the signposter and every call on it must remain, and nothing may name the probe.
 
-- [ ] **Step 2: See the marks in a recording,** without taking the screen or touching the owner's app. Start the first command, then the second in another shell while it records:
+- [ ] **Step 2 (deferred, no condition for merging): See the marks in a recording.** It needs a free Mac, and the owner's yes, since `--all-processes` records the logs of every app on it for 60 s.
+
+  Do it without taking the screen or touching the owner's app. Start the first command, then the second in another shell while it records. These were not run as they stand:
 
 ```bash
 xcrun xctrace record --template Logging --all-processes --time-limit 60s --no-prompt --output "$TMPDIR/signposts.trace"
@@ -474,10 +517,17 @@ xcrun xctrace export --input "$TMPDIR/signposts.trace" --xpath '/trace-toc/run/d
 
   Expected: rows for subsystem `com.cacheplane.b4app`, category `transcript`, with all seven names, and no thread id, title or message text in them. Build the tests before recording, so the run falls inside the 60 s. The template, the export and the `os-signpost` table were tried on this Mac with `--launch` and a scratch program; `--all-processes` was not: if it is refused or the table is empty, write in the gate record that the marks were not seen in a recording, and do not claim they were. Afterwards run `rm -rf "$TMPDIR/signposts.trace" "$TMPDIR/signposts.xml"`: they can hold paths and other apps' names.
 
-- [ ] **Step 3: Write the decision.** Take the number with `Scripts/docs-index.sh --next` when the pull request opens. It says: one signposter in the shipped apps, Release included; the wrapper's three kinds of argument, and why (D-035: redaction is not proof); the table of marks and what is not marked; that nothing leaves the device or is stored by the app, so README line 3 stands; that the marks inform and never gate, extending step 1's "counts gate, time informs" decision (cite its number). The spec names no decision for this step to amend, so it amends none.
+- [ ] **Step 3: Write the decision.** Take the number with `Scripts/docs-index.sh --next` when the pull request opens. It says: one signposter in the shipped apps, Release included; the wrapper's three kinds of argument, and why (D-035: redaction is not proof); the table of marks and what is not marked; that the app neither sends nor stores the marks, as D-437 says of its numbers; that the marks inform and never gate, extending D-432 (counts gate, time informs). It also says that `card` is the Mac's alone, and that the marks and the two earlier counts differ by design: `RenderWork` counts in Debug inside the rules, so it also counts a jump's projection and the error banner's card, and D-437's `turns` also counts a turn that ends while another runs. It says the marks are written to be in Release too, and that no Release build has shown it. The spec names no decision for this step to amend, so it amends none. (`--next` printed D-447 on 2027-01-01.)
 
-- [ ] **Step 4: Write the gate record**: the two builds, the test run, the recording's names and counts, and what was not done. Not done: a recording of the running Mac app or an iPhone, which waits for the owner's answer on when a trace may take the screen. No time from the recording is quoted.
+- [ ] **Step 4: Write the gate record**: the base commit, the CI run with its commit, which tests fail without the marks and which are guards (by reading), and what was not done. While the Mac is held it says:
+  - Nothing was built or run locally; CI's run is the first build.
+  - No test was seen to fail before its change.
+  - No Release build was made. That the marks are in one is known by reading. The next `package.sh` or `upload-ios.sh` is the first.
+  - No recording was made. The tests hear a Debug probe in the wrapper; that `OSSignposter` gets the same names and values, and that Instruments shows them, is known by reading only. The `xctrace` commands were not run, and `--all-processes` was never tried.
+  - Neither app was run, and nothing was timed.
 
-- [ ] **Step 5: Update `AGENTS.md` and `docs/milestones.md`.** In the Layout bullet on the streaming text, one sentence: `TranscriptSignposts.swift` is the only `OSSignposter`; its names; it is called from the model, `MessageStream` and two views, never from a pure rule or the parser; and `GlyphTests` holds that. In milestones, one row: `implemented`, `fixture-tested`. `Scripts/ci_scope.py` needs no edit: `Sources/` and `Tests/WorkspaceUITests/` already select the Mac jobs, and the new suite falls in the ordinary batch.
+  Guards, which pass with no marks at all: `aProbeHearsOnlyItsOwnTest`, `theWrapperTakesNoText`, the peek half of `aRereadOfTheOpenThreadIsMarkedAndAPeekIsNot` with its "no `open`" and "no `turn-ended`" lines, "no `apply`" for a token and while opening, the two zero cases of `onlyATurnsOwnEndIsMarkedAsOne`, and the existing suites. The rest fail without the marks or the wrapper. Check this list against the tests as they were written.
 
-- [ ] **Step 6: Check and commit.** `Scripts/docs-index.sh --check`, the format lint, then `./Scripts/test-swift.sh` once in full. Expected: all pass. Commit: `docs: record the transcript's signposts`
+- [ ] **Step 5: Update `AGENTS.md` and `docs/milestones.md`.** In Layout, a bullet of its own after the `RenderWork.swift` one: `TranscriptSignposts.swift` is the only `OSSignposter`; its names; it is called from the model, `MessageStream` and two views, never from a pure rule or the parser; and `GlyphTests` holds that. It times, in every build, what `RenderWork` counts in Debug. In milestones, one row at the end of the table: `| Transcript signposts (D-NNN) | Marks for Instruments around a thread's open, reads, events, projection, card and reveal, with sizes and no content | Implemented | TranscriptSignpostsTests, GlyphTests; <gate record> |`. It becomes Fixture-tested once CI has passed on a commit with the code, and never Live-tested without the recording. `Scripts/ci_scope.py` needs no edit: `Sources/` and `Tests/WorkspaceUITests/` already select the Mac jobs, and the new suite falls in the ordinary batch.
+
+- [ ] **Step 6: Check and commit.** `Scripts/docs-index.sh --check` (once the decision has its number: it refuses a file still named `D-NNN`), the format lint, then CI, which runs the whole suite. Expected: all pass. Commit: `docs: record the transcript's signposts`
