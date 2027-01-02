@@ -24,13 +24,13 @@ Not yet run.
 | `RenderWorkTests.theCardsLastCommandReadsNoEvidence` | No evidence read | 1 |
 | `RenderWorkTests.aProjectionCountsItsTurnsAndReadsNoEvidence` and `aCardCountsItselfAndReadsNoEvidence` | No evidence read | 3 and 3, and 2 |
 | `WorkCardTests.theCardReadsTheTranscriptsOrder` | "✓ 1 step" in the card, and a jump to the command goes there | No such row, and the jump is a row of the transcript |
-| `DenseTranscriptTests.revealReadsTheOrderThatIsDrawn` | The command's jump opens `t1`; the unsent message's opens nothing | Both open `t2`, which is not drawn |
+| `DenseTranscriptTests.revealReadsTheOrderThatIsDrawn` | The command's jump opens `t1`; the unsent message's opens nothing | Both name `t2` as what to open, which is not drawn |
 | `ThreadCardViewTests.oneNewItemIsPutInOrderOnce` | 1 order | 2 without the memo, or 3 if the card's first hold ends in between |
 | `TranscriptWorkTests`, the `orders` budgets of a tool's start and live output | At most 1 | 2 without the memo |
 
 The last two rows need the count of orders, so they are traced through the shared order without its memo.
 
-**Proofs of the new types only,** which do not compile before them: `ThreadOrderTests.onlyAnEarlierSendThatNeverLeftGoes`, `ThreadOrderTests.theMemoBuildsForNewItemsAndForASupersededSendAlone`, and `orders` in the two dictionaries of `RenderWorkTests`.
+**Proofs of the new types only,** which do not compile before them: `ThreadOrderTests.onlyAnEarlierSendThatNeverLeftGoes`, `theMemoBuildsForNewItemsAndForASupersededSendAlone`, `anotherThreadOfTheSameShapeHasItsOwnOrder` (fails on a memo that does not go by the address) and `aJumpMakesNoOrderOfWhatIsDrawn` (1 order; 7 by reading if nothing passes the memo on), and `orders` in the two dictionaries of `RenderWorkTests`.
 
 **Guards,** which hold on the old rule too, or would probably pass without what they guard. Those on `ThreadOrder` and its memo need the new types to compile.
 
@@ -38,7 +38,6 @@ The last two rows need the count of orders, so they are traced through the share
 - `DenseTranscriptTests.aMessageOfOnlySpaceIsNoAnswer`.
 - `ThreadOrderTests.itemsWithOneSequenceKeepTheirPlace`: Swift's sort keeps the order in practice.
 - `ThreadOrderTests.anArrayThatHasGoneIsNeverTakenForAnother`: a memo that did not keep its array fails it only if an address is used again.
-- `ThreadOrderTests.anotherThreadOfTheSameShapeHasItsOwnOrder` and `aJumpMakesNoOrderOfWhatIsDrawn`.
 - `TranscriptCorpusTests`, every scenario with a kept order and with one built each time, in both forms; and no order for a token in `TranscriptWorkTests`.
 - The existing suites hold that nothing else changed, among them `TranscriptWorkTests.anEditInTheMiddleStillShows`, `DenseTranscriptViewTests.aJumpToAStepWithNoRowSaysSoAndMovesNothing`, `TranscriptSignpostsTests`, `StepRowTests`, `TurnLineTests`, `CardProblemTests` and `TranscriptGrowthTimingTests`.
 
@@ -61,7 +60,7 @@ These are ratios of `TranscriptGrowthTimingTests` from CI's `swift-timing` artif
 
 - **The plan was amended first,** for what had landed since (D-436 to D-448). A jump to an item nothing draws stays `notDrawn`, as D-438 has it, and not `missing`. The memo's test changes one part of its key at a time.
 - **After review,** tests were added or made stricter, with no change in `Sources`: the two `ThreadOrderTests` on another thread and on a jump, a third item in the memo's test, and the card's own jump in `theCardReadsTheTranscriptsOrder`.
-- The failing runs, the run of the suites, the timing runs and the Debug builds were left out or to CI. The Release build is deferred.
+- The failing runs were left out, and the run of the suites, the timing runs and the Debug builds were left to CI. The Release build is deferred.
 
 ### Not shown
 
