@@ -27,8 +27,61 @@ import Testing
     "schema", "platform", "builds", "id", "firstDay", "faults", "major", "minor", "patch", "number",
     "binary", "flavor", "debug", "gaps", "eventsMissed", "epochChanges", "repairs", "liveTextCut",
     "readsOvertaken", "staleReadsRefused", "snapshotsOvertaken", "endBursts", "count", "sum", "largest",
-    "reads", "snapshots", "turns",
+    "reads", "snapshots", "turns", "stalls", "phase", "size", "wall", "cpu", "counts", "total", "beyond",
+    "opens", "prepared", "first", "outcome", "interrupted", "draftSaved", "read", "draftRead",
+    "published", "settled", "kind", "text", "paced", "joined", "accepted", "firstEvent", "firstDelta",
+    "firstShown", "lastDelta", "ended", "felt", "build", "day", "entries", "before", "fault", "open",
+    "turn",
   ]
+
+  /// The raw values of the records' enums.
+  private let names: Set<String> = [
+    "opening", "streaming", "settling", "other", "unknown", "upTo12", "upTo50", "upTo200", "upTo1000",
+    "more", "settled", "superseded", "failed", "codex", "claude", "b4", "agentProtocol", "completed",
+    "cancelled", "delta", "reread", "none", "gap", "epochChange", "repair", "snapshotOvertaken",
+    "readOvertaken", "staleRead", "liveTextCut", "stall", "phase", "fault", "open", "turn",
+  ]
+
+  /// A report at every cap, with every field set to a number as long as any will be.
+  private func full() -> InUseReport {
+    let long = 999_999_999
+    var spread = Spread()
+    for end in Spread.ends + [long] { spread.add(end) }
+    let bands = SizeBand.allCases.filter { $0 != .unknown }
+    let stalls = StallPhase.allCases.filter { $0 != .unknown }.flatMap { phase in
+      bands.map { StallSummary(phase: phase, size: $0, wall: spread, cpu: spread) }
+    }
+    let open = OpenRecord(
+      size: .upTo1000, prepared: true, first: true, outcome: .superseded, interrupted: true,
+      draftSaved: long, read: long, draftRead: long, published: long, settled: long)
+    let turn = TurnRecord(
+      kind: .agentProtocol, outcome: .completed, text: .reread, paced: true, joined: true,
+      interrupted: true, accepted: long, firstEvent: long, firstDelta: long, firstShown: long,
+      lastDelta: long, ended: long)
+    var faults = InUseReport.Faults()
+    faults.staleReadsRefused = long
+    var report = InUseReport(platform: .mac)
+    for number in 1...InUseReport.maximumBuilds {
+      report.builds.append(
+        InUseReport.Build(
+          id: id(number, debug: number == 1), firstDay: 20_261_231, faults: faults, stalls: stalls,
+          opens: Array(repeating: open, count: InUseReport.maximumRecords),
+          turns: Array(repeating: turn, count: InUseReport.maximumRecords)))
+    }
+    let entries = (0..<SlowMoment.maximumEntries).map { index -> SlowMoment.Entry in
+      switch index % 20 {
+      case 0: .init(kind: .open, before: long, open: open)
+      case 10: .init(kind: .turn, before: long, turn: turn)
+      case 1: .init(kind: .fault, before: long, fault: .snapshotOvertaken)
+      default:
+        .init(kind: .stall, before: long, phase: .streaming, size: .upTo1000, wall: long, cpu: long)
+      }
+    }
+    for _ in 0..<InUseReport.maximumMoments {
+      report.felt.append(SlowMoment(build: id(9), day: 20_261_231, entries: entries))
+    }
+    return report
+  }
 
   @Test func everyStringIsAnEnumOrTheBinary() throws {
     let build = id(1)
@@ -38,6 +91,10 @@ import Testing
     report.add(faults, to: build, day: 20_261_231)
     let strings: Set<String> = ["mac", "prod", build.binary.uuidString]
     #expect(try strays(in: try #require(report.encoded()), keys: keys, strings: strings) == [])
+    let whole = full()
+    let binaries = whole.builds.map(\.id.binary.uuidString) + whole.felt.map(\.build.binary.uuidString)
+    let known = names.union(binaries).union(["mac", "prod"])
+    #expect(try strays(in: try #require(whole.encoded()), keys: keys, strings: known) == [])
     // The control: a type with a free string is caught.
     struct Leaky: Encodable {
       var gaps = 1
@@ -105,6 +162,99 @@ import Testing
     #expect(report.builds.first?.faults.gaps == 2)
     #expect(report.builds.first?.faults.reads == 0)
     #expect(report.builds.first?.faults.staleReadsRefused == nil)
+  }
+
+  @Test func aSpanFallsInTheBucketItEndsIn() {
+    var spread = Spread()
+    for microseconds in [0, 8_000, 8_001, 16_700, 16_701, 1_000_000, 1_000_001] { spread.add(microseconds) }
+    #expect(spread.counts == [2, 2, 1, 0, 0, 0, 0, 1, 1])
+    #expect(spread.total == 2_049_403)
+    #expect(spread.beyond == 1 + 983_300 + 983_301)
+  }
+
+  @Test func sizesAreBands() {
+    let bands: [SizeBand] = [
+      .upTo12, .upTo12, .upTo50, .upTo50, .upTo200, .upTo200, .upTo1000, .upTo1000, .more,
+    ]
+    #expect([0, 12, 13, 50, 51, 200, 201, 1_000, 1_001].map { SizeBand.of($0) } == bands)
+  }
+
+  @Test func theFirstPhaseThatHoldsWins() {
+    func phase(_ opening: Bool, _ streaming: Bool, _ ended: Duration?) -> StallPhase {
+      .of(isOpening: opening, isStreaming: streaming, sinceTurnEnded: ended)
+    }
+    #expect(phase(true, true, .zero) == .opening)
+    #expect(phase(false, true, .zero) == .streaming)
+    #expect(phase(false, false, .milliseconds(1_499)) == .settling)
+    #expect(phase(false, false, .milliseconds(1_500)) == .other)
+    #expect(phase(false, false, nil) == .other)
+  }
+
+  @Test func aWaitIsSinceTheLastStageSeen() {
+    let record = OpenRecord(size: .upTo12, read: 200_000, published: 230_000, settled: 235_000)
+    let waits = OpenRecord.Stage.allCases.map { record.wait($0) }
+    #expect(waits == [nil, 200_000, nil, 30_000, 5_000])
+  }
+
+  @Test func theRecordCapsHold() {
+    var report = InUseReport(platform: .mac)
+    let build = id(1)
+    for number in 1...10_000 {
+      var gathered = InUseReport.Gathered()
+      gathered.opens = [OpenRecord(size: .upTo12, settled: number)]
+      gathered.turns = [TurnRecord(kind: .codex, ended: number)]
+      gathered.felt = [SlowMoment(build: build, day: number, entries: [])]
+      gathered.stalls = [StallSummary(phase: .other, size: .upTo12)]
+      gathered.stalls[0].wall.add(1)
+      report.add(gathered: gathered, to: build, day: 20_261_231)
+    }
+    let newest: [Int?] = (9_901...10_000).map { $0 }
+    #expect(report.builds[0].opens.map(\.settled) == newest)
+    #expect(report.builds[0].turns.map(\.ended) == newest)
+    #expect(report.felt.map(\.day) == Array(9_991...10_000))
+    // One summary for each phase and band, however often it is added.
+    #expect(report.builds[0].stalls.count == 1)
+    #expect(report.builds[0].stalls[0].wall.counts[0] == 10_000)
+  }
+
+  /// Step 3's report, written before there was a meter.
+  @Test func aReportFromBeforeTheMeterKeepsItsCounts() {
+    let text = """
+      {"schema":1,"platform":"mac","builds":[{"firstDay":20261231,"faults":{"gaps":2},"id":
+      {"major":0,"minor":1,"patch":6,"number":1,"flavor":"prod","debug":false,
+      "binary":"5E3C9C0E-6C0B-4B0E-9B0B-2F6F3F1D7A11"}}]}
+      """
+    let report = InUseReport.load(from: Data(text.utf8))
+    #expect(report.builds.first?.faults.gaps == 2)
+    #expect(report.builds.first?.opens.isEmpty == true && report.felt.isEmpty)
+  }
+
+  /// A later build may name a new phase or count by other buckets.
+  @Test func recordsOfALaterBuildStillRead() throws {
+    let text = """
+      {"schema":1,"builds":[{"stalls":[{"phase":"scrolling","size":"upTo12",
+      "wall":{"counts":[1,2],"total":3,"beyond":4}}],"opens":[{}],"turns":[{"text":"spoken"}]}],
+      "felt":[{"entries":[{"kind":"sound"}]}]}
+      """
+    let report = InUseReport.load(from: Data(text.utf8))
+    let build = try #require(report.builds.first)
+    #expect(build.stalls == [StallSummary(phase: .unknown, size: .upTo12)])
+    #expect(build.opens == [OpenRecord()])
+    #expect(build.turns == [TurnRecord(kind: .unknown, text: .unknown)])
+    #expect(
+      report.felt == [SlowMoment(build: .unknown, day: 0, entries: [.init(kind: .unknown, before: 0)])])
+  }
+
+  @Test func aFullReportReadsBackWhole() {
+    let whole = full()
+    #expect(InUseReport.load(from: whole.encoded()) == whole)
+  }
+
+  /// Preferences are read whole at launch: a full report stays well under a megabyte.
+  @Test func aFullReportIsSmall() throws {
+    let data = try #require(full().encoded())
+    print("A full report is \(data.count) bytes")  // for the gate record
+    #expect(data.count < 1_000_000, "\(data.count) bytes")
   }
 
   @Test func aBuildThatLacksEveryFieldStillReads() {
