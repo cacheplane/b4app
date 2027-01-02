@@ -111,10 +111,13 @@ import WorkspaceProtocol
     let keys = ["input", "arguments", "aggregatedOutput", "output", "exitCode", "changes"]
     let values: [JSONValue?] = [nil, .null, "", " \n", ["k": 1], [], [["path": "a"]], 7, true]
     let directories: [JSONValue?] = [nil, "/repo", "", .null, 7]
+    // Gathered, since a wrong rule would be wrong for hundreds of them.
+    var wrong: [JSONValue] = []
     func check(_ payload: JSONValue) {
       var item = tool("toolCall", [:])
       item.payload = payload
-      #expect(ToolEvidence.hasDetail(of: item) == Self.shows(ToolEvidence.detail(of: item)), "\(payload)")
+      let shown = Self.shows(ToolEvidence.detail(of: item))
+      if ToolEvidence.hasDetail(of: item) != shown { wrong.append(payload) }
     }
     // Every key alone, and every two together: one hides the other where both name the same thing.
     for (index, first) in keys.enumerated() {
@@ -134,6 +137,7 @@ import WorkspaceProtocol
     }
     let others: [JSONValue] = [.null, "text", [], 7]
     for payload in others { check(payload) }
+    #expect(wrong.isEmpty, "\(wrong.count) payloads, the first: \(Array(wrong.prefix(5)))")
   }
 
   @Test func aDirectoryAloneOpensNothingAndANullInputHidesTheArguments() {

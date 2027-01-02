@@ -53,6 +53,38 @@ import WorkspaceProtocol
       items[1].payload = ["command": "changed"]
       #expect(memo.order(items: items, turns: [F.turn()]).ordered[1].payload["command"] == "changed")
       #expect(built() == 4)
+      // One more at the end.
+      items += made(["c3"], thread: thread)
+      #expect(memo.order(items: items, turns: [F.turn()]).ordered.count == 3)
+      #expect(built() == 5)
+    }
+
+    /// The Mac's view and its memo stay when another thread is selected.
+    @Test func anotherThreadOfTheSameShapeHasItsOwnOrder() {
+      let memo = ThreadOrderMemo()
+      let threads = ["one", "other"].map { ($0, made(["c1", "c2"], thread: $0)) }
+      for (thread, items) in threads + threads {
+        let order = memo.order(items: items, turns: [F.turn()])
+        #expect(order.ordered.map(\.threadId) == [thread, thread])
+      }
+    }
+
+    /// A jump asks for the order several times over, in the transcript and in the card.
+    @Test func aJumpMakesNoOrderOfWhatIsDrawn() {
+      let thread = "jump-\(UUID().uuidString)"
+      var detail = F.detail(
+        [F.ended(openWork: 1)], [F.user(), F.runs("c1"), F.agent("a1"), F.says("reply")])
+      for index in detail.items.indices { detail.items[index].threadId = thread }
+      let memo = ThreadOrderMemo()
+      func reveal(_ form: DenseTranscript.Form) -> DenseTranscript.Destination {
+        DenseTranscript.reveal(
+          itemId: "c1", items: detail.items, turns: detail.turns, form: form, orders: memo)
+      }
+      #expect(WorkCard.of(detail, orders: memo) != nil)
+      #expect(reveal(.card) == .card)
+      #expect(reveal(.line).row?.rowId == "c1")
+      #expect(WorkCard.holders(of: "c1", in: detail, orders: memo) != nil)
+      #expect(RenderWork.counts(of: thread)[.orders] == 1)
     }
 
     /// The memo keeps the array it read, so no later one can stand at its address.

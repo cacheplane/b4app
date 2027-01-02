@@ -392,9 +392,6 @@
       await model.disconnect()
     }
 
-    // MARK: To look at
-
-    /// With B4APP_SNAPSHOT_DIR, each state in both appearances at the narrowest and the full column.
     #if DEBUG
       /// The transcript and the card read the same order of it.
       @Test func oneNewItemIsPutInOrderOnce() async throws {
@@ -427,6 +424,9 @@
       }
     #endif
 
+    // MARK: To look at
+
+    /// With B4APP_SNAPSHOT_DIR, each state in both appearances at the narrowest and the full column.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] != nil))
     func captures() async throws {
       let directory = try #require(ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"])
