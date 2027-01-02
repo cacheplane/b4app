@@ -36,7 +36,9 @@ import WorkspaceProtocol
   /// reading it never changes what a view observes.
   @ObservationIgnored private var settled: [String: Settled] = [:]
   /// The documents of the threads read lately, shared by the model's stores. `reset()` leaves it alone, so
-  /// another thread does not forget them; the model forgets what is gone.
+  /// another thread does not forget them. The model forgets what is gone, in `forget(threadId:)` (a deleted
+  /// thread), `forgetWorkspace()` (the account) and `refreshSnapshot` (a thread no longer listed): a new way
+  /// for a thread to go must forget it here too.
   let documents: SettledDocuments
   /// The last documents of the streams a turn's end let go, by native item id, with the text each
   /// received: the row takes one in place of a parse when its stored text is that text.

@@ -183,13 +183,18 @@ import WorkspaceProtocol
   }
 
   @Test func aTranscriptThatLeftStaysGone() {
-    let store = MessageStreamStore(pacing: .paced, makeTicker: { ManualTicker() })
+    let ticker = ManualTicker()
+    let store = MessageStreamStore(pacing: .paced, makeTicker: { ticker })
+    store.transcriptDisappeared(UUID())  // never registered: nothing left
+    #expect(store.pacing == .paced)
     let id = UUID()
     let seen = StreamViewer(isSeen: true, reduceMotion: false)
     store.transcriptAppeared(id, as: seen)
     store.transcriptDisappeared(id)
     store.transcriptChanged(id, to: seen)
     #expect(store.pacing == .immediate)
+    store.append("Hello there", to: "m1")
+    #expect(store.stream(for: "m1")?.shown == "Hello there" && !ticker.running)
   }
 
   @Test func onlyTheBackgroundIsUnseenOnAPhone() {
@@ -323,6 +328,9 @@ import WorkspaceProtocol
     let parses = first.settledParses
     _ = first.document(for: b)
     #expect(first.settledParses == parses)
+    // A thread that only gave way is kept again when it is read again.
+    _ = makeStore(documents).document(for: b)
+    #expect(documents.document(for: b, text: "bbbb") != nil && documents.bytes == 4)
   }
 
   /// It holds message text, so a deleted thread, open or not, and an account that left leave none.
@@ -339,6 +347,10 @@ import WorkspaceProtocol
     #expect(documents.document(for: replies[0], text: "Reply of a") != nil)
     model.forget(threadId: "a")
     #expect(documents.document(for: replies[0], text: "Reply of a") == nil)
+    // A deleted thread's page, still on screen for a moment, draws a reply it had not drawn before.
+    let page = makeStore(documents)
+    for reply in replies.prefix(2) { _ = page.document(for: reply) }
+    #expect(page.settledParses == 2)
     #expect(documents.bytes == "Reply of c".utf8.count)
     model.forgetWorkspace()
     #expect(documents.bytes == 0)
