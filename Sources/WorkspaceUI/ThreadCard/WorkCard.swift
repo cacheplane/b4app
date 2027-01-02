@@ -216,10 +216,8 @@ struct WorkCard: Equatable, Sendable, Identifiable {
     guard turn != nil || isSending || pending.asked != nil || pending.aside != nil || problem != nil
     else { return nil }
 
-    let ordered = DenseTranscript.drawn(detail.items).enumerated().sorted {
-      ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset)
-    }.map(\.element)
-    let tree = DenseTranscript.Tree(ordered)
+    let order = ThreadOrder(items: detail.items, turns: detail.turns)
+    let (ordered, tree) = (order.ordered, order.tree)
     func asked(_ request: RuntimeRequest, of all: [RuntimeRequest]) -> Asked {
       let native = CardRequest.nativeItemId(of: request)
       let item = native.flatMap { id in ordered.first { $0.nativeItemId == id } }
@@ -235,8 +233,7 @@ struct WorkCard: Equatable, Sendable, Identifiable {
     var card: WorkCard
     var isPlaced = false
     if let turn, turn.status != .submitting {
-      let topLevel = ordered.filter { !tree.isChild($0) }
-      let keys = DenseTranscript.groupKeys(topLevel)
+      let (topLevel, keys) = (order.topLevel, order.groupKeys)
       let start = keys.firstIndex(of: turn.id) ?? topLevel.count
       let items = zip(topLevel, keys).filter { $0.1 == turn.id && $0.0.role != .user && $0.0.role != .system }
         .map { DenseTranscript.settled($0.0, in: turn) }
@@ -273,9 +270,9 @@ struct WorkCard: Equatable, Sendable, Identifiable {
   static func holders(
     of itemId: String, in detail: ThreadDetail, asking: Asking = Asking()
   ) -> Set<String>? {
-    let ordered = DenseTranscript.drawn(detail.items).sorted { $0.sequence < $1.sequence }
-    let tree = DenseTranscript.Tree(ordered)
-    let agents = Set(DenseTranscript.ancestors(of: itemId, in: ordered, tree: tree).map(\.id))
+    let order = ThreadOrder(items: detail.items, turns: detail.turns)
+    let agents = Set(
+      DenseTranscript.ancestors(of: itemId, in: order.ordered, tree: order.tree).map(\.id))
     for case .step(let step) in of(detail, asking: asking)?.rows ?? [] {
       let open = agents.union([step.id, DenseTranscript.earlierId(step.id)])
       let rows = of(detail, open: open, asking: asking)?.rows ?? []

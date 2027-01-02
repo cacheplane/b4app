@@ -149,6 +149,22 @@ extension DenseTranscript.Destination {
     #expect(ids(entries).contains("ch"))
   }
 
+  @Test func revealReadsTheOrderThatIsDrawn() throws {
+    let turns = [
+      turn("t1"), turn("t2", .terminal, .failed, submission: .prepared), turn("t3", .running, nil),
+    ]
+    let items = numbered([
+      user("u1"), user("u2", turn: "t2"), command("c1", turn: nil), user("u3", turn: "t3"),
+    ])
+    let reveal = try #require(DenseTranscript.reveal(itemId: "c1", items: items, turns: turns).row)
+    #expect(reveal.groups == ["t1"])
+    #expect(ids(DenseTranscript.entries(items: items, turns: turns, open: reveal.groups)).contains("c1"))
+    // Nothing draws the message that never left: nothing is opened for it, and the jump says `notDrawn` (D-438).
+    #expect(
+      DenseTranscript.reveal(itemId: "u2", items: items, turns: turns)
+        == .row(DenseTranscript.Reveal(groups: [], rowId: "u2")))
+  }
+
   @Test func revealGrowsTheWindowToAnEarlyRow() throws {
     var items: [DisplayItem] = []
     var turns: [Turn] = []

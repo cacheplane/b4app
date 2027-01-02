@@ -22,18 +22,18 @@
       let (detail, thread) = (work.detail, work.detail.thread.id)
       #expect(RenderWork.counts(of: thread) == [:])
       _ = DenseTranscript.entries(items: detail.items, turns: detail.turns, open: work.opened)
-      #expect(RenderWork.counts(of: thread) == [.projections: 1, .turnsLaidOut: 4])
+      #expect(RenderWork.counts(of: thread) == [.projections: 1, .turnsLaidOut: 4, .orders: 1])
       // Three turns whose items are not here are laid out too.
       _ = DenseTranscript.entries(
         items: detail.items.filter { $0.turnId == "t1" }, turns: detail.turns, open: [])
-      #expect(RenderWork.counts(of: thread) == [.projections: 2, .turnsLaidOut: 8])
+      #expect(RenderWork.counts(of: thread) == [.projections: 2, .turnsLaidOut: 8, .orders: 2])
     }
 
     @Test func aCardCountsItselfAndReadsNoEvidence() {
       let work = made(.tools)
       let card = WorkCard.of(ThreadDetail(work.detail), open: [WorkCard.soleId])
       #expect(card != nil)
-      #expect(RenderWork.counts(of: work.detail.thread.id) == [.cards: 1])
+      #expect(RenderWork.counts(of: work.detail.thread.id) == [.cards: 1, .orders: 1])
     }
 
     /// Between commands the card shows the last one's time.

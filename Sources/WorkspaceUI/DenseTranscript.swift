@@ -186,11 +186,6 @@ enum DenseTranscript {
     return true
   }
 
-  /// The items a thread draws: a task list with no steps (a plan the agent emptied) is not one.
-  static func drawn(_ items: [DisplayItem]) -> [DisplayItem] {
-    items.filter { $0.type != TaskList.itemType || !($0.payload["steps"]?.arrayValue ?? []).isEmpty }
-  }
-
   /// `open` holds the groups whose lines are open and the ids of the step rows that are open; an agent's
   /// row draws its children only while its id is there, and in the card's form a plan's step its work.
   /// `holds`: an ended turn the card keeps (`CardProblem.heldTurn`). `unfolded`: turns drawn as the card's is,
@@ -201,28 +196,18 @@ enum DenseTranscript {
   ) -> [Entry] {
     let thread = items.first?.threadId
     RenderWork.note(.projections, in: thread)
-    // A send that never reached the runtime stands, with "Not sent.", until a later turn exists; then it
-    // is not drawn, so a resend of the restored draft does not show the message twice. Its turn and
-    // items stay in the store.
-    let superseded = Set(turns.dropLast().filter(isNeverSent).map(\.id))
-    let turns = turns.filter { !superseded.contains($0.id) }
-    let items = items.filter { $0.turnId.map { !superseded.contains($0) } ?? true }
+    let order = ThreadOrder(items: items, turns: turns)
+    let turns = turns.filter { !order.superseded.contains($0.id) }
     let known = Dictionary(turns.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    let ordered = drawn(items).enumerated().sorted {
-      ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset)
-    }.map(\.element)
-    // A sub-agent's items stand under the call that started it, never at their turn's level: from here
-    // on the groups, their answers, counts and running names see only the top level.
-    let tree = Tree(ordered)
-    let topLevel = ordered.filter { !tree.isChild($0) }
-    let rows = Rows(tree: tree, open: open, tasks: tasks)
+    // The groups, their answers, counts and running names see only the top level.
+    let rows = Rows(tree: order.tree, open: open, tasks: tasks)
 
     // One pass: each item goes to a group. A turn's items are gathered where its first stands, and a
     // turnless item joins the group of the item before it; before any group it is drawn as it is.
     var groupOrder: [String] = []
     var members: [String: [DisplayItem]] = [:]
     var layoutOrder: [Entry?] = []  // a plain item, or nil where the next group goes
-    for (item, key) in zip(topLevel, groupKeys(topLevel)) {
+    for (item, key) in zip(order.topLevel, order.groupKeys) {
       guard let key else {
         // No line stands above it, so its work is a row of its own; a turnless step never runs.
         if isWork(item) {
@@ -273,7 +258,7 @@ enum DenseTranscript {
         continue
       }
       if runningStatuses.contains(turn.status) {
-        result.append(.line(activityLine(key: turn.id, folded: [], turn: turn, tree: tree)))
+        result.append(.line(activityLine(key: turn.id, folded: [], turn: turn, tree: order.tree)))
       }
       if hasNote(turn) { result.append(.note(turn)) }
     }
@@ -292,20 +277,6 @@ enum DenseTranscript {
     case "unfinished": return "Unfinished"
     case "unknown": return "Unknown"
     default: return status
-    }
-  }
-
-  /// The group each item belongs to, in the order given: its turn, a history group opened by a
-  /// turnless user message, or the group of the item before it; nil before any group.
-  static func groupKeys(_ items: [DisplayItem]) -> [String?] {
-    var current: String?
-    return items.map { item in
-      if let turnId = item.turnId {
-        current = turnId
-      } else if item.role == .user {
-        current = "h-\(item.id)"
-      }
-      return current
     }
   }
 
@@ -669,7 +640,7 @@ extension DenseTranscript {
   }
 
   /// Which items a sub-agent made, in a thread: an item whose `parentNativeItemId` names another item's
-  /// `nativeItemId` is that item's child. Made once a projection. An item whose parents lead back to
+  /// `nativeItemId` is that item's child. Made once an order. An item whose parents lead back to
   /// itself (a malformed field) is no child, so every child is reached from a top-level item.
   struct Tree {
     /// By the parent's item id, in sequence order.
@@ -909,20 +880,18 @@ extension DenseTranscript {
   }
 
   /// Where the item `itemId` is, and what to open to draw its row: its turn's line and the agents it stands
-  /// under, or nothing when it is drawn already (an answer, a message of a running turn).
+  /// under, or nothing when it is drawn already (an answer, a message of a running turn). `.missing` is only
+  /// for an item the thread does not have: one the order leaves out (of a send that never left, or a plan the
+  /// agent emptied) is a `.row` with nothing to open, and no row is found for it (D-438).
   static func reveal(
     itemId: String, items: [DisplayItem], turns: [Turn], form: Form = .line, holds: String? = nil
   ) -> Destination {
     guard items.contains(where: { $0.id == itemId }) else { return .missing }
-    let ordered = drawn(items).enumerated().sorted {
-      ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset)
-    }.map(\.element)
-    let tree = Tree(ordered)
-    let ancestors = ancestors(of: itemId, in: ordered, tree: tree)
+    let order = ThreadOrder(items: items, turns: turns)
+    let ancestors = ancestors(of: itemId, in: order.ordered, tree: order.tree)
     var groups = Set(ancestors.map(\.id))
     let root = ancestors.last?.id ?? itemId
-    let topLevel = ordered.filter { !tree.isChild($0) }
-    let keys = groupKeys(topLevel)
+    let (topLevel, keys) = (order.topLevel, order.groupKeys)
     if let index = topLevel.firstIndex(where: { $0.id == root }), let key = keys[index] {
       groups.insert(key)
       if form == .card, let start = keys.firstIndex(of: key) {
