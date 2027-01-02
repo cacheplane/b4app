@@ -49,15 +49,18 @@
           // Longer than the card's first hold (1.35 s), whose end draws it once more.
           try await rest(quiet: .seconds(2))
         } catch {
-          close()
+          await close()
           throw error
         }
       }
 
-      func close() {
+      func close() async {
         screen.close()
-        Task { [model = live.model] in await model.disconnect() }
+        await live.model.disconnect()
       }
+
+      /// The text's width now and the column's.
+      var width: String { widths.steps.last.map { "\($0.text) pt of \($0.column)" } ?? "no width" }
 
       private var counts: [RenderWork.Kind: Int] { RenderWork.counts(of: live.workload.detail.thread.id) }
 
@@ -98,6 +101,7 @@
           || ContinuousClock.now - changed < .milliseconds(300)
         {
           guard ContinuousClock.now - start < .seconds(60) else {
+            printCounts("c1 toggle: not judged, no end in 60 s, \(widths.steps.count) steps, \(width)")
             throw WorkspaceError(.internalError, "timed out waiting for the slide to end")
           }
           screen.window.host.layoutSubtreeIfNeeded()
@@ -180,11 +184,33 @@
           rows.filter { $0.top >= 0 && $0.top < height }.min { $0.top < $1.top }, "no reply in view")
       }
 
-      /// Where `row` stands now.
-      func top(of row: Row) throws -> CGFloat {
-        try #require(
-          try replies().rows.filter { $0.label == row.label }.map(\.top).min(), "the row is not drawn")
+      /// How far down `row` has moved; nil when it is not drawn.
+      func moved(_ row: Row) throws -> CGFloat? {
+        try replies().rows.filter { $0.label == row.label }.map(\.top).min().map { $0 - row.top }
       }
+    }
+
+    /// Runs `body` on a window of its own, which is gone before the next test's is made.
+    private func slide(
+      turns: Int, window: CGFloat, _ body: @MainActor (Slide) async throws -> Void
+    ) async throws {
+      let slide = try await Slide(turns: turns, window: window)
+      do {
+        try await body(slide)
+      } catch {
+        await slide.close()
+        throw error
+      }
+      await slide.close()
+    }
+
+    /// What one opening laid out, for the log. An opening with no column between its ends was not seen to move,
+    /// and is not judged.
+    private func line(_ steps: [Step], _ slide: Slide) -> String {
+      func said(_ step: Step?) -> String { step.map { "\($0.text) pt of \($0.column)" } ?? "no width" }
+      let (widths, columns) = (Set(steps.map(\.text)).count, Set(steps.map(\.column)).count)
+      return (columns > 2 ? "" : "not judged, ")
+        + "\(widths) widths in \(columns) columns, \(slide.rows) rows, \(said(steps.first)) to \(said(steps.last))"
     }
 
     private func expectRows(_ slide: Slide, turns: Int) {
@@ -196,70 +222,73 @@
 
     /// c1: the panel opens beside the sidebar, and the text goes from its full width to a narrower one.
     @Test(arguments: [10, 60]) func theTextIsWrappedOnceForASlide(turns: Int) async throws {
-      let slide = try await Slide(turns: turns, window: 1200)
-      defer { slide.close() }
-      let steps = try await slide.stepsOfOpening()
-      expectRows(slide, turns: turns)
-      #expect(steps.first == Step(text: 672, column: 960))
-      #expect(steps.last == Step(text: 612, column: 660))
-      let widths = Set(steps.map(\.text))
-      // Fewer means the machine drew nothing on the way, which says nothing about the text.
-      guard Set(steps.map(\.column)).count > 2 else {
-        print("c1 \(turns): not judged, \(slide.rows) rows")
-        return
+      try await slide(turns: turns, window: 1200) { slide in
+        let steps = try await slide.stepsOfOpening()
+        printCounts("c1 \(turns): \(line(steps, slide))")
+        expectRows(slide, turns: turns)
+        #expect(steps.first == Step(text: 672, column: 960))
+        #expect(steps.last == Step(text: 612, column: 660))
+        // Fewer means the machine drew nothing on the way, which says nothing about the text.
+        if Set(steps.map(\.column)).count > 2 {
+          #expect(Set(steps.map(\.text)).count <= 2, "\(steps.map(\.text))")
+        }
       }
-      print("c1 \(turns): \(widths.count) widths, \(slide.rows) rows")
-      #expect(widths.count <= 2, "\(steps.map(\.text))")
     }
 
     /// The control: with room to spare the column narrows and the text keeps its width.
     @Test(arguments: [10, 60]) func withRoomTheTextKeepsItsWidth(turns: Int) async throws {
-      let slide = try await Slide(turns: turns, window: 1600)
-      defer { slide.close() }
-      let steps = try await slide.stepsOfOpening()
-      expectRows(slide, turns: turns)
-      let widths = Set(steps.map(\.text))
-      let columns = Set(steps.map(\.column))
-      print("c1 control \(turns): \(widths.count) widths in \(columns.count) columns, \(slide.rows) rows")
-      #expect(steps.first?.column == 1360 && steps.last?.column == 1060, "\(steps.map(\.column))")
-      #expect(widths == [672])
+      try await slide(turns: turns, window: 1600) { slide in
+        let steps = try await slide.stepsOfOpening()
+        printCounts("c1 control \(turns): \(line(steps, slide))")
+        expectRows(slide, turns: turns)
+        #expect(steps.first?.column == 1360 && steps.last?.column == 1060, "\(steps.map(\.column))")
+        #expect(Set(steps.map(\.text)) == [672])
+      }
     }
 
     // MARK: the reader
 
-    /// c1: a reader who went back keeps the row they read as the column narrows, and as it widens again.
+    /// c1: a reader who went back keeps the row they read as the column narrows, and as it widens again. Each way is
+    /// printed as it is read, so a fault in the second leaves the first in the log.
     @Test func aHeldReadersRowStaysAsTheColumnNarrows() async throws {
-      let slide = try await Slide(turns: 60, window: 1200)
-      defer { slide.close() }
-      try await slide.scrollToTheMiddle()
-      #expect(slide.screen.has("jump-to-latest"))
-      let row = try slide.firstVisibleRow()
-      try await slide.toggle()
-      #expect(slide.widths.steps.last == Step(text: 612, column: 660))
-      let narrow = try slide.top(of: row)
-      try await slide.toggle()
-      #expect(slide.widths.steps.last == Step(text: 672, column: 960))
-      let back = try slide.top(of: row)
-      print("c1 held row: \(narrow - row.top) pt narrower, \(back - row.top) pt back")
-      #expect(abs(narrow - row.top) <= 0.5)
-      #expect(abs(back - row.top) <= 0.5)
+      func said(_ moved: CGFloat?) -> String { moved.map { "moved \($0) pt" } ?? "no longer drawn" }
+      try await slide(turns: 60, window: 1200) { slide in
+        try await slide.scrollToTheMiddle()
+        let held = slide.screen.has("jump-to-latest")
+        let row = try slide.firstVisibleRow()
+        try await slide.toggle()
+        let narrow = try slide.moved(row)
+        printCounts("c1 held row narrower: \(said(narrow)), the text \(slide.width)")
+        #expect(held)
+        #expect(slide.widths.steps.last == Step(text: 612, column: 660))
+        #expect(abs(narrow ?? .infinity) <= 0.5)
+
+        try await slide.toggle()
+        let back = try slide.moved(row)
+        printCounts("c1 held row back: \(said(back)), the text \(slide.width)")
+        #expect(slide.widths.steps.last == Step(text: 672, column: 960))
+        #expect(abs(back ?? .infinity) <= 0.5)
+      }
     }
 
     /// One at the end is still there.
     @Test func aReaderAtTheEndStaysThere() async throws {
-      let slide = try await Slide(turns: 60, window: 1200)
-      defer { slide.close() }
-      // Where `TranscriptEnd` turns `away`.
-      let limit = LLA.Metrics.margin + 8
-      let before = slide.distanceToEnd
-      // That the distance is read rightly at all.
-      #expect(before >= -1 && before <= limit, "\(before)")
-      try await slide.toggle()
-      #expect(slide.widths.steps.last == Step(text: 612, column: 660))
-      let after = slide.distanceToEnd
-      print("c1 end: \(before) pt below before, \(after) after")
-      #expect(!slide.screen.has("jump-to-latest"))
-      #expect(after <= limit)
+      try await slide(turns: 60, window: 1200) { slide in
+        // Where `TranscriptEnd` turns `away`.
+        let limit = LLA.Metrics.margin + 8
+        let before = slide.distanceToEnd
+        // That the distance is read rightly at all.
+        let atEnd = before >= -1 && before <= limit
+        printCounts("c1 end before: \(atEnd ? "" : "not judged, ")\(before) pt below")
+        #expect(atEnd, "\(before)")
+        try await slide.toggle()
+        let after = slide.distanceToEnd
+        let left = slide.screen.has("jump-to-latest")
+        printCounts("c1 end after: \(after) pt below, jump to latest \(left), the text \(slide.width)")
+        #expect(slide.widths.steps.last == Step(text: 612, column: 660))
+        #expect(!left)
+        #expect(after <= limit)
+      }
     }
   }
 #endif

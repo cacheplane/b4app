@@ -272,22 +272,24 @@ struct ComposerKeyTests {
       let textView = try #require(editor(in: window.host))
       let coordinator = try #require(textView.delegate as? ComposerTextView.Coordinator)
       try #require(textView.string.count == size)
-      #expect(coordinator.measured.calls > 0)
+      let atFirst = coordinator.measured.calls
       var keys: [Int] = []
-      for typed in 1...4 {
+      var characters: [Int] = []
+      for _ in 1...4 {
         let before = coordinator.measured
         textView.insertText("b", replacementRange: textView.selectedRange())
         await settle(window)
-        let calls = coordinator.measured.calls - before.calls
-        let characters = coordinator.measured.characters - before.characters
-        #expect(characters == calls * (size + typed), "a measure was not of the whole draft")
-        keys.append(calls)
+        keys.append(coordinator.measured.calls - before.calls)
+        characters.append(coordinator.measured.characters - before.characters)
       }
-      print("c2 key \(size) lines \(lines): \(keys) measures")
+      printCounts("c2 key \(size) lines \(lines): \(keys) measures of \(characters) characters")
+      #expect(atFirst > 0)
+      let whole = keys.enumerated().map { $0.element * (size + $0.offset + 1) }
+      #expect(characters == whole, "a measure was not of the whole draft")
       #expect(draft.text.count == size + 4)
       // A changed draft has to be measured.
       #expect(keys.allSatisfy { $0 >= 1 }, "\(keys)")
-      let most = try #require(keys.max())
+      let most = keys.max() ?? Int.max
       #expect(most <= TranscriptBudget.keyPressMeasures, "\(keys) measures a key at \(size), lines \(lines)")
     }
   #endif

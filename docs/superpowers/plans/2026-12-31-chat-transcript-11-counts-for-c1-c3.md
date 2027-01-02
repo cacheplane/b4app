@@ -98,7 +98,7 @@ c3 is already confirmed for an `Edit` and a draft set by the test: 3 splits a ke
 
 ```swift
 /// c3: Claude waits to write a file of 5,000 lines while the owner types. Each split is of the whole file.
-@Test func aKeyDoesNotSplitAWaitingWrite() async throws {
+@Test func aKeySplitsAWaitingWriteWithinItsBudget() async throws {
   let work = TranscriptWorkload(seed: 9, turns: 4, toolsPerTurn: 3, textLength: 40, mix: .tools)
   try await hosted(work) { screen, live in
     var read = live.workload.detail
@@ -434,7 +434,7 @@ A private `Slide` holds the `WorkloadModel`, a `TranscriptWidths` and the `Hoste
     - No Release build has this change, so that the counters compile out is known by reading.
     - The app was not opened. Nothing is claimed about speed.
     - Any width run that was not judged, and any tick whose control moved. A slide that CI cannot judge is "not judged", never "not confirmed".
-  - Which tests are findings and which are guards. Findings: `aKeyMeasuresTheDraftOnce`, `aTickLeavesTheDraftUnmeasured`, `theTextIsWrappedOnceForASlide` (only when judged) and `aHeldReadersRowStaysAsTheColumnNarrows`. Afterwards the first two are guards at their numbers, the third keeps its end widths (and its threshold if not confirmed), and the fourth is a guard or a known issue. Guards from the start: `aKeyDoesNotSplitAWaitingWrite` (its verdict is D-432's), `withRoomTheTextKeepsItsWidth`, `aReaderAtTheEndStaysThere`, and the checks that letters land, the draft keeps its length, and the card says 5,000 added. No test here proves a fix.
+  - Which tests are findings and which are guards. Findings: `aKeyMeasuresTheDraftOnce`, `aTickLeavesTheDraftUnmeasured`, `theTextIsWrappedOnceForASlide` (only when judged) and `aHeldReadersRowStaysAsTheColumnNarrows`. Afterwards the first two are guards at their numbers, the third keeps its end widths (and its threshold if not confirmed), and the fourth is a guard or a known issue. Guards from the start: `aKeySplitsAWaitingWriteWithinItsBudget` (its verdict is D-432's), `withRoomTheTextKeepsItsWidth`, `aReaderAtTheEndStaysThere`, and the checks that letters land, the draft keeps its length, and the card says 5,000 added. No test here proves a fix.
 
 - [ ] **Step 2: Write the decision.** Take its number with `Scripts/docs-index.sh --next` when the pull request opens, which is with the measuring push: open pull requests hold numbers up to D-453. Put the number in `withKnownIssue`'s comment too, and never commit `D-NNN`. It says, for each suspicion, confirmed or not. For a confirmed one it gives the number that starts a design and the one below which it is dropped (the threshold), and that no fix is chosen here. For one not confirmed: closed. For one not judged: open, and what would judge it. It rests on step 1's "Counts gate, time informs" (D-432). The spec names no decision for this step to amend, so it amends none.
 

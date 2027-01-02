@@ -1,5 +1,6 @@
 #if os(macOS) && DEBUG
   import AppKit
+  import Foundation
   import SwiftUI
   import Testing
   import WorkspaceProtocol
@@ -20,6 +21,13 @@
     /// measured yet: they start at the thresholds of the spec's c2.
     static let keyPressMeasures = 1
     static let tickMeasures = 0
+  }
+
+  /// Prints a test's counts for whoever reads CI's log, at once and before the test judges them: the log is a
+  /// pipe, where a line left in the buffer is lost in a crash and may be cut in two by another.
+  func printCounts(_ line: String) {
+    print(line)
+    fflush(stdout)
   }
 
   /// How much of a hosted thread one event draws again: by count, never by the clock. Each workload is a
@@ -172,6 +180,15 @@
       }
     }
 
+    /// The words of the card's row at work, and the clock it ends with ("42 seconds", "1 hour 2 minutes"). Nil
+    /// when the row is not there or has no clock.
+    private func clock(in screen: HostedScreen) -> (words: Substring, time: Substring)? {
+      guard let said = screen.label("card-doing"),
+        let clock = said.firstMatch(of: #/\d+ (?:hour|minute|second)s?(?: \d+ (?:minute|second)s?)*$/#)
+      else { return nil }
+      return (said[..<clock.range.lowerBound], said[clock.range])
+    }
+
     /// c2: a reply that grows does not measure a draft that does not.
     @Test(arguments: [0, 1_024, 16_384]) func aTickLeavesTheDraftUnmeasured(_ size: Int) async throws {
       let workload = made(turns: 4)
@@ -181,46 +198,69 @@
         try await settled(screen, live)
         try await stream(reply.opening, to: reply.native, screen, live)
         try await settled(screen, live)
-        // An immediate store reveals with no tick, and a zero would prove nothing.
-        #expect(live.model.streams.pacing == .paced)
         let textView = try #require(editor(in: screen.window.host))
         let coordinator = try #require(textView.delegate as? ComposerTextView.Coordinator)
         try #require(textView.string.count == size)
+        // An immediate store reveals with no tick, and a zero would prove nothing.
+        let paced = live.model.streams.pacing == .paced
 
-        // `settled` watches the thread's counts alone, which the field's are not among.
+        // `settled` watches the thread's counts alone, which the field's are not among. The deadlines only end
+        // a test that would otherwise hang.
         var last = coordinator.measured
         var passes = 0
-        try await screen.until("the field to rest") {
+        let wait = ContinuousClock.now + .seconds(30)
+        while passes < 10, ContinuousClock.now < wait {
+          await pass(screen)
           let now = coordinator.measured
           passes = now == last ? passes + 1 : 0
           last = now
-          return passes >= 10
         }
-        // The control: with no delta the field is not measured, though the card's clock is drawn twice. The
-        // deadline only ends a test that would otherwise hang.
-        var clock = screen.label("card-doing")
+        let rested = passes >= 10
+        // The control: with no delta the field is not measured, though the card's clock is drawn twice. Only
+        // another time beside the same words is a tick of the clock.
+        var shown = clock(in: screen)
         var redraws = 0
         let deadline = ContinuousClock.now + .seconds(30)
         while redraws < 2, ContinuousClock.now < deadline {
           await pass(screen)
-          let now = screen.label("card-doing")
-          if now != clock { (clock, redraws) = (now, redraws + 1) }
+          guard let now = clock(in: screen) else { continue }
+          if let shown, now.words == shown.words, now.time != shown.time { redraws += 1 }
+          shown = now
         }
         let moved = coordinator.measured.calls - last.calls
-        print("c2 tick \(size): \(moved) measures with no delta, \(redraws) redraws of the clock")
-        #expect(redraws == 2, "the control saw no clock")
-        #expect(moved == 0, "the control")
+        printCounts(
+          "c2 tick \(size): control, \(moved) measures with no delta, \(redraws) redraws of the clock")
 
         let before = coordinator.measured
         let revision = live.model.streams.revision
-        try await stream(reply.rest, to: reply.native, screen, live)
-        await drain(screen, live)
-        try await settled(screen, live)
-        let reveals = live.model.streams.revision - revision
-        let calls = coordinator.measured.calls - before.calls
-        print("c2 tick \(size): \(calls) measures, \(reveals) reveals")
+        var (calls, characters, reveals) = (0, 0, 0)
+        do {
+          // A wait that times out still leaves its counts in the log.
+          defer {
+            calls = coordinator.measured.calls - before.calls
+            characters = coordinator.measured.characters - before.characters
+            reveals = live.model.streams.revision - revision
+            var doubts: [String] = []
+            if !paced { doubts.append("the reply was not paced") }
+            if !rested { doubts.append("the field did not rest") }
+            if redraws < 2 { doubts.append("the control saw no clock") }
+            if moved > 0 { doubts.append("the control measured the field") }
+            if reveals == 0 { doubts.append("nothing was revealed") }
+            let doubt = doubts.isEmpty ? "" : "not judged (\(doubts.joined(separator: ", "))), "
+            printCounts(
+              "c2 tick \(size): \(doubt)\(calls) measures of \(characters) characters, \(reveals) reveals")
+          }
+          try await stream(reply.rest, to: reply.native, screen, live)
+          await drain(screen, live)
+          try await settled(screen, live)
+        }
+        #expect(paced)
+        #expect(rested, "the field did not rest")
+        #expect(redraws == 2, "the control saw no clock")
+        #expect(moved == 0, "the control")
         #expect(reveals > 0)
         #expect(live.model.composerText.count == size)
+        #expect(characters == calls * size, "a measure was not of the whole draft")
         #expect(
           calls <= TranscriptBudget.tickMeasures * reveals,
           "\(calls) measures in \(reveals) reveals at \(size)")
@@ -322,8 +362,9 @@
       }
     }
 
-    /// c3: Claude waits to write a file of 5,000 lines while the owner types. Each split is of the whole file.
-    @Test func aKeyDoesNotSplitAWaitingWrite() async throws {
+    /// c3: Claude waits to write a file of 5,000 lines while the owner types. Each split is of the whole file. The
+    /// spec's c3 allows a key none; the budget holds what one costs today.
+    @Test func aKeySplitsAWaitingWriteWithinItsBudget() async throws {
       let workload = TranscriptWorkload(seed: 9, turns: 4, toolsPerTurn: 3, textLength: 40, mix: .tools)
       try await hosted(workload) { screen, live in
         var read = live.workload.detail
@@ -348,23 +389,33 @@
         try await screen.until("the answer to open") { screen.element("allow-once")?.enabled == true }
         // Longer than the card's hold, whose end draws the card again.
         try await settled(screen, live, quiet: .seconds(2))
-        // The change on screen is counted at all.
-        #expect(counts(live)[.diffSplits, default: 0] > 0)
+        let opened = counts(live)[.diffSplits, default: 0]
         // The first key also gives the field something to send.
         try press("a", in: screen)
         try await settled(screen, live)
 
-        var keys: [Int] = []
-        for key in ["b", "c", "d", "e"] {
-          let spent = try await spent(screen, live) { try press(key, in: screen) }
-          keys.append(spent[.diffSplits, default: 0])
-          #expect(spent[.projections, default: 0] == 0, "\(spent)")
-          #expect(spent[.cards, default: 0] == 0, "\(spent)")
-          #expect(spent[.orders, default: 0] == 0, "\(spent)")
+        var keys: [Counts] = []
+        func each(_ kind: RenderWork.Kind) -> [Int] { keys.map { $0[kind, default: 0] } }
+        do {
+          // A key that never comes to rest still leaves those before it in the log.
+          defer {
+            printCounts(
+              "c3: \(each(.diffSplits)) splits a key, \(each(.projections)) projections, \(each(.cards)) cards, "
+                + "\(each(.orders)) orders, \(opened) splits before the first key")
+          }
+          for key in ["b", "c", "d", "e"] {
+            let spent = try await spent(screen, live) { try press(key, in: screen) }
+            keys.append(spent)
+          }
         }
-        print("c3: \(keys) splits a key")
-        let most = try #require(keys.max())
-        #expect(most <= TranscriptBudget.keyPressDiffSplits, "\(keys) splits a key, of 5,000 lines each")
+        // The counter sees this request at all. `card-file`, below, says that the card drew it.
+        #expect(opened > 0)
+        #expect(each(.projections).allSatisfy { $0 == 0 }, "\(keys)")
+        #expect(each(.cards).allSatisfy { $0 == 0 }, "\(keys)")
+        #expect(each(.orders).allSatisfy { $0 == 0 }, "\(keys)")
+        let splits = each(.diffSplits)
+        let most = splits.max() ?? Int.max
+        #expect(most <= TranscriptBudget.keyPressDiffSplits, "\(splits) splits a key, of 5,000 lines each")
         #expect(live.model.composerText == "abcde")
         // The label writes the number with the locale's separator.
         let said = screen.label("card-file")?.filter { $0.isNumber || $0.isLetter }
