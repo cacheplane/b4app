@@ -21,7 +21,7 @@ private struct StallControlMark: UIViewRepresentable {
   func makeUIView(context: Context) -> CardMotionMark.Mark {
     CardMotionMark.Mark("fixture.stall-control") { [model] in
       let report = model.inUse.report().encoded() ?? Data("null".utf8)
-      return #"{"presses":\#(stallControl.taps),"held":\#(stallControl.held),"report":"#
+      return #"{"presses":\#(StallControlCount.taps),"held":\#(StallControlCount.held),"report":"#
         + String(decoding: report, as: UTF8.self) + "}"
     }
   }
