@@ -69,9 +69,12 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
   private var toolResult: AgentProtocol.Value?
   func showTool(_ result: AgentProtocol.Value) { toolResult = result }
   func advanceHead() { advanced = true }
-  private var reply: (draft: String?, checkpoint: String, independent: Bool)?
-  func showReply(_ draft: String?, checkpoint: String = "ready", independent: Bool = false) {
-    reply = (draft, checkpoint, independent)
+  private var reply: (draft: String?, checkpoint: String, independent: Bool, state: String)?
+  /// `state` is the draft record's. The run and its turn go on while there is a draft.
+  func showReply(
+    _ draft: String?, checkpoint: String = "ready", independent: Bool = false, state: String = "open"
+  ) {
+    reply = (draft, checkpoint, independent, state)
     sequence += 1
   }
   func rollback() { rolledBack = true; sequence += 1 }
@@ -157,7 +160,7 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
       let draft = AgentProtocol.Value.object([
         "id": .string("draft"), "runId": run, "turnId": .string(native),
         "type": .string("message"), "namespace": .array([]),
-        "state": .string(open ? "open" : "completed"), "sourceSeq": .integer(Int64(sequence)),
+        "state": .string(open ? reply.state : "completed"), "sourceSeq": .integer(Int64(sequence)),
         "effectsUncertain": .bool(false),
         "payload": .object(["messageId": .string(open ? "draft" : "checkpoint")]),
       ])
@@ -323,6 +326,33 @@ enum ProtocolPermissionTests {
     #expect(try warning([]))
   }
 
+  @Test static func anOpenRecordIsLiveOnlyWhileItsOwnTurnGoesOn() async throws {
+    let image = try await RecoveryPeer().fixture("recovery")
+    guard case .array(let records) = image["activity"], let record = records.first,
+      let summary = image["turn"]
+    else { throw SessionService.recoveryRefusal }
+    func live(_ state: String, turn: String?, sameTurn: Bool = true) throws -> Bool {
+      var row = record
+      row["state"] = .string(state)
+      if !sameTurn { row["turnId"] = .string(UUID().uuidString.lowercased()) }
+      let activity = try JSONDecoder().decode(AgentProtocol.Activity.self, from: JSONEncoder().encode(row))
+      guard let turn else { return activity.isLive(in: nil) }
+      var changed = summary
+      changed["state"] = .string(turn)
+      return activity.isLive(
+        in: try JSONDecoder().decode(AgentProtocol.TurnSummary.self, from: JSONEncoder().encode(changed)))
+    }
+    #expect(try live("open", turn: "running"))
+    #expect(try live("open", turn: "waiting"))
+    for ended in ["completed", "stopped", "error", "timeout"] { #expect(try !live("open", turn: ended)) }
+    for state in ["interrupted", "completed", "failed", "cancelled"] {
+      #expect(try !live(state, turn: "running"))
+    }
+    #expect(try !live("open", turn: "running", sameTurn: false))
+    // A page of older history names no turn.
+    #expect(try !live("open", turn: nil))
+  }
+
   static func verifyResumedReply(in scope: AccountScope) async throws {
     let peer = RecoveryPeer()
     let db = scope.database
@@ -375,6 +405,7 @@ enum ProtocolPermissionTests {
       let items = try await replies()
       #expect(items.map { $0.payload["text"]?.stringValue } == [text])
       #expect(items.first?.payload["partial"] == true)
+      #expect(items.first?.payload["live"] == true)
       #expect(try db.turn(id: turn.id)?.status == .running)
     }
     await peer.showReply("ready", independent: true)
@@ -383,10 +414,16 @@ enum ProtocolPermissionTests {
     await peer.showReply("rea", checkpoint: "other")
     #expect(try await replies().map { $0.payload["text"]?.stringValue } == ["rea", "other"])
     #expect(try db.turn(id: turn.id)?.status == .stopping)
+    // An interrupted record really is partial, though its turn goes on.
+    await peer.showReply("rea", checkpoint: "other", state: "interrupted")
+    let interrupted = try #require(try await replies().first { $0.payload["text"] == "rea" })
+    #expect(interrupted.payload["partial"] == true)
+    #expect(interrupted.payload["live"] == nil)
     await peer.showReply(nil)
     let final = try await replies()
     #expect(final.map { $0.payload["text"]?.stringValue } == ["ready"])
     #expect(final.first?.payload["partial"] == nil)
+    #expect(final.first?.payload["live"] == nil)
     #expect(await peer.commands == 1)
   }
 
@@ -525,6 +562,8 @@ enum ProtocolPermissionTests {
     let reply = try #require(wire.first { $0["table"] == "displayItems" })
     let items = try scope.database.displayItems(threadId: "recover")
     #expect(first.payload == prompt["value"]?["payload"])
+    // No local turn says that this reply goes on: only the image does.
+    #expect(try scope.database.turns(threadId: "recover").isEmpty)
     #expect(items.last { $0.role == .assistant }?.payload == reply["value"]?["payload"])
     let draft = try await scope.sessions.answerStagedProtocolRequest(
       current, request: first.id, decision: .once, via: peer.link)

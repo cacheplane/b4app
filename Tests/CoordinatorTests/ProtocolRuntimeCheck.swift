@@ -185,7 +185,8 @@ enum ProtocolRuntimeCheck {
     let deadline = ContinuousClock.now + .seconds(45)
     while ContinuousClock.now < deadline {
       let items = try database.displayItems(threadId: thread)
-      if let text = items.last(where: { $0.role == .assistant })?.payload["text"]?.stringValue,
+      let live = items.last { $0.role == .assistant && $0.isLiveReply }
+      if let text = live?.payload["text"]?.stringValue,
         !text.isEmpty, text != expected, expected.hasPrefix(text)
       {
         return
@@ -223,6 +224,10 @@ enum ProtocolRuntimeCheck {
     }
     let reply = texts(.assistant)
     guard texts(.user) == [prompt], reply == [expected] || (toolProposal && reply == ["", expected]) else {
+      throw Failure.transcript
+    }
+    // A reply that has settled no longer says it is growing.
+    guard !messages.contains(where: { $0.role == .assistant && $0.isLiveReply }) else {
       throw Failure.transcript
     }
   }
