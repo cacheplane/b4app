@@ -61,7 +61,7 @@ The measuring run above compiled this step and was red in the "Swift package tes
 
 The branch's own run, 53255814529 on `bdf0c71b`, passed its "App builds" job (164923835339) too. Its Swift tests, at the thresholds from before the measuring run, then finished red by the same findings and printed a second set of counts, on another hosted Mac: every count held by a test is the same as in the measuring run (6 and 3 widths, 1 in both controls, 24.0 pt and 0.0 pt for the held row, 10 and 5 measures a key, 0 measures in 51 reveals, 3 splits a key). Only the number of columns a slide drew differs (8 for 7 at 60 turns, 31 for 22 and 12 for 11 in the controls), which is why the widths are held by a bound. Its iOS layout tests had not finished.
 
-The green run, on this branch with the thresholds as they are now: **Not yet run.**
+The green run, on this branch with the thresholds as they are now: run 53269632714 on `0d01830d` passed the Swift package tests, 3905 tests in 361 suites in the main process and 1103 in 142 in the coordinator's, the first compile and run of the changed tests. Its counts, a third set: 3 splits a key; 10 and 5 measures a key; 24.0 pt and 0.0 pt for the held row; 1 width in both controls; 3 widths at 60 turns; and 4 widths at 10 turns, ending at 612 pt, now that the test puts the scroll bar away before each press (6 before, ending at 595 pt). So the bar made two of the six, and the count without it is 4, still over the 2 the spec allows. Its app builds and iOS layout tests had not finished when this was written; the same code's app builds passed in the two runs before.
 
 ### Checked locally
 
