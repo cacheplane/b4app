@@ -722,6 +722,29 @@ private struct EnvironmentHarness {
     #expect(retainedFacts2)
   }
 
+  /// The apps hold each connection's environment (a managed agent is offered only in its own), so a move is
+  /// said with the whole row, newer than the one before it: a snapshot taken before the move gives way to it.
+  @Test func aMovedConnectionIsAnnounced() async throws {
+    let h = try await ServerHarness.start()
+    defer { Task { await h.close() } }
+    let path = try h.project("research-agent")
+    let server = try await h.add(path)
+    let connection = try await HistoricalCoordinatorFixture.seedEarlierManagedConnection(h, server: server)
+    let before = try stored(h, connection)
+    let manual = try await h.client.request(
+      EnvironmentCreate.self, EnvironmentCreate.Params(name: "Research", folders: [path]),
+      options: h.mutation()
+    ).environment
+    let said = try await h.events.waitFor {
+      $0.kind == .connectionChanged && $0.connectionId == connection.id
+        && $0.payload["connection"]?["environmentId"]?.stringValue == manual.id
+    }
+    let row = try #require(try said.payload["connection"]?.decode(Connection.self))
+    #expect(try row == stored(h, connection))
+    #expect(row.updatedAt > before.updatedAt)
+    #expect(row.status == before.status && row.authStatus == before.authStatus)
+  }
+
   @Test func codexAndRemoteB4ConnectionsHaveNoEnvironment() async throws {
     let h = try await EnvironmentHarness.start()
     defer { Task { await h.close() } }
@@ -769,11 +792,11 @@ private struct EnvironmentHarness {
     #expect(
       try db.environment(id: environmentId)?.folders.map(\.path) == [SessionService.canonicalDirectory(path)])
     #expect(try db.connection(id: "c-remote")?.environmentId == nil)
-    // It ran with the change log on, so the hub hears of it as an update of the one column.
+    // It ran with the change log on, so the hub hears of it, and when the row changed.
     let updates = try db.changes(after: before).filter { $0.table == "connections" && $0.op == "update" }
-    #expect(updates.map(\.column) == ["environmentId"])
-    #expect(updates.first?.value == .string(environmentId))
-    #expect(updates.first?.rowId == "c-local")
+    #expect(Set(updates.map(\.column)) == ["environmentId", "updatedAt"])
+    #expect(updates.first { $0.column == "environmentId" }?.value == .string(environmentId))
+    #expect(updates.allSatisfy { $0.rowId == "c-local" })
     // Idempotent: nothing left to assign, and no second environment for the same folder.
     #expect(try await h.coordinator.environments.backfillConnections() == 0)
     #expect(try db.listEnvironments().count == 1)

@@ -299,7 +299,8 @@ extension WorkspaceDatabase {
   public func setConnectionEnvironment(id: String, environmentId: String?) throws {
     try write { c in
       _ = try c.execute(
-        "UPDATE \"connections\" SET \"environmentId\" = $2::text WHERE \"id\" = $1", [id, environmentId])
+        "UPDATE \"connections\" SET \"environmentId\" = $2::text, \"updatedAt\" = $3 WHERE \"id\" = $1",
+        [id, environmentId, Timestamp.now()])
     }
   }
 

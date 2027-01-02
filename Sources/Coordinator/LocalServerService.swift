@@ -336,6 +336,7 @@ public actor LocalServerService {
     guard let pid = server.pid else {
       if server.health != .stopped {
         server = try markStopped(server, message: "stopped")
+        await publish(server)
       }
       return ServerAdd.Result(server: server)
     }
@@ -345,6 +346,7 @@ public actor LocalServerService {
         message:
           "pid \(pid) is not the server started on \(Self.started(server)); left untouched. Stop it yourself if it is yours."
       )
+      await publish(server)
       await notifyConnections(serverId: id, ready: false)
       return ServerAdd.Result(server: server)
     }
@@ -356,6 +358,7 @@ public actor LocalServerService {
         details: ["serverId": .string(id), "pid": .number(Double(pid))])
     }
     server = try markStopped(server, message: "stopped")
+    await publish(server)
     await notifyConnections(serverId: id, ready: false)
     if let port = server.requestedPort, !Ports.isFree(port) {
       throw WorkspaceError(
