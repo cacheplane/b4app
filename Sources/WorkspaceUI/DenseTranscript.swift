@@ -1,3 +1,4 @@
+import Foundation
 import WorkspaceProtocol
 
 /// What a thread draws, in order. No SwiftUI: the views only draw it, so the Mac and
@@ -440,11 +441,14 @@ enum DenseTranscript {
     return item.payload["phase"]?.stringValue.flatMap(MessagePhase.init(rawValue:))
   }
 
-  /// The agent's own words: a message with text that is not a sub-agent's.
+  /// The agent's own words: a message with text that is not a sub-agent's. Read up to the first scalar that is not
+  /// space, with no copy of the text. By scalars, since `Character.isWhitespace` takes U+200B for a word.
   static func isOwnMessage(_ item: DisplayItem) -> Bool {
     item.role == .assistant && item.type == "agentMessage"
       && item.payload["parentNativeItemId"]?.stringValue == nil
-      && !(item.payload["text"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && (item.payload["text"]?.stringValue ?? "").unicodeScalars.contains {
+        !CharacterSet.whitespacesAndNewlines.contains($0)
+      }
   }
 
   /// The line of one group.
@@ -664,12 +668,6 @@ extension DenseTranscript {
     return name.count > nameLimit ? String(name.prefix(nameLimit - 1)) + "…" : name
   }
 
-  /// The detail has something to draw: an input, an output, an exit code, changes, or the payload.
-  private static func shows(_ detail: ToolEvidence.Detail) -> Bool {
-    detail.input != nil || detail.output != .none || detail.exitCode != nil || !detail.changes.isEmpty
-      || detail.raw != nil
-  }
-
   /// Which items a sub-agent made, in a thread: an item whose `parentNativeItemId` names another item's
   /// `nativeItemId` is that item's child. Made once a projection. An item whose parents lead back to
   /// itself (a malformed field) is no child, so every child is reached from a top-level item.
@@ -739,9 +737,11 @@ extension DenseTranscript {
       }
       // Its result; with none, what else the call recorded, only when it has no children to show: a
       // sub-agent's prompt is never drawn under its steps.
-      let detail = ToolEvidence.detail(of: row.item)
-      if repeatsLastMessage(detail.output, children: children) { return result }
-      if detail.output != .none || (children.isEmpty && shows(detail)) { result.append(.output(row)) }
+      let output = ToolEvidence.output(of: row.item)
+      if repeatsLastMessage(output, children: children) { return result }
+      if output != .none || (children.isEmpty && ToolEvidence.hasDetail(of: row.item)) {
+        result.append(.output(row))
+      }
       return result
     }
 
@@ -806,10 +806,10 @@ extension DenseTranscript {
       let count =
         steps == 1 ? " · 1 step" : steps > 1 ? " · \(steps) steps" : unrecorded ? " · No steps recorded" : ""
       title = agentTitle(of: item) + count
-      opens = !children.isEmpty || shows(ToolEvidence.detail(of: item))
+      opens = !children.isEmpty || ToolEvidence.hasDetail(of: item)
     case .step, .other:
       title = DenseTranscript.title(of: item)
-      opens = shows(ToolEvidence.detail(of: item))
+      opens = ToolEvidence.hasDetail(of: item)
     }
     return StepRow(
       item: item, depth: min(max(depth, 1), 4), kind: kind, mark: mark, title: title,

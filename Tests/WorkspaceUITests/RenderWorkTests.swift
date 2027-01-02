@@ -17,24 +17,37 @@
       TranscriptWorkload(seed: 3, turns: 4, toolsPerTurn: 3, textLength: 40, mix: mix)
     }
 
-    @Test func aProjectionCountsItsTurnsAndTheEvidenceItReads() {
+    @Test func aProjectionCountsItsTurnsAndReadsNoEvidence() {
       let work = made(.tools)
       let (detail, thread) = (work.detail, work.detail.thread.id)
       #expect(RenderWork.counts(of: thread) == [:])
       _ = DenseTranscript.entries(items: detail.items, turns: detail.turns, open: work.opened)
-      // The three steps of the opened turn.
-      #expect(RenderWork.counts(of: thread) == [.projections: 1, .turnsLaidOut: 4, .evidence: 3])
+      #expect(RenderWork.counts(of: thread) == [.projections: 1, .turnsLaidOut: 4])
       // Three turns whose items are not here are laid out too.
       _ = DenseTranscript.entries(
         items: detail.items.filter { $0.turnId == "t1" }, turns: detail.turns, open: [])
-      #expect(RenderWork.counts(of: thread) == [.projections: 2, .turnsLaidOut: 8, .evidence: 3])
+      #expect(RenderWork.counts(of: thread) == [.projections: 2, .turnsLaidOut: 8])
     }
 
-    @Test func aCardCountsItselfAndItsOpenedSteps() {
+    @Test func aCardCountsItselfAndReadsNoEvidence() {
       let work = made(.tools)
       let card = WorkCard.of(ThreadDetail(work.detail), open: [WorkCard.soleId])
       #expect(card != nil)
-      #expect(RenderWork.counts(of: work.detail.thread.id) == [.cards: 1, .evidence: 2])
+      #expect(RenderWork.counts(of: work.detail.thread.id) == [.cards: 1])
+    }
+
+    /// Between commands the card shows the last one's time.
+    @Test func theCardsLastCommandReadsNoEvidence() {
+      let thread = "last-\(UUID().uuidString)"
+      var detail = CardFixture.detail(
+        [CardFixture.turn()], [CardFixture.user(), CardFixture.runs("c1", took: 31)])
+      for index in detail.items.indices { detail.items[index].threadId = thread }
+      guard case .doing(let doing)? = WorkCard.of(detail)?.rows.last else {
+        Issue.record("no command")
+        return
+      }
+      #expect(doing.seconds == 31)
+      #expect(RenderWork.counts(of: thread)[.evidence] == nil)
     }
 
     @Test func aChangeToApproveCountsASplitForEachFile() throws {

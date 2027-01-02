@@ -84,6 +84,11 @@ import WorkspaceProtocol
   /// The ledger's checks, the same for every scenario.
   private func check(_ scenario: Scenario) {
     #expect(dense(scenario) == scenario.dense, "\(scenario.name): closed")
+    for item in scenario.items {
+      #expect(
+        ToolEvidence.hasDetail(of: item) == ToolEvidenceTests.shows(ToolEvidence.detail(of: item)),
+        "\(scenario.name): \(item.id) has a detail")
+    }
     // Every invocation is drawn exactly once with its recorded outcome, with every turn open. Nothing
     // is merged, dropped or doubled.
     let groups = Set(
