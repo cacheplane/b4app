@@ -2,8 +2,9 @@ import Foundation
 import WorkspaceClient
 import WorkspaceProtocol
 
-/// Counts what goes wrong while the app is used and keeps it, per build, in this device's preferences
-/// (`InUseReport`, whose `Faults` says what each counter means). Nothing here is sent.
+/// Counts what goes wrong while the app is used, times the opening of a thread, and keeps both, per
+/// build, in this device's preferences (`InUseReport`, whose `Faults` says what each counter means).
+/// Nothing here is sent.
 ///
 /// What is not yet written is held in memory and written at most once in `writeInterval`, or at once
 /// by `flush`, which the apps call as they quit or go to the background. Not observable: no view
@@ -21,8 +22,27 @@ import WorkspaceProtocol
   /// False records nothing.
   var isOn = true
 
-  private let clock: any Clock<Duration>
-  private var unsaved = InUseReport.Faults()
+  /// What the writes wait on and the spans are timed by. Set it only while no span runs.
+  var clock: any Clock<Duration> {
+    didSet { elapsed = Self.reader(clock) }
+  }
+  /// The time on `clock` since it was set.
+  private(set) var elapsed: () -> Duration
+  /// False while nobody can see the app. What runs then, or begins then, is marked interrupted: the
+  /// hours an app was away are no wait of the owner's.
+  public var isSeen = true {
+    didSet { if !isSeen { interrupt() } }
+  }
+
+  // The spans' state; `InUseRecorder+Spans.swift` is its only user. The thread ids are never stored.
+  /// The one open that runs, until it settles or ends otherwise.
+  var runningOpen: RunningOpen?
+  /// How many opens were pressed: the last mark's number.
+  var opensPressed = 0
+  /// The threads whose detail was published since launch.
+  var threadsShown: Set<String> = []
+
+  private var unsaved = InUseReport.Gathered()
   /// The one write that waits, nil while nothing is unsaved.
   private var write: Task<Void, Never>?
   /// The client whose own counts are followed, and how much of them has been added.
@@ -35,6 +55,12 @@ import WorkspaceProtocol
   init(preferences: any LocalPreferences, clock: any Clock<Duration> = ContinuousClock()) {
     self.preferences = preferences
     self.clock = clock
+    elapsed = InUseRecorder.reader(clock)
+  }
+
+  private static func reader<C: Clock<Duration>>(_ clock: C) -> () -> Duration {
+    let start = clock.now
+    return { start.duration(to: clock.now) }
   }
 
   // MARK: - Counting
@@ -128,6 +154,11 @@ import WorkspaceProtocol
   }
 
   private func count(_ change: (inout InUseReport.Faults) -> Void) {
+    gather { change(&$0.faults) }
+  }
+
+  /// Adds to what is unsaved, and sees that a write of it waits.
+  func gather(_ change: (inout InUseReport.Gathered) -> Void) {
     guard isOn else { return }
     change(&unsaved)
     guard write == nil else { return }
@@ -145,7 +176,7 @@ import WorkspaceProtocol
   /// Collects, then writes at once if anything is unsaved.
   public func flush() {
     collect()
-    guard unsaved != InUseReport.Faults(), let data = report().encoded() else { return }
+    guard !unsaved.isEmpty, let data = report().encoded() else { return }
     forgetUnsaved()
     preferences.set(data, forKey: InUseReport.key)
   }
@@ -154,8 +185,8 @@ import WorkspaceProtocol
   func report() -> InUseReport {
     collect()
     var report = InUseReport.load(from: preferences.data(forKey: InUseReport.key))
-    if unsaved != InUseReport.Faults() {
-      report.add(unsaved, to: identity(flavor), day: BuildIdentity.day(Date()))
+    if !unsaved.isEmpty {
+      report.add(gathered: unsaved, to: identity(flavor), day: BuildIdentity.day(Date()))
     }
     return report
   }
@@ -179,7 +210,7 @@ import WorkspaceProtocol
   }
 
   private func forgetUnsaved() {
-    unsaved = InUseReport.Faults()
+    unsaved = InUseReport.Gathered()
     write?.cancel()
     write = nil
   }

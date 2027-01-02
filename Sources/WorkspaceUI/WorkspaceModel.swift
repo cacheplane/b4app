@@ -1594,6 +1594,8 @@ public final class WorkspaceModel {
         && (whilePresented?() ?? true) && !deletedThreadIds.contains(id)
     }
     guard current() else { return false }
+    let span = inUse.openPressed(threadId: id)
+    defer { inUse.openLeft(span, superseded: selectedThreadId != id) }
     // On a retry the selection already moved after a successful draft write,
     // but the previous detail can still be on screen until the read succeeds.
     if let currentDetail = detail, currentDetail.thread.id != id,
@@ -1609,6 +1611,7 @@ public final class WorkspaceModel {
         await saveDraft(threadId: currentDetail.thread.id)
       }
       guard current(), ticket == navigationGeneration else { return false }
+      inUse.openReached(.draftSaved, span)
     }
     guard !landing || tabDestination == id else { return false }
     var prepared: PreparedThread?
@@ -1624,7 +1627,8 @@ public final class WorkspaceModel {
     selectedThreadId = id
     let opening = navigationGeneration
     unreadHold.remove(id)
-    let loaded = await loadDetail(id: id, whilePresented: whilePresented, prepared: prepared)
+    let loaded = await loadDetail(
+      id: id, whilePresented: whilePresented, prepared: prepared, span: span)
     guard loaded, current(), opening == navigationGeneration, selectedThreadId == id,
       whilePresented == nil || detail?.thread.id == id
     else { return false }
@@ -1683,8 +1687,10 @@ public final class WorkspaceModel {
     noteThreadList()
   }
 
+  /// `span` is the open this read is for, nil when it refreshes the open thread.
   @discardableResult private func loadDetail(
-    id: String, whilePresented: (() -> Bool)? = nil, prepared: PreparedThread? = nil
+    id: String, whilePresented: (() -> Bool)? = nil, prepared: PreparedThread? = nil,
+    span: InUseRecorder.OpenMark? = nil
   ) async -> Bool {
     guard let client else { return true }
     let openInterval = TranscriptSignposts.begin("open")
@@ -1716,6 +1722,7 @@ public final class WorkspaceModel {
           ThreadRead.self, ThreadRead.Params(threadId: id), options: RequestOptions(timeout: .seconds(60)))
         readInterval.end(read.items.count)
       }
+      inUse.openReached(.read, span)
       guard currentRead() else { return true }
       // Deleted while this read was out (a refresh can start just before a delete): stay closed.
       guard !deletedThreadIds.contains(id), read.thread.id == id, read.thread.userDeletedAt == nil else {
@@ -1739,6 +1746,7 @@ public final class WorkspaceModel {
           failed = answer == nil
           draft = answer?.draft
         }
+        inUse.openReached(.draftRead, span)
         guard currentRead(), !deletedThreadIds.contains(id) else { return true }
         // Another load of this thread can have opened it during the read: the composer's text stays.
         let opened = detail?.thread.id == id
@@ -1769,6 +1777,7 @@ public final class WorkspaceModel {
       inUse.readLanded(mark)
       detail = next
       openInterval.end(next.items.count)
+      inUse.openPublished(span, items: next.items.count, prepared: ready != nil)
       followHistory(read.history, retrying: true)
       if let before { readHistoryIfATurnEnded(since: before) }
       if draftReadsOwed.contains(id) { reloadRemoteDraftIfIdle(threadId: id) }
