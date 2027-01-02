@@ -116,7 +116,8 @@ extension SessionService {
       recovery, policy: policy, threadId: threadId, genericInterrupt: genericInterrupt, fence: fence)
     let running = recovery?.runningSegment
     let messages = try Self.recoveryMessages(
-      image.messages ?? [], coverage, activity: recovery?.activity ?? [], running: running)
+      image.messages ?? [], coverage, activity: recovery?.activity ?? [], running: running,
+      turn: recovery?.turn)
     let coversMessages =
       image.messages != nil && coverage.channels.contains("messages") && coverage.namespaces.contains([])
     let page = ProtocolHistoryPage(
@@ -168,7 +169,8 @@ extension SessionService {
 
   private static func recoveryMessages(
     _ messages: [AgentProtocol.Message], _ coverage: ProtocolProjectionCoverage,
-    activity: [AgentProtocol.Activity], running: AgentProtocol.RunSummary? = nil
+    activity: [AgentProtocol.Activity], running: AgentProtocol.RunSummary? = nil,
+    turn: AgentProtocol.TurnSummary? = nil
   ) throws -> [ProtocolProjectionPresentation] {
     guard coverage.channels.contains("messages"), coverage.namespaces.contains([]) else { return [] }
     var seen = Set<Data>()
@@ -194,6 +196,7 @@ extension SessionService {
         ProtocolProjectionPresentation(
           nativeItemId: id, role: role, content: content,
           partial: fact?.state == .open || fact?.state == .interrupted,
+          live: fact?.isLive(in: turn) == true,
           effectsUncertain: fact?.effectsUncertain == true))
     }
     // A checkpoint can get ahead of the last buffered deltas. Until the host supplies
@@ -527,6 +530,16 @@ extension AgentProtocol.Recovery {
         && result.sourceSeq.rawValue > pause.sourceSeq.rawValue && item.matchesNamespace(result.namespace)
         && result.toolCallID?.utf8.elementsEqual(call.utf8) == true
     }
+  }
+}
+
+extension AgentProtocol.Activity {
+  /// Whether this record is still being written: it is open, and the turn it belongs to goes on. A turn that
+  /// ended can leave its record open, so the record alone does not say. `runningSegment` will not do: it is
+  /// nil while an approval is pending, when the reply is still live.
+  func isLive(in turn: AgentProtocol.TurnSummary?) -> Bool {
+    guard let turn, state == .open, turnID == turn.turnID else { return false }
+    return turn.state == .running || turn.state == .waiting
   }
 }
 

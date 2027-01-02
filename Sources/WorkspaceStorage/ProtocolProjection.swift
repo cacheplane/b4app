@@ -86,12 +86,15 @@ public struct ProtocolProjectionPresentation: Sendable {
   public let role: DisplayItemRole
   public let content: Content
   public let partial: Bool
+  /// Still being written, in a turn that goes on (`DisplayItem.liveKey`).
+  public let live: Bool
   public let effectsUncertain: Bool
   public init(
     nativeItemId: String, role: DisplayItemRole, content: Content, partial: Bool = false,
-    effectsUncertain: Bool = false
+    live: Bool = false, effectsUncertain: Bool = false
   ) {
     self.partial = partial
+    self.live = live
     self.effectsUncertain = effectsUncertain
     self.nativeItemId = nativeItemId; self.role = role; self.content = content
   }
@@ -625,7 +628,8 @@ enum ProjectionStore {
   }
   static func sameImage(_ lhs: ProtocolProjectionPresentation, _ rhs: ProtocolProjectionPresentation) -> Bool
   {
-    guard lhs.role == rhs.role, lhs.partial == rhs.partial, lhs.effectsUncertain == rhs.effectsUncertain
+    guard lhs.role == rhs.role, lhs.partial == rhs.partial, lhs.live == rhs.live,
+      lhs.effectsUncertain == rhs.effectsUncertain
     else { return false }
     switch (lhs.content, rhs.content) {
     case (.unknown, .unknown): return true
@@ -676,6 +680,7 @@ enum ProjectionStore {
     case .unknown: content = ["text": "Unsupported protocol content."]; type = "unknown"
     }
     if item.partial { content["partial"] = true }
+    if item.live { content[DisplayItem.liveKey] = true }
     if item.effectsUncertain { content["effectsUncertain"] = true }
     let payload = try json(content)
     let saved: (rows: [Row], affected: Int)
