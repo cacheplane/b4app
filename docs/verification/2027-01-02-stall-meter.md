@@ -64,9 +64,9 @@ A second look at the fix wave found one case left. On the iPhone a message whose
 
 **Proofs of the new types only,** which do not compile before them: `StallRuleTests`, `AppVisibilityTests`, the two controls and `anotherTurnComesWhenAsked` in `MainThreadStallTests`, the new tests of `InUseSpanTests`, `InUseRecorderTests`, `InUseReportTests`, `InUseSectionTests` and `PaletteTests`, but for the guards below.
 
-**Guards,** which an empty implementation would pass or whose rule already held: `aReportFromBeforeTheMeterKeepsItsCounts`, `aFullReportIsSmall`, `everyStringIsAnEnumOrTheBinary`, `aStoppedMeterSaysNothing`, `aRefreshIsNoOpen`, `nothingIsMeasuredWhileTheAppCannotBeSeen`, `onlyTheAppsStartTheMeter`, `recordingAddsNoProjection`, and that `/slow` has no shortcut. Two of them, `aStoppedMeterSaysNothing` and `recordingAddsNoProjection`, also fail if the meter never ran.
+**Guards,** which an empty implementation would pass or whose rule already held: `aReportFromBeforeTheMeterKeepsItsCounts`, `aFullReportIsSmall`, `everyStringIsAnEnumOrTheBinary`, `aStoppedMeterSaysNothing`, `aRefreshIsNoOpen`, `aSendThatDidNotReachIsNoTurn`, `aRelayedSendRefusedIsNotTimed`, `clearForgetsWhatRuns`, `nothingIsMeasuredWhileTheAppCannotBeSeen`, `onlyTheAppsStartTheMeter`, `recordingAddsNoProjection`, and that `/slow` has no shortcut. Two of them, `aStoppedMeterSaysNothing` and `recordingAddsNoProjection`, also fail if the meter never ran.
 
-**Held by no test:** how the two apps tell the recorder that they are seen, asleep or in the background. CI only compiles it.
+**Held by no test:** how the two apps tell the recorder that they are seen, asleep or in the background. CI only compiles it. Nor is the entry that a change of epoch makes in a moment.
 
 `MainThreadStallTests` blocks and busies the thread from a timer, in Debug. It does not show that input is seen; only the controls do.
 
