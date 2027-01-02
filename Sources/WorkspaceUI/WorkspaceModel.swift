@@ -156,7 +156,7 @@ public final class WorkspaceModel {
   public private(set) var diagnosticsError: String?
   public private(set) var diagnosticsLoading = false
   @ObservationIgnored private var diagnosticsRequest = 0
-  public private(set) var servers: [LocalServer] = []
+  public internal(set) var servers: [LocalServer] = []
   /// Plan readings (Codex, Claude) and token totals (B4) per connection id, from `usage.read` and
   /// `usage.changed`. Empty on the phone: usage stays on the Mac.
   public internal(set) var usage: [String: ConnectionUsage] = [:]
@@ -803,6 +803,11 @@ public final class WorkspaceModel {
   /// How many snapshots are out, and what was said meanwhile, for them.
   @ObservationIgnored var snapshotsOut = 0
   @ObservationIgnored var heardForSnapshots: [(word: HeardWord, sequence: Int)] = []
+  /// How many `server.list` are out, what was said of each server meanwhile, and the servers that were removed
+  /// (`WorkspaceModel+Servers.swift`).
+  @ObservationIgnored var serverListsOut = 0
+  @ObservationIgnored var heardForServerLists: [String: LocalServer] = [:]
+  @ObservationIgnored var removedServerIds: Set<String> = []
   @ObservationIgnored private var deferredDetailRefresh: String?
   private enum RefetchPhase { case reading, changedDuringRead }
   @ObservationIgnored private var refetchPhase: [String: RefetchPhase] = [:]
@@ -1325,9 +1330,8 @@ public final class WorkspaceModel {
       applyPresence(presence)
     }
     listsIn()
-    let listed = (try? await client.request(ServerList.self, EmptyParams()).servers) ?? []
+    await refreshServers()
     guard generation == accountGeneration else { return }
-    servers = listed
     if !settingsShown {
       await refreshViewSettings()
       guard generation == accountGeneration else { return }
@@ -1391,7 +1395,7 @@ public final class WorkspaceModel {
         ServerAdd.Params(
           projectPath: projectPath, name: name, launchMode: mode, envFilePath: envFilePath, port: port),
         options: Self.mutation(timeout: Self.serverOperation))
-      self.merge(result.server)
+      self.show(result.server, isAnswer: true)
       return result.server
     }
   }
@@ -1400,7 +1404,7 @@ public final class WorkspaceModel {
     _ = await perform {
       let result = try await $0.request(
         ServerStart.self, ServerRef(serverId: id), options: Self.mutation(timeout: Self.serverOperation))
-      self.merge(result.server)
+      self.show(result.server, isAnswer: true)
       return result.server
     }
   }
@@ -1409,7 +1413,7 @@ public final class WorkspaceModel {
     _ = await perform {
       let result = try await $0.request(
         ServerInspect.self, ServerRef(serverId: id), options: Self.mutation(timeout: Self.serverOperation))
-      self.merge(result.server)
+      self.show(result.server, isAnswer: true)
       return result.server
     }
   }
@@ -1447,6 +1451,7 @@ public final class WorkspaceModel {
 
   private func forget(serverId: String) {
     servers.removeAll { $0.id == serverId }
+    removedServerIds.insert(serverId)
     serverLogs[serverId] = nil
     if pendingForceStop?.serverId == serverId { pendingForceStop = nil }
   }
@@ -1463,7 +1468,7 @@ public final class WorkspaceModel {
       let result = try await client.request(
         command, ServerLifecycleParams(serverId: id, force: force ? true : nil),
         options: Self.mutation(timeout: Self.serverOperation))
-      merge(result.server)
+      show(result.server, isAnswer: true)
       lastError = nil
     } catch {
       let failure = WorkspaceError.from(error)
@@ -1490,14 +1495,6 @@ public final class WorkspaceModel {
       serverLogs[id] = previous
     } else {
       serverLogs[id] = result
-    }
-  }
-
-  private func merge(_ server: LocalServer) {
-    if let index = servers.firstIndex(where: { $0.id == server.id }) {
-      servers[index] = server
-    } else {
-      servers.append(server)
     }
   }
 
@@ -2806,12 +2803,13 @@ public final class WorkspaceModel {
         showViewSettings(settings)
       }
     case .serverChanged:
-      if let server = try? event.payload["server"]?.decode(LocalServer.self) { merge(server) }
+      if let server = try? event.payload["server"]?.decode(LocalServer.self) { show(server) }
     case .serverRemoved:
-      // Removed from the CLI or another window: its connections are disabled, so refetch them.
-      if let id = event.payload["serverId"]?.stringValue, servers.contains(where: { $0.id == id }) {
+      if let id = event.payload["serverId"]?.stringValue {
+        // Removed from the CLI or another window: its connections are disabled, so refetch them.
+        if servers.contains(where: { $0.id == id }) { Task { try? await refreshSnapshot() } }
+        // One not shown yet too: a list that is out can still bring it.
         forget(serverId: id)
-        Task { try? await refreshSnapshot() }
       }
     case .usageChanged:
       applyUsage(event)
@@ -3119,6 +3117,8 @@ public final class WorkspaceModel {
     threads = []
     environments = []
     servers = []
+    heardForServerLists = [:]
+    removedServerIds = []
     serverLogs = [:]
     activeTurns = [:]
     detail = nil

@@ -391,6 +391,18 @@ struct ServerHarness {
     #expect(stopped.statusMessage?.contains("exited") == true)
   }
 
+  /// A stop is said as a start is: another window, or the app after the CLI's `server stop`, hears it.
+  @Test func aStopIsAnnounced() async throws {
+    let h = try await ServerHarness.start()
+    defer { Task { await h.close() } }
+    let server = try await h.start(h.add(h.project("research-agent")))
+    #expect(server.health == .ready)
+    let stopped = try await h.stop(server)
+    try await h.events.waitFor {
+      (try? $0.payload["server"]?.decode(LocalServer.self)) == stopped && $0.kind == .serverChanged
+    }
+  }
+
   @Test func stopReachesARuntimeGrandchild() async throws {
     let h = try await ServerHarness.start()
     defer { Task { await h.close() } }
