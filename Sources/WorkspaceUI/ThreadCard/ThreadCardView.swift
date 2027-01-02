@@ -40,13 +40,21 @@ import WorkspaceProtocol
     /// The request VoiceOver is taken to.
     @AccessibilityFocusState private var heard: String?
 
+    /// The thread's card now, worked out once for each drawing.
+    private func card(asking: WorkCard.Asking) -> WorkCard? {
+      let interval = TranscriptSignposts.begin("card")
+      let card = WorkCard.of(
+        detail, isSending: model.sendingThreadId == detail.thread.id,
+        open: folds.open(in: detail, asking: asking), asking: asking)
+      interval.end(card?.rows.count ?? 0)
+      return card
+    }
+
     var body: some View {
       let id = detail.thread.id
       let _ = (expired, closed)
       let asking = model.asking(in: detail.thread)
-      let card = WorkCard.of(
-        detail, isSending: model.sendingThreadId == id, open: folds.open(in: detail, asking: asking),
-        asking: asking)
+      let card = card(asking: asking)
       // Before the rows, which are drawn later: the end of the hold is read below.
       let held = card.map(held) ?? true
       VStack(spacing: 0) {

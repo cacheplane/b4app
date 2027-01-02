@@ -1,4 +1,5 @@
 #if DEBUG
+  import SwiftUI
   import Testing
   import WorkspaceProtocol
 
@@ -218,6 +219,62 @@
       #expect(ends("read", in: probe) == [[F.working.count]])
       #expect(ends("open", in: probe) == [[F.working.count + 1]])
       #expect(count(.began, "apply", in: probe) == 0)  // nothing was on screen for it to change
+      await model.disconnect()
+    }
+
+    // MARK: - The drawing's marks
+
+    @Test func aRevealIsMarkedWithTheBytesItShowed() {
+      let ticker = ManualTicker()
+      let stream = MessageStream(pacing: .paced, ticker: ticker)
+      let probe = TranscriptSignposts.Probe()
+      TranscriptSignposts.$probe.withValue(probe) {
+        stream.append(String(repeating: "é", count: 120))
+        #expect(probe.marks.isEmpty)  // nothing has been shown yet
+        ticker.fire()
+      }
+      #expect(ends("reveal", in: probe) == [[20]])  // ten characters of two bytes
+    }
+
+    // The hosted tests read the first mark, made as their own screen is first laid out: a later turn of the run
+    // loop could draw another suite's window under the same probe.
+
+    @Test func aProjectionIsMarkedWithItsItemsAndEveryEntryItBuilt() throws {
+      let turns = (1...20).map { F.ended(.completed, "t\($0)") }
+      let items = turns.flatMap { [F.user("u-\($0.id)", turn: $0.id), F.says("a-\($0.id)", turn: $0.id)] }
+      let detail = F.detail(turns, items)
+      let built = DenseTranscript.entries(items: detail.items, turns: detail.turns, open: []).count
+      try #require(built > 12)
+      let probe = TranscriptSignposts.Probe()
+      try heard(by: probe) {
+        let screen = HostedScreen(
+          TranscriptView(
+            detail: detail, streams: MessageStreamStore(), folds: TranscriptFolds(initialRows: 12)),
+          size: CGSize(width: 720, height: 480))
+        defer { screen.close() }
+        try screen.layout("the transcript") { !ends("project", in: probe).isEmpty }
+      }
+      #expect(ends("project", in: probe).first == [40, built])
+    }
+
+    @Test func theCardIsMarkedWithItsRows() async throws {
+      let model = try await model(ScriptedTransport())
+      await model.openThread(id: "t1")
+      let working = try #require(model.detail)
+      let rows = try #require(WorkCard.of(working, asking: model.asking(in: working.thread))).rows.count
+      var atRest = working
+      (atRest.turns, atRest.items) = ([], [])
+      try #require(WorkCard.of(atRest, asking: model.asking(in: atRest.thread)) == nil)
+      for (detail, expected) in [(working, rows), (atRest, 0)] {
+        let probe = TranscriptSignposts.Probe()
+        try heard(by: probe) {
+          let screen = HostedScreen(
+            ThreadCardView(model: model, detail: detail), size: CGSize(width: 720, height: 480))
+          defer { screen.close() }
+          try screen.layout("the card") { !ends("card", in: probe).isEmpty }
+        }
+        #expect(ends("card", in: probe).first == [expected])
+      }
       await model.disconnect()
     }
   }

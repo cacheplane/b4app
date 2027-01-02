@@ -555,9 +555,11 @@ struct TranscriptContent: View {
 
   /// Each turn's work folds into a line, an ended turn's open steps settle, and its note goes with it.
   private func window(_ unfolded: Set<String>) -> DenseTranscript.Window {
+    let interval = TranscriptSignposts.begin("project")
     let entries = DenseTranscript.entries(
       items: detail.items, turns: detail.turns, open: folds.open,
       tasks: detail.backgroundTasks, form: card.form, holds: card?.holds, unfolded: unfolded)
+    defer { interval.end(detail.items.count, entries.count) }
     // A preview has no reader: nothing is noted of what it draws.
     guard let previewLimit else { return folds.draw(entries) }
     return DenseTranscript.window(entries, shown: previewLimit)

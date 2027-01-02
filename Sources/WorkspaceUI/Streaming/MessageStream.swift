@@ -121,6 +121,8 @@ public enum RevealPacing: Sendable { case paced, immediate }
   /// Shows `received` up to the UTF-8 offset `end`, which is on a scalar boundary.
   private func reveal(upTo end: Int) {
     guard end > revealed else { return }
+    let interval = TranscriptSignposts.begin("reveal")
+    let bytes = end - revealed
     let from = backlogStart
     let to = received.utf8.index(received.utf8.startIndex, offsetBy: end)
     let slice = String(received[from..<to])
@@ -129,6 +131,7 @@ public enum RevealPacing: Sendable { case paced, immediate }
     shown += slice
     document = parser.document
     onReveal?()
+    interval.end(bytes)
   }
 
   /// A final text that differs from what arrived: a new parser takes it, all of it shown at once.

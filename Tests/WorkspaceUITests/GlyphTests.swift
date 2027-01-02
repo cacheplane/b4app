@@ -133,6 +133,18 @@ import Testing
       try files(naming: ["OSSignposter", "os_signpost"]) == ["Sources/WorkspaceUI/TranscriptSignposts.swift"])
   }
 
+  /// The pure rules and the parser are timed from outside.
+  @Test func onlyTheModelTheRevealAndTwoViewsMakeMarks() throws {
+    // The wrapper may name itself.
+    let callers = try files(naming: ["TranscriptSignposts."])
+      .subtracting(["Sources/WorkspaceUI/TranscriptSignposts.swift"])
+    #expect(
+      callers == [
+        "Sources/WorkspaceUI/WorkspaceModel.swift", "Sources/WorkspaceUI/Streaming/MessageStream.swift",
+        "Sources/WorkspaceUI/TranscriptView.swift", "Sources/WorkspaceUI/ThreadCard/ThreadCardView.swift",
+      ])
+  }
+
   @Test func theRolesAreTheSpecs() {
     #expect(GlyphRole.control.spec(phone: false) == .init(size: 14, weight: .regular, textStyle: .body))
     #expect(GlyphRole.control.spec(phone: true) == .init(size: 18, weight: .regular, textStyle: .body))
