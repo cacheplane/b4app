@@ -102,6 +102,11 @@ import WorkspaceProtocol
     await model.openThread(id: "t2")
     #expect(opens(model).last?.outcome == .failed && opens(model).last?.published == nil)
     #expect(!model.inUse.isOpening)
+    // Its detail was never shown, so the next open is the first still.
+    await model.openThread(id: "t2")
+    settle(model)
+    #expect(opens(model).suffix(2).map(\.outcome) == [.failed, .settled])
+    #expect(opens(model).suffix(2).map(\.first) == [true, true])
     await model.disconnect()
   }
 
@@ -215,6 +220,48 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
+  /// The reply began out of sight: its first text here is not its first.
+  @Test func aTurnComeBackToHasNoFirstDelta() async throws {
+    let transport = ScriptedTransport()
+    let model = try await self.model(transport)
+    try await sendGo(model, transport)
+    await model.openThread(id: "t2")
+    model.apply(try event(.messageDelta, "a"))
+    await model.openThread(id: "t1")
+    clock.advance(by: .milliseconds(60))
+    model.apply(try event(.messageDelta, "a"))
+    model.apply(end(.completed))
+    let turn = try #require(turns(model).first)
+    #expect(turn.firstDelta == nil && turn.firstShown == nil && !turn.paced)
+    #expect(turn.lastDelta == 100_000 && turn.text == .delta)
+    await model.disconnect()
+  }
+
+  /// Under Reduce Motion, say: the text is on screen within the event.
+  @Test func textThatIsNotPacedIsShownAsItIsHeard() async throws {
+    let transport = ScriptedTransport()
+    let model = try await self.model(
+      transport, streams: MessageStreamStore(pacing: .immediate, makeTicker: { ManualTicker() }))
+    try await sendGo(model, transport)
+    clock.advance(by: .milliseconds(10))
+    model.apply(try event(.messageDelta, "a"))
+    clock.advance(by: .milliseconds(10))
+    model.apply(end(.completed))
+    let turn = try #require(turns(model).first)
+    #expect(turn.firstDelta == 50_000 && turn.firstShown == 50_000 && !turn.paced)
+    await model.disconnect()
+  }
+
+  @Test func aDeletedThreadsTurnIsForgotten() async throws {
+    let transport = ScriptedTransport()
+    let model = try await self.model(transport)
+    try await sendGo(model, transport)
+    try #require(model.inUse.runningTurns.count == 1)
+    model.forget(threadId: "t1")
+    #expect(model.inUse.runningTurns.isEmpty)
+    await model.disconnect()
+  }
+
   /// A quick runtime can end the turn before the answer to the send.
   @Test func anEndBeforeTheAcceptanceCounts() async throws {
     let recorder = InUseRecorder(preferences: InMemoryPreferences(), clock: clock)
@@ -319,6 +366,19 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
+  /// The link goes with the send unanswered, and the model drops it.
+  @Test func aSendDroppedWithItsLinkIsNoTurn() async throws {
+    let transport = PhoneFixture.transport()
+    transport.script(.turnSend, [PhoneFixture.notConfirmed("timeout")])
+    let model = try await PhoneFixture.model(transport, clock: clock)
+    model.composerText = "Go"
+    await model.send()
+    try #require(model.pendingSends["t1"]?.state == .notConfirmed)
+    try #require(model.inUse.runningTurns.count == 1)
+    await model.disconnect()
+    #expect(model.inUse.runningTurns.isEmpty)
+  }
+
   // MARK: The recorder alone
 
   private func bareRecorder() -> InUseRecorder {
@@ -343,6 +403,56 @@ import WorkspaceProtocol
     // The first would have ended after 21 ms: it was dropped.
     let ended = (recorder.report().builds.last?.turns ?? []).compactMap(\.ended)
     #expect(ended == (1...20).reversed().map { $0 * 1_000 })
+  }
+
+  @Test func anOpenPressedOutOfSightIsInterrupted() {
+    let recorder = bareRecorder()
+    recorder.isSeen = false
+    let mark = recorder.openPressed(threadId: "t1")
+    recorder.isSeen = true
+    recorder.openPublished(mark, items: 0, prepared: false)
+    while recorder.loopWaited() {}
+    #expect(recorder.report().builds.last?.opens.map(\.interrupted) == [true])
+  }
+
+  @Test func aPreparedOpenSaysSoAndHowLargeItsThreadIs() throws {
+    let recorder = bareRecorder()
+    let mark = recorder.openPressed(threadId: "t1")
+    recorder.openPublished(mark, items: 13, prepared: true)
+    while recorder.loopWaited() {}
+    let open = try #require(recorder.report().builds.last?.opens.last)
+    #expect(open.prepared && open.size == .upTo50 && open.outcome == .settled)
+  }
+
+  /// One shown from a notification had no press, and the next open of it is still no first.
+  @Test func aThreadShownWithNoPressHasBeenShown() {
+    let recorder = bareRecorder()
+    recorder.readLanded(recorder.readAsked(threadId: "t1"))
+    for id in ["t1", "t2"] {
+      let mark = recorder.openPressed(threadId: id)
+      recorder.openPublished(mark, items: 0, prepared: false)
+      while recorder.loopWaited() {}
+    }
+    #expect(recorder.report().builds.last?.opens.map(\.first) == [false, true])
+  }
+
+  /// A B4 turn says how its text comes while it runs too, and a delta says otherwise.
+  @Test func aRunningB4TurnRereadsItsText() {
+    let recorder = bareRecorder()
+    recorder.sendPressed("s1", threadId: "t1", kind: .b4)
+    recorder.sendPressed("s2", threadId: "t2", kind: .agentProtocol)
+    recorder.deltaHeard(threadId: "t2", paced: true)
+    recorder.keepMoment()
+    #expect(recorder.report().felt.last?.entries.compactMap(\.turn?.text) == [.reread, .delta])
+  }
+
+  @Test func forgottenTurnsAreAThreadsOrAll() {
+    let recorder = bareRecorder()
+    for number in 1...3 { recorder.sendPressed("s\(number)", threadId: "t\(number)", kind: .codex) }
+    recorder.turnsForgotten(of: "t2")
+    #expect(recorder.runningTurns.count == 2)
+    recorder.turnsForgotten()
+    #expect(recorder.runningTurns.isEmpty)
   }
 
   /// A send that joined shares its turn with the one that made it.

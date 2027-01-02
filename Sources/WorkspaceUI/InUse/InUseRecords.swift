@@ -134,7 +134,7 @@ nonisolated struct OpenRecord: Codable, Equatable, Sendable {
   var size: SizeBand?
   /// It was ready as a tab.
   var prepared = false
-  /// It had not been opened before.
+  /// Its detail had not been shown since launch.
   var first = false
   /// Nil while it runs.
   var outcome: Outcome?
@@ -196,7 +196,7 @@ nonisolated struct TurnRecord: Codable, Equatable, Sendable {
     init(from decoder: any Decoder) throws { self = try named(from: decoder, orElse: .unknown) }
   }
 
-  /// How its reply's text came: as it was written, by reading the thread again, or not at all.
+  /// How its reply's text comes: as it is written, by reading the thread again (B4's), or not seen to.
   nonisolated enum Text: String, Codable, Equatable, Sendable {
     case delta, reread, none, unknown
 
@@ -207,7 +207,7 @@ nonisolated struct TurnRecord: Codable, Equatable, Sendable {
   /// Nil while it runs.
   var outcome: Outcome?
   var text = Text.none
-  /// The reveal was paced when its first text came.
+  /// The reveal was paced when its first text came; false when that was not seen.
   var paced = false
   /// The message joined a turn that was running, so the turn's times are not its own.
   var joined = false
@@ -216,7 +216,10 @@ nonisolated struct TurnRecord: Codable, Equatable, Sendable {
   var interrupted = false
   var accepted: Int?
   var firstEvent: Int?
+  /// Nil when its text began before its thread was on screen. The phone hears the text of the thread on
+  /// screen alone: there, in a turn that was left and come back to, it is the first since.
   var firstDelta: Int?
+  /// Nil too when the turn ended before its first paced tick: its end showed the text, and is `ended`.
   var firstShown: Int?
   var lastDelta: Int?
   var ended: Int?

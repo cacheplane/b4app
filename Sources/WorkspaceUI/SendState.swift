@@ -765,6 +765,8 @@ extension WorkspaceModel {
     sendTimer = nil
     phaseTimer?.cancel()
     phaseTimer = nil
+    // No answer can come to one that is not accepted.
+    for send in pendingSends.values where send.state.turnId == nil { inUse.sendRefused(send.id) }
     pendingSends = [:]
     stopStates = [:]
     answerStates = [:]

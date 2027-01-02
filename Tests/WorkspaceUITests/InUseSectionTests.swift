@@ -106,6 +106,20 @@ import WorkspaceProtocol
     #expect(InUseSection.stallFacts([]) == [.init(label: "Main thread", value: "Not measured")])
   }
 
+  /// A later build's size band keeps its stalls on the page. A phase nobody can name says nothing.
+  @Test func stallsOfAnUnknownSizeAreShown() {
+    var unsized = StallSummary(phase: .other, size: .unknown)
+    unsized.wall.add(20_000)
+    var unnamed = StallSummary(phase: .unknown, size: .upTo12)
+    unnamed.wall.add(20_000)
+    #expect(
+      InUseSection.stallFacts([unsized, unnamed]) == [
+        .init(
+          label: "Otherwise, size unknown",
+          value: "1 of 1 over 16.7 ms, 3.3 ms beyond, CPU 0.0 ms beyond, worst up to 33 ms")
+      ])
+  }
+
   @Test func interruptedRecordsAreLeftOut() {
     let settled = OpenRecord(
       size: .upTo12, outcome: .settled, draftSaved: 10_000, read: 210_000, draftRead: 240_000,
@@ -161,6 +175,30 @@ import WorkspaceProtocol
     #expect(InUseSection.momentFacts([repaired]).map(\.value) == ["No stall on the main thread, 2 faults"])
     // Two moments of one day give two facts, under one label.
     #expect(InUseSection.momentFacts([clean, clean]).map(\.label) == ["2027-01-02", "2027-01-02"])
+  }
+
+  /// With nothing counted yet only "That felt slow" can be pressed. It needs no coordinator, and Import
+  /// Session in the other window, which holds every command back, does not hold it.
+  @Test @MainActor func theButtonKeepsTheMomentAndSaysSo() async throws {
+    let model = WorkspaceModel(
+      transportProvider: { throw CancellationError() }, preferences: InMemoryPreferences())
+    model.importBrowser = ImportBrowser(workspace: model, accountID: "user")
+    try #require(model.availability(of: .feltSlow, target: .workspace) != .available)
+    var heard: [String] = []
+    model.announce = { heard.append($0) }
+    let screen = HostedScreen(InUseSection(model: model), size: CGSize(width: 600, height: 900))
+    defer { screen.close() }
+    func button(_ label: String) -> HostedScreen.Element? {
+      screen.elements.first { $0.role == .button && $0.label == label }
+    }
+    try await screen.until("the buttons") { button("Clear") != nil }
+    #expect(
+      ["That felt slow", "Copy", "Clear"].map { button($0)?.enabled } == [true, false, false])
+    _ = button("That felt slow")?.object.accessibilityPerformPress?()
+    try await screen.until("there is something to copy") { button("Copy")?.enabled == true }
+    #expect(button("Clear")?.enabled == true)
+    #expect(model.inUse.report().felt.count == 1)
+    #expect(heard == [InUseRecorder.keptWords])
   }
 
   /// The numbers matter most when the link is broken, so the section needs no coordinator. It reads

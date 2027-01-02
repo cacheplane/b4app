@@ -293,7 +293,8 @@ extension WorkspaceModel {
 
   /// The commands the composer's `/` offers for a target.
   public func slashCommands(for target: CommandTarget) -> [CommandID] {
-    let offered = (commands(for: target) + (target == .draft ? [] : [.newThread, .feltSlow]))
+    // The workspace's own two beside a thread's. A draft is the new thread, and `/` is typed nowhere else.
+    let offered = (commands(for: target) + (target.threadId == nil ? [] : [.newThread, .feltSlow]))
       .filter { CommandCatalog.definition($0).slash != nil }
     // Settings first: they are what a slash is most often typed for.
     return offered.filter { CommandCatalog.definition($0).argument == .choice }
@@ -640,7 +641,7 @@ extension WorkspaceModel {
     switch (id, target) {
     case (.feltSlow, _):
       inUse.keepMoment()
-      return .completed("Kept the last minute on this device.")
+      return .completed(InUseRecorder.keptWords)
     case (.find, _):
       presentPalette(.find)
       return .completed("Find")

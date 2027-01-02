@@ -42,11 +42,14 @@ import Testing
     "readOvertaken", "staleRead", "liveTextCut", "stall", "phase", "fault", "open", "turn",
   ]
 
-  /// A report at every cap, with every field set to a number as long as any will be.
+  /// A report at every cap, with every count and time as long as any will be. A moment holds the mix of
+  /// entries a busy minute has: its turns are at most twenty that run and those that ended in it.
   private func full() -> InUseReport {
     let long = 999_999_999
     var spread = Spread()
-    for end in Spread.ends + [long] { spread.add(end) }
+    spread.counts = Array(repeating: long, count: Spread.ends.count + 1)
+    spread.total = 9_999_999_999_999
+    spread.beyond = 9_999_999_999_999
     let bands = SizeBand.allCases.filter { $0 != .unknown }
     let stalls = StallPhase.allCases.filter { $0 != .unknown }.flatMap { phase in
       bands.map { StallSummary(phase: phase, size: $0, wall: spread, cpu: spread) }
@@ -58,8 +61,10 @@ import Testing
       kind: .agentProtocol, outcome: .completed, text: .reread, paced: true, joined: true,
       interrupted: true, accepted: long, firstEvent: long, firstDelta: long, firstShown: long,
       lastDelta: long, ended: long)
-    var faults = InUseReport.Faults()
-    faults.staleReadsRefused = long
+    let faults = InUseReport.Faults(
+      gaps: long, eventsMissed: long, epochChanges: long, repairs: long, liveTextCut: long,
+      readsOvertaken: long, staleReadsRefused: long, snapshotsOvertaken: long,
+      endBursts: .init(count: long, sum: long, largest: long), reads: long, snapshots: long, turns: long)
     var report = InUseReport(platform: .mac)
     for number in 1...InUseReport.maximumBuilds {
       report.builds.append(
@@ -215,6 +220,38 @@ import Testing
     // One summary for each phase and band, however often it is added.
     #expect(report.builds[0].stalls.count == 1)
     #expect(report.builds[0].stalls[0].wall.counts[0] == 10_000)
+  }
+
+  @Test func summariesOfOnePhaseAndSizeMerge() {
+    func summary(_ size: SizeBand, wall: Int, cpu: Int) -> StallSummary {
+      var summary = StallSummary(phase: .streaming, size: size)
+      summary.wall.add(wall)
+      summary.cpu.add(cpu)
+      return summary
+    }
+    var stalls: [StallSummary] = []
+    stalls.add(summary(.upTo200, wall: 20_000, cpu: 5_000))
+    stalls.add(summary(.upTo200, wall: 300_000, cpu: 18_000))
+    stalls.add(summary(.more, wall: 9_000, cpu: 1_000))
+    #expect(stalls.map(\.size) == [.upTo200, .more])
+    #expect(stalls[0].wall.counts == [0, 0, 1, 0, 0, 0, 1, 0, 0])
+    #expect(stalls[0].wall.total == 320_000 && stalls[0].wall.beyond == 286_600)
+    #expect(stalls[0].cpu.counts == [1, 0, 1, 0, 0, 0, 0, 0, 0])
+    #expect(stalls[0].cpu.total == 23_000 && stalls[0].cpu.beyond == 1_300)
+    #expect(stalls[1] == summary(.more, wall: 9_000, cpu: 1_000))
+  }
+
+  /// Whatever is gathered is written: none of it is taken for nothing.
+  @Test func onlyNothingGatheredIsEmpty() {
+    var faults = InUseReport.Faults()
+    faults.staleReadsRefused = 0  // measured, and none
+    let gathered: [InUseReport.Gathered] = [
+      .init(faults: faults), .init(stalls: [StallSummary(phase: .other, size: .upTo12)]),
+      .init(opens: [OpenRecord()]), .init(turns: [TurnRecord(kind: .codex)]),
+      .init(felt: [SlowMoment(build: id(1), day: 20_261_231, entries: [])]),
+    ]
+    #expect(InUseReport.Gathered().isEmpty)
+    #expect(gathered.map(\.isEmpty) == [false, false, false, false, false])
   }
 
   /// Step 3's report, written before there was a meter.

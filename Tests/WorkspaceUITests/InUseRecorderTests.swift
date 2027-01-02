@@ -268,6 +268,69 @@ nonisolated final class CountingPreferences: LocalPreferences {
     #expect(recorder.report().felt.last?.entries.isEmpty == true)
   }
 
+  /// A cleared report is not filled again by what began before.
+  @Test func clearForgetsWhatRuns() {
+    let recorder = InUseRecorder(preferences: InMemoryPreferences(), clock: TestClock())
+    let mark = recorder.openPressed(threadId: "t1")
+    recorder.sendPressed("s1", threadId: "t1", kind: .codex)
+    recorder.clear()
+    recorder.openPublished(mark, items: 3, prepared: false)
+    while recorder.loopWaited() {}
+    recorder.sendAccepted("s1", turnId: "u1", joined: false)
+    recorder.heard(Self.turnEnd)
+    #expect(!recorder.isOpening && recorder.runningTurns.isEmpty)
+    #expect(recorder.report().builds.isEmpty)
+  }
+
+  /// The write that a stall is excused for is gone with the report it wrote.
+  @Test func aStallAfterClearStartsAWrite() async throws {
+    let (preferences, clock) = (CountingPreferences(), TestClock())
+    let recorder = InUseRecorder(preferences: preferences, clock: clock)
+    recorder.spanEnded(span(17), in: streaming)
+    try await waitUntil("one write waits") { clock.sleepingCount == 1 }
+    clock.advance(by: .seconds(30))
+    try await waitUntil("written") { preferences.writes(of: "inUse") == 1 }
+    recorder.clear()
+    recorder.spanEnded(span(40), in: streaming)
+    #expect(recorder.writeIsDue)
+  }
+
+  private static let turnEnd = PhoneFixture.turnEvent(
+    .turnFinished, PhoneFixture.turn("u1", in: "t1", operationId: "op", status: .terminal))
+
+  /// What ended and what went wrong, in order. A read, a merge or a snapshot with nothing wrong is no entry.
+  @Test func theMinuteHoldsWhatEndedAndWhatWentWrong() async throws {
+    let recorder = InUseRecorder(preferences: InMemoryPreferences(), clock: TestClock())
+    let (client, transport) = try await readyClient()
+    recorder.watch(client)
+    try await tear(2, in: client, transport)
+    recorder.collect()  // two holes found at once are one entry
+    recorder.readLanded(recorder.readAsked(threadId: "t1"))
+    recorder.readMerged(refused: false)
+    recorder.snapshotAnswered(asked: recorder.snapshotAsked())
+
+    let mark = recorder.openPressed(threadId: "t2")
+    recorder.openPublished(mark, items: 3, prepared: false)
+    while recorder.loopWaited() {}
+    recorder.sendPressed("s1", threadId: "t1", kind: .codex)
+    recorder.sendAccepted("s1", turnId: "u1", joined: false)
+    let (read, snapshot) = (recorder.readAsked(threadId: "t1"), recorder.snapshotAsked())
+    recorder.heard(Self.turnEnd)
+    recorder.readLanded(read)
+    recorder.readMerged(refused: true)
+    recorder.snapshotAnswered(asked: snapshot)
+    recorder.liveTextCut()
+
+    recorder.keepMoment()
+    let entries = try #require(recorder.report().felt.last?.entries)
+    #expect(entries.map(\.kind) == [.fault, .open, .turn, .fault, .fault, .fault, .fault])
+    #expect(
+      entries.compactMap(\.fault) == [.gap, .readOvertaken, .staleRead, .snapshotOvertaken, .liveTextCut])
+    #expect(entries.compactMap(\.open?.outcome) == [.settled])
+    #expect(entries.compactMap(\.turn?.outcome) == [.completed])
+    await client.close()
+  }
+
   /// A test's model has no meter: other tests' work would land in it.
   @Test func onlyTheAppsStartTheMeter() throws {
     var callers: Set<String> = []

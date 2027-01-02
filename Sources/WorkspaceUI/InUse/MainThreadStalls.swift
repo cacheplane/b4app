@@ -12,7 +12,9 @@ import Foundation
   /// Time asleep is no stall, so the wall clock is one that stops with the device.
   private let origin = SuspendingClock.now
 
-  /// `onWait` runs at every wait, after the span; true asks for one more turn of the loop at once.
+  /// `onWait` runs at every wait, after the span; true asks for one more turn of the loop at once. The first
+  /// wait after `start` ends no span, and `onWait` runs at it all the same. The observers hold the meter
+  /// weakly, so its owner keeps it; the meter holds both closures, so they hold its owner weakly.
   init(onSpan: @escaping (StallRule.Span) -> Void, onWait: @escaping () -> Bool = { false }) {
     self.onSpan = onSpan
     self.onWait = onWait

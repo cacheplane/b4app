@@ -885,6 +885,10 @@ struct SelectionMotionTests {
     let (model, _) = try await connected()
     #expect(model.slashCommands(for: .thread("quiet")).suffix(2) == [.newThread, .feltSlow])
     #expect(!model.slashCommands(for: .draft).contains(.feltSlow))
+    for target in [CommandTarget.workspace, .draft, .thread("quiet")] {
+      let offered = model.slashCommands(for: target)
+      #expect(Set(offered).count == offered.count, "\(target)")
+    }
     #if os(macOS)
       #expect(model.commands(for: .workspace).last == .feltSlow)
     #endif

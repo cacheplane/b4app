@@ -16,7 +16,6 @@ extension InUseRecorder {
   /// An open as it stands, with no outcome while it runs.
   struct RunningOpen {
     fileprivate let mark: OpenMark
-    fileprivate let threadId: String
     fileprivate let pressed: Duration
     /// How often the main loop has waited since the detail was published.
     fileprivate var waits = 0
@@ -31,7 +30,7 @@ extension InUseRecorder {
     opensPressed += 1
     let mark = OpenMark(number: opensPressed)
     runningOpen = RunningOpen(
-      mark: mark, threadId: threadId, pressed: elapsed(),
+      mark: mark, pressed: elapsed(),
       record: OpenRecord(first: !threadsShown.contains(threadId), interrupted: !isSeen))
     return mark
   }
@@ -45,7 +44,6 @@ extension InUseRecorder {
   /// The thread's detail is on the model. What is left is to draw it.
   func openPublished(_ mark: OpenMark?, items: Int, prepared: Bool) {
     guard let running = runningOpen, running.mark == mark else { return }
-    threadsShown.insert(running.threadId)
     runningOpen?.record.size = SizeBand.of(items)
     runningOpen?.record.prepared = prepared
     openReached(.published, mark)
@@ -112,6 +110,8 @@ extension InUseRecorder {
     /// The ends its thread's turns had while the send waited to be accepted, by turn id: a quick runtime
     /// can end the turn before the send is answered.
     fileprivate var ends: [String: TurnEnd] = [:]
+    /// The pieces of a reply its thread had since the press, on screen or not.
+    fileprivate var deltas = 0
     fileprivate(set) var record: TurnRecord
   }
 
@@ -123,7 +123,9 @@ extension InUseRecorder {
 
   /// A message was sent under `key`. A retry of it is no press: the time is the owner's wait.
   func sendPressed(_ key: String, threadId: String, kind: ConnectionKind?) {
-    let record = TurnRecord(kind: kind.map { TurnRecord.Kind($0) } ?? .unknown, interrupted: !isSeen)
+    var record = TurnRecord(kind: kind.map { TurnRecord.Kind($0) } ?? .unknown, interrupted: !isSeen)
+    // B4's text comes by reading the thread again, so no delta will say how it came.
+    if record.kind == .b4 || record.kind == .agentProtocol { record.text = .reread }
     runningTurns.append(
       RunningTurn(key: key, threadId: threadId, pressed: elapsed(), record: record))
     runningTurns.removeFirst(max(0, runningTurns.count - Self.maximumRunningTurns))
@@ -151,23 +153,30 @@ extension InUseRecorder {
     runningTurns.removeAll { $0.key == key }
   }
 
-  /// A piece of a reply of the open thread, before it is shown.
+  /// The thread was deleted, or with none the account left: no end of its turns will be heard.
+  func turnsForgotten(of threadId: String? = nil) {
+    runningTurns.removeAll { threadId == nil || $0.threadId == threadId }
+    if let threadId { threadsShown.remove(threadId) } else { threadsShown = [] }
+  }
+
+  /// A piece of a reply of the open thread, before it is shown, and after `turnEventHeard` had its event.
   func deltaHeard(threadId: String, paced: Bool) {
-    changeTurns(of: threadId) { record, now in
-      if record.firstDelta == nil {
-        record.firstDelta = now
-        record.text = .delta
-        record.paced = paced
+    changeTurns(of: threadId) { turn, now in
+      turn.record.text = .delta
+      turn.record.lastDelta = now
+      // The first that is heard here is no first when others came before the thread was on screen.
+      if turn.record.firstDelta == nil, turn.deltas <= 1 {
+        turn.record.firstDelta = now
+        turn.record.paced = paced
       }
-      record.lastDelta = now
     }
   }
 
   /// More of a reply of this thread is on screen.
   func textShown(threadId: String?) {
     guard let threadId else { return }
-    changeTurns(of: threadId) { record, now in
-      if record.firstDelta != nil, record.firstShown == nil { record.firstShown = now }
+    changeTurns(of: threadId) { turn, now in
+      if turn.record.firstDelta != nil, turn.record.firstShown == nil { turn.record.firstShown = now }
     }
   }
 
@@ -180,8 +189,13 @@ extension InUseRecorder {
       // The owner's own message comes back as an event too.
       let role = event.payload["displayItem"]?["role"]?.stringValue
       guard role != DisplayItemRole.user.rawValue else { return }
-      changeTurns(of: threadId) { record, now in
-        if record.firstEvent == nil { record.firstEvent = now }
+      // What `deltaHeard` is called for, when the thread is open.
+      let isText =
+        event.kind == .messageDelta && event.nativeIds["itemId"] != nil
+        && event.payload["delta"]?.stringValue?.isEmpty == false
+      changeTurns(of: threadId) { turn, now in
+        if turn.record.firstEvent == nil { turn.record.firstEvent = now }
+        if isText { turn.deltas += 1 }
       }
     case .turnFinished:
       guard let turnId = event.turnId else { return }
@@ -198,12 +212,12 @@ extension InUseRecorder {
 
   /// Every running record of the thread: a send that joined shares its turn with the one that made it.
   /// `change` is given the time since that record's press.
-  private func changeTurns(of threadId: String, _ change: (inout TurnRecord, Int) -> Void) {
+  private func changeTurns(of threadId: String, _ change: (inout RunningTurn, Int) -> Void) {
     guard !runningTurns.isEmpty else { return }
     let now = elapsed()
     for index in runningTurns.indices where runningTurns[index].threadId == threadId {
       let sincePress = Self.microseconds(now - runningTurns[index].pressed)
-      change(&runningTurns[index].record, sincePress)
+      change(&runningTurns[index], sincePress)
     }
   }
 
@@ -228,10 +242,6 @@ extension InUseRecorder {
     var record = record
     record.outcome = end.outcome
     record.ended = end.at
-    // B4's text comes by reading the thread again, so it has no first delta.
-    if record.firstDelta == nil, record.kind == .b4 || record.kind == .agentProtocol {
-      record.text = .reread
-    }
     gather { $0.turns.append(record) }
     remember(SlowMoment.Entry(kind: .turn, before: 0, turn: record))
   }

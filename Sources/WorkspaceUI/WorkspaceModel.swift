@@ -2226,6 +2226,7 @@ public final class WorkspaceModel {
     // Before the list changes: a pending send keeps its thread's tab (`syncTabs`), so cleared later the
     // shown tab would not give way to its neighbour.
     pendingSends[threadId] = nil
+    inUse.turnsForgotten(of: threadId)
     threads.removeAll { $0.id == threadId }
     noteThreadList()
     activeTurns[threadId] = nil
@@ -3150,6 +3151,7 @@ public final class WorkspaceModel {
     visibleReadTurnId = nil
     unreadHold = []
     endRelayState()
+    inUse.turnsForgotten()
     isStartingThread = false
     forgetNewThreadDraft()
     connectionFilter = nil

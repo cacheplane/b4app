@@ -3,8 +3,8 @@ import WorkspaceClient
 import WorkspaceProtocol
 
 /// Counts what goes wrong while the app is used, how long the main thread was held, and the times of each
-/// thread's opening and of each sent message's turn, and keeps it all, per build, in this device's preferences (`InUseReport`, whose `Faults`
-/// says what each counter means). Nothing here is sent.
+/// thread's opening and of each sent message's turn, and keeps it all, per build, in this device's
+/// preferences (`InUseReport`, whose `Faults` says what each counter means). Nothing here is sent.
 ///
 /// What is not yet written is held in memory and written at most once in `writeInterval`, or at once
 /// by `flush`, which the apps call as they quit or go to the background. Not observable: no view
@@ -51,7 +51,7 @@ import WorkspaceProtocol
   var runningOpen: RunningOpen?
   /// How many opens were pressed: the last mark's number.
   var opensPressed = 0
-  /// The threads whose detail was published since launch.
+  /// The threads whose detail was shown since launch, pressed or not.
   var threadsShown: Set<String> = []
   /// The messages sent whose turns have not ended, oldest first.
   var runningTurns: [RunningTurn] = []
@@ -157,6 +157,7 @@ import WorkspaceProtocol
 
   /// The rows of the read asked for at `mark` are going into the open thread.
   func readLanded(_ mark: ReadMark) {
+    threadsShown.insert(mark.threadId)
     let overtaken = rowEventsHeard[mark.threadId, default: 0] != mark.heard
     if overtaken { remember(.readOvertaken) }
     count {
@@ -266,6 +267,9 @@ import WorkspaceProtocol
     remember(SlowMoment.Entry(kind: .fault, before: 0, fault: fault))
   }
 
+  /// What the owner is told once the minute is kept: VoiceOver speaks it, and Diagnostics lists the moment.
+  static let keptWords = "Kept the last minute on this device."
+
   /// The owner said that it felt slow: keeps the last minute, with what still runs as it stands, and
   /// writes at once.
   func keepMoment() {
@@ -313,10 +317,14 @@ import WorkspaceProtocol
     return preferences.data(forKey: InUseReport.key).map { String(decoding: $0, as: UTF8.self) }
   }
 
-  /// Forgets everything counted until now, the last minute and what the followed client counted included.
+  /// Forgets everything counted until now, the last minute, what runs and what the followed client counted
+  /// included. A running open or turn leaves no record: it began before.
   func clear() {
     collect()
     minute = LastMinute()
+    runningOpen = nil
+    runningTurns = []
+    hasJustWritten = false
     forgetUnsaved()
     preferences.set(nil, forKey: InUseReport.key)
   }

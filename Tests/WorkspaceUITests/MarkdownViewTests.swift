@@ -135,6 +135,7 @@
         defer { Self.letGo(port) }
         try await tokensRerunNoGrouping(recording: recorder)
         #expect(recorder.report().builds.last?.stalls.isEmpty == false, "the meter never ran")
+        #expect(recorder.runningTurns.first?.record.firstShown != nil, "the turn was not timed")
       }
 
       /// With a recorder, a sent message's turn is timed as the tokens come and are shown.

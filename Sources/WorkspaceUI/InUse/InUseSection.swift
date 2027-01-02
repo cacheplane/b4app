@@ -48,11 +48,12 @@ struct InUseSection: View {
   /// "That felt slow" is never disabled: on a fresh install there is no build yet.
   @ViewBuilder private var buttons: some View {
     let isEmpty = shown?.report.builds.isEmpty ?? true
+    // Not by the command, which the Mac refuses, as it does every command, while Import Session is open
+    // in the other window.
     Button("That felt slow") {
-      Task {
-        _ = await model.run(.feltSlow, target: .workspace)
-        read()
-      }
+      model.inUse.keepMoment()
+      model.announce(InUseRecorder.keptWords)
+      read()
     }
     Button("Copy") {
       if let json = model.inUse.storedJSON() { Clipboard.copy(json) }
@@ -140,11 +141,11 @@ struct InUseSection: View {
     var facts: [Fact] = []
     for phase in StallPhase.allCases {
       for size in SizeBand.allCases {
-        guard let phaseName = name(phase), let sizeName = name(size),
+        guard let phaseName = name(phase),
           let stall = stalls.first(where: { $0.phase == phase && $0.size == size }),
           let held = spans(of: stall)
         else { continue }
-        facts.append(Fact(label: "\(phaseName), \(sizeName)", value: held))
+        facts.append(Fact(label: "\(phaseName), \(name(size))", value: held))
       }
     }
     return facts.isEmpty ? [Fact(label: "Main thread", value: "Not measured")] : facts
@@ -177,14 +178,14 @@ struct InUseSection: View {
     }
   }
 
-  private static func name(_ size: SizeBand) -> String? {
+  private static func name(_ size: SizeBand) -> String {
     switch size {
     case .upTo12: "up to 12 items"
     case .upTo50: "up to 50 items"
     case .upTo200: "up to 200 items"
     case .upTo1000: "up to 1000 items"
     case .more: "over 1000 items"
-    case .unknown: nil
+    case .unknown: "size unknown"
     }
   }
 
