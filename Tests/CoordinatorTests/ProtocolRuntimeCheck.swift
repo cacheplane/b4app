@@ -213,8 +213,8 @@ enum ProtocolRuntimeCheck {
   }
 
   /// A run that is over before its submission returns ends the turn by its receipt, before the observer has
-  /// read the last image, so this looks again for a while: less than the observer's own 30-second reread,
-  /// which must not stand in for a missed end.
+  /// read the last image, so this looks again for a while. It is kept shorter than the observer's own
+  /// 30-second reread, which makes it unlikely, not impossible, that the reread stands in for a missed end.
   private static func verifyReply(
     _ database: WorkspaceDatabase, thread: String, prompt: String, expected: String,
     toolProposal: Bool = false

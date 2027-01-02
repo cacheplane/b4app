@@ -13,11 +13,12 @@
   - **Extends D-316 and D-430,** whose observer now takes the flag back as it ends. It amends nothing in D-252: how text is revealed is unchanged, and B4 text still arrives in steps. Revealing it at a pace is a separate decision that the owner has not made (the design's D.13).
   - **No hub code changes.** The key travels in the payload, which the hub passes on as it is. An older phone ignores it and shows the note as before.
   - **Known limits.**
-    - If a server serves the thread but keeps refusing or dropping the running Run's stream, an open client rereads the thread round and round for as long as the run lasts. It did so before. Now each round also sets the flag and takes it back, which is one more event and two synced writes of the reply's row, and the note comes and goes.
+    - If a server serves the thread but keeps refusing or dropping the running Run's stream, an open client rereads the thread round and round for as long as the run lasts. Before, it did so only when the stream failed within the client's 200 ms wait before a read; otherwise the rereading stopped when the observer's retries were spent. Now the event that takes the flag back always makes an open client read again, so the rounds go on while the run lasts, and each one also sets the flag and takes it back: one more event and two synced writes of the reply's row, and the note comes and goes. Where no reply is being written there is no flag to take back, and nothing changed.
     - The note can show for a moment while one observer replaces another.
     - While the observer retries a server it lost, the flag stays and no note shows, until the retries are spent.
     - If the Mac's coordinator dies, the phone keeps the flag, and shows no note, until that coordinator starts again. A session that closes clears nothing either, since its database is about to close, so after a sign-out the phone keeps it until that account's next start-up on the Mac.
     - If the write that takes the flag back fails, the failure is only logged. The thread's next observer or the next start-up mends it.
     - On the phone, after a reconnect, a page of history read while the reply grew can keep the flag until the newest page is read again. This is D-444's limit on pages.
+    - On the phone, a neighbour page that was already read keeps the flag until it is read again.
     - No test drives a client's model through the clear. The tests read the thread as an open client does, on the coordinator's side.
     - No real B4 server was seen to write an `open` record for a growing reply. The fixtures say that it does.

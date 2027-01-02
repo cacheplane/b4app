@@ -12,7 +12,7 @@ A B4 reply no longer says "Partial reply." while it is still being written, and 
 
 ### CI
 
-Not yet run.
+Not yet run on this head. An earlier run, 53223940129 on `6bcf2d33`, passed the lint, B4 runtime and hub jobs; its Mac jobs had not started. That commit has the flag, the note and the first version of taking the flag back, and not `c4a95b0c` or `04aebde8`. So no Swift of this change has been compiled yet.
 
 ### Which tests fail on the old code, by reading
 

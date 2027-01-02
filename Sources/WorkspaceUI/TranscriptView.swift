@@ -945,7 +945,7 @@ struct TranscriptRow: View {
   /// refused after the Mac stored it (`notSent`), in the muted words of a turn that never ran (D-270).
   /// It stays on its turn, where it was sent; D-275's hiding of a never-sent turn is about turns.
   ///
-  /// A B4 reply says "Partial reply." only once nothing is writing it any more: while it still grows
+  /// A B4 reply says "Partial reply." only when it is not known to be growing: while it grows
   /// (`isLiveReply`) it is unfinished, not cut short. Uncertain effects are said either way.
   static func note(for item: DisplayItem) -> String? {
     if item.role == .assistant, item.id.hasPrefix("protocol.v1.") {
