@@ -93,6 +93,12 @@
       (view as? ComposerNSTextView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
     }
 
+    /// Types `text` at the caret: it reaches the model by the editor's own change, as a key's letter does.
+    private func press(_ text: String, in screen: HostedScreen) throws {
+      let textView = try #require(editor(in: screen.window.host))
+      textView.insertText(text, replacementRange: textView.selectedRange())
+    }
+
     // MARK: a token
 
     /// The reply's first two deltas, which put the stream in place of the row's stored text, and the rest.
@@ -248,6 +254,56 @@
         #expect(spent[.projections, default: 0] == 0, "\(spent)")
         #expect(spent[.diffSplits, default: 0] <= TranscriptBudget.keyPressDiffSplits, "\(spent)")
         #expect(editor(in: screen.window.host)?.string == "ab")
+      }
+    }
+
+    /// c3: Claude waits to write a file of 5,000 lines while the owner types. Each split is of the whole file.
+    @Test func aKeyDoesNotSplitAWaitingWrite() async throws {
+      let workload = TranscriptWorkload(seed: 9, turns: 4, toolsPerTurn: 3, textLength: 40, mix: .tools)
+      try await hosted(workload) { screen, live in
+        var read = live.workload.detail
+        let turn = try #require(read.turns.last)
+        let file = (1...5_000).map { "line \($0)" }.joined(separator: "\n")
+        let request = RuntimeRequest(
+          id: "write", nativeRequestId: "n-write", threadId: read.thread.id, turnId: turn.id,
+          adapterGeneration: 1, kind: .toolPermission,
+          payload: [
+            "answerable": true,
+            "request": [
+              "toolName": "Write", "input": ["file_path": "/tmp/long.txt", "content": .string(file)],
+            ],
+          ], createdAt: read.thread.updatedAt, updatedAt: read.thread.updatedAt)
+        read.requests.append(request)
+        live.transport.setRead(read)
+        live.transport.emit(
+          AdapterEvent(
+            kind: .runtimeRequestOpened, connectionId: read.thread.connectionId, threadId: read.thread.id,
+            turnId: turn.id, nativeIds: ["requestId": request.nativeRequestId], adapterGeneration: 1,
+            payload: ["runtimeRequest": try JSONValue(encoding: request)]))
+        try await screen.until("the answer to open") { screen.element("allow-once")?.enabled == true }
+        // Longer than the card's hold, whose end draws the card again.
+        try await settled(screen, live, quiet: .seconds(2))
+        // The change on screen is counted at all.
+        #expect(counts(live)[.diffSplits, default: 0] > 0)
+        // The first key also gives the field something to send.
+        try press("a", in: screen)
+        try await settled(screen, live)
+
+        var keys: [Int] = []
+        for key in ["b", "c", "d", "e"] {
+          let spent = try await spent(screen, live) { try press(key, in: screen) }
+          keys.append(spent[.diffSplits, default: 0])
+          #expect(spent[.projections, default: 0] == 0, "\(spent)")
+          #expect(spent[.cards, default: 0] == 0, "\(spent)")
+          #expect(spent[.orders, default: 0] == 0, "\(spent)")
+        }
+        print("c3: \(keys) splits a key")
+        let most = try #require(keys.max())
+        #expect(most <= TranscriptBudget.keyPressDiffSplits, "\(keys) splits a key, of 5,000 lines each")
+        #expect(live.model.composerText == "abcde")
+        // The label writes the number with the locale's separator.
+        let said = screen.label("card-file")?.filter { $0.isNumber || $0.isLetter }
+        #expect(said?.contains("5000added") == true)
       }
     }
 
