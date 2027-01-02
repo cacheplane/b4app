@@ -402,6 +402,307 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
+  private func tool(ended: Bool) -> DisplayItem {
+    DisplayItem(
+      id: "tool-1", threadId: "th", turnId: "turn-1", nativeItemId: "native-tool-1", role: .tool,
+      type: "commandExecution",
+      payload: ended
+        ? ["command": "ls", "status": "completed", "endedAt": .string(PhoneFixture.at(2))]
+        : ["command": "ls", "status": "inProgress"],
+      sequence: 1, provenance: .live, createdAt: PhoneFixture.at(1))
+  }
+
+  private func itemEvent(_ kind: EventKind, _ item: DisplayItem) throws -> AdapterEvent {
+    AdapterEvent(
+      kind: kind, connectionId: "c", threadId: "th", turnId: item.turnId,
+      nativeIds: item.nativeItemId.map { ["itemId": $0] } ?? [:],
+      payload: ["displayItem": try JSONValue(encoding: item)])
+  }
+
+  private func renamed(_ title: String) throws -> AdapterEvent {
+    var thread = self.thread
+    thread.title = title
+    return try .threadUpdated(thread)
+  }
+
+  /// A read taken before a tool and its turn ended, landing after both ends were heard.
+  /// `positioned`: whether the read says where it was taken.
+  @Test(arguments: ["loadDetail", "reconcileThread", "refetch"], [false, true])
+  func aReadFromBeforeAnEventDoesNotUndoIt(path: String, positioned: Bool) async throws {
+    let transport = ScriptedTransport()
+    let model = try await model(transport, open: false)
+    let running = PhoneFixture.turn("turn-1", in: "th", operationId: "op")
+    let ended = PhoneFixture.turn("turn-1", in: "th", operationId: "op", status: .terminal)
+    var before = ThreadRead.Result(
+      thread: thread, turns: [running], items: [tool(ended: false)], requests: [])
+    transport.setRead(before)
+    await model.openThread(id: "th")
+    try #require(model.activeTurns["th"]?.id == "turn-1")
+
+    let method: WorkspaceProtocol.Method = path == "reconcileThread" ? .threadReconcile : .threadRead
+    transport.script(method, [.hold])
+    var readTask: Task<Void, Never>?
+    switch path {
+    case "loadDetail": readTask = Task { await model.openThread(id: "th") }
+    case "reconcileThread": readTask = Task { await model.reconcileThread(id: "th") }
+    default:
+      model.refetchDelay = .zero
+      model.apply(try renamed("asks for a read"))
+    }
+    try await waitUntil("the read is held") { transport.heldCount(method) == 1 }
+    if positioned { before.position = transport.position }
+    // The read that follows the turn's end would hide the fault.
+    model.refetchDelay = .seconds(3600)
+    // `emit`, not `apply`: only it gives a sequence.
+    transport.emit(try itemEvent(.toolCompleted, tool(ended: true)))
+    transport.emit(PhoneFixture.turnEvent(.turnFinished, ended))
+    try await waitUntil("both ends show") {
+      model.detail?.items == [tool(ended: true)] && model.activeTurns["th"] == nil
+    }
+    before.thread.title = "the read landed"
+    #expect(transport.release(method, with: .result(try JSONValue(encoding: before))))
+    await readTask?.value
+    try await waitUntil("the read landed") { model.threads.first?.title == "the read landed" }
+    #expect(model.detail?.items == [tool(ended: true)])
+    #expect(model.detail?.turns.map(\.status) == [.terminal])
+    #expect(model.activeTurns["th"] == nil)
+    await model.disconnect()
+  }
+
+  /// What happens between choosing a thread and its detail showing is not lost.
+  @Test(arguments: [false, true])
+  func anEventDuringTheOpenIsShown(positioned: Bool) async throws {
+    let transport = ScriptedTransport()
+    let model = try await model(transport, open: false)
+    transport.setRead(
+      ThreadRead.Result(
+        thread: thread, turns: [PhoneFixture.turn("turn-1", in: "th", operationId: "op")],
+        items: [tool(ended: false)], requests: [], position: positioned ? transport.position : nil))
+    transport.script(.draftRead, [.hold])
+    let opening = Task { await model.openThread(id: "th") }
+    try await waitUntil("the draft is held") { transport.heldCount(.draftRead) == 1 }
+    transport.emit(try itemEvent(.toolCompleted, tool(ended: true)))
+    transport.emit(try renamed("heard"))
+    try await waitUntil("both events applied") { model.threads.first?.title == "heard" }
+    #expect(model.detail == nil)
+    let draft = DraftRead.Result(draft: nil)
+    #expect(transport.release(.draftRead, with: .result(try JSONValue(encoding: draft))))
+    await opening.value
+    #expect(model.detail?.items == [tool(ended: true)])
+    await model.disconnect()
+  }
+
+  private func placed(
+    _ read: ThreadRead.Result, _ sequence: Int, epoch: String = "scripted-epoch"
+  ) throws -> ScriptedTransport.Reply {
+    var read = read
+    read.position = EventPosition(epoch: epoch, sequence: sequence)
+    return .result(try JSONValue(encoding: read))
+  }
+
+  private var running: Turn { PhoneFixture.turn("turn-1", in: "th", operationId: "op") }
+  private var ended: Turn {
+    var turn = PhoneFixture.turn("turn-1", in: "th", operationId: "op", status: .terminal)
+    turn.updatedAt = PhoneFixture.at(2)  // turns are judged by `updatedAt`, which the fixture leaves at 0
+    return turn
+  }
+
+  private func opened(_ transport: ScriptedTransport, items: [DisplayItem]) async throws -> WorkspaceModel {
+    let model = try await model(transport, open: false)
+    transport.setRead(ThreadRead.Result(thread: thread, turns: [running], items: items, requests: []))
+    await model.openThread(id: "th")
+    try #require(model.detail?.items == items)
+    return model
+  }
+
+  /// A read can land before the events it covers are applied: they must not undo it.
+  @Test func aReadThatCoversAnEventIsNotUndoneByIt() async throws {
+    let transport = ScriptedTransport()
+    let model = try await opened(transport, items: [tool(ended: false)])
+    let read = ThreadRead.Result(thread: thread, turns: [ended], items: [tool(ended: true)], requests: [])
+    transport.script(.threadReconcile, [try placed(read, 2)])
+    await model.reconcileThread(id: "th")
+    transport.emit(try itemEvent(.toolStarted, tool(ended: false)))
+    transport.emit(PhoneFixture.turnEvent(.turnStateChanged, running))
+    transport.emit(try renamed("all applied"))
+    try await waitUntil("all applied") { model.threads.first?.title == "all applied" }
+    #expect(model.detail?.items == [tool(ended: true)])
+    #expect(model.detail?.turns == [ended] && model.activeTurns["th"] == nil)
+    await model.disconnect()
+  }
+
+  /// A guard, green before this change, for a read without a position: the history merge removes rows (D-031).
+  @Test func aRowTheReadNoLongerHasGoes() async throws {
+    let transport = ScriptedTransport()
+    let model = try await opened(transport, items: [])
+    transport.emit(try itemEvent(.toolCompleted, tool(ended: true)))
+    try await waitUntil("heard") { model.detail?.items == [tool(ended: true)] }
+    await model.openThread(id: "th")
+    #expect(model.detail?.items == [])
+    await model.disconnect()
+  }
+
+  /// A number from another stream says nothing about this one: what is heard once the read was asked for
+  /// stands, whether the read lands before it or after it.
+  @Test(arguments: [false, true])
+  func aReadFromAnotherEpochIsPlacedByItsAsking(landsLate: Bool) async throws {
+    let transport = ScriptedTransport()
+    let model = try await opened(transport, items: [tool(ended: false)])
+    let read = ThreadRead.Result(
+      thread: thread, turns: [running], items: [tool(ended: false)], requests: [])
+    transport.script(.threadReconcile, [.hold])
+    let reconcile = Task { await model.reconcileThread(id: "th") }
+    try await waitUntil("the read is out") { transport.heldCount(.threadReconcile) == 1 }
+    func end() async throws {
+      transport.emit(try itemEvent(.toolCompleted, tool(ended: true)))
+      try await waitUntil("the event is taken") { model.detail?.items == [tool(ended: true)] }
+    }
+    if landsLate { try await end() }
+    #expect(transport.release(.threadReconcile, with: try placed(read, 500, epoch: "another")))
+    await reconcile.value
+    if !landsLate { try await end() }
+    #expect(model.detail?.items == [tool(ended: true)])
+    // It was taken, and the row stood over it.
+    #expect(model.inUse.faults.staleReadsRefused == (landsLate ? 1 : 0))
+    await model.disconnect()
+  }
+
+  /// A read refused while its thread is still opening has no shown items to give way to: those of the read
+  /// taken since show, with what was heard after it, and never its own.
+  @Test func aReadRefusedDuringTheOpenShowsTheNewerItems() async throws {
+    let transport = ScriptedTransport()
+    let model = try await model(transport, open: false)
+    transport.setRead(
+      ThreadRead.Result(thread: thread, turns: [running], items: [tool(ended: false)], requests: []))
+    transport.script(.draftRead, [.hold])
+    let opening = Task { await model.openThread(id: "th") }
+    try await waitUntil("the draft is held") { transport.heldCount(.draftRead) == 1 }
+    transport.emit(try renamed("one"))  // 1, so that the next read is asked for after the open's
+    try await waitUntil("the first event") { model.threads.first?.title == "one" }
+    let newer = ThreadRead.Result(thread: thread, turns: [running], items: [tool(ended: true)], requests: [])
+    transport.script(.threadReconcile, [.result(try JSONValue(encoding: newer))])
+    await model.reconcileThread(id: "th")
+    var next = tool(ended: false)
+    next.id = "tool-2"
+    next.nativeItemId = "native-tool-2"
+    next.sequence = 2
+    transport.emit(try itemEvent(.toolStarted, next))  // 2
+    transport.emit(try renamed("three"))  // 3
+    try await waitUntil("the last event") { model.threads.first?.title == "three" }
+    try #require(model.detail == nil && model.inUse.faults.staleReadsRefused == 0)
+    let draft = DraftRead.Result(draft: nil)
+    #expect(transport.release(.draftRead, with: .result(try JSONValue(encoding: draft))))
+    await opening.value
+    #expect(model.detail?.items == [tool(ended: true), next])
+    #expect(model.inUse.faults.staleReadsRefused == 1)
+    await model.disconnect()
+  }
+
+  /// The read covers the reply's end, so its row is not written again; its live text still ends.
+  @Test func aCoveredEndStillCompletesItsStream() async throws {
+    func reply(_ text: String) -> DisplayItem {
+      DisplayItem(
+        id: "reply", threadId: "th", turnId: "turn-1", nativeItemId: "native-reply", role: .assistant,
+        type: "agentMessage", payload: ["text": .string(text)], sequence: 1, provenance: .live,
+        createdAt: PhoneFixture.at(1))
+    }
+    let transport = ScriptedTransport()
+    let model = try await opened(transport, items: [reply("")])
+    transport.emit(
+      AdapterEvent(
+        kind: .messageDelta, connectionId: "c", threadId: "th", nativeIds: ["itemId": "native-reply"],
+        payload: ["delta": "Hel"]))
+    try await waitUntil("streaming") { model.streams.isStreaming("native-reply") }
+    let read = ThreadRead.Result(thread: thread, turns: [running], items: [reply("Hello")], requests: [])
+    transport.script(.threadReconcile, [try placed(read, 2)])
+    await model.reconcileThread(id: "th")
+    #expect(model.streams.isStreaming("native-reply"))
+    transport.emit(try itemEvent(.messageCompleted, reply("Hello")))
+    try await waitUntil("the stream ends") { !model.streams.isStreaming("native-reply") }
+    #expect(model.detail?.items == [reply("Hello")])
+    await model.disconnect()
+  }
+
+  /// Reads, not rows: one refused whole is one, and one in which any number of newer rows stood is one.
+  @Test func aStaleReadIsCountedOnce() async throws {
+    let transport = ScriptedTransport()
+    let model = try await opened(transport, items: [tool(ended: false)])
+    let old = ThreadRead.Result(thread: thread, turns: [running], items: [tool(ended: false)], requests: [])
+    let new = ThreadRead.Result(thread: thread, turns: [ended], items: [tool(ended: true)], requests: [])
+    // The open merged one read and refused nothing: measured, and 0.
+    #expect(model.inUse.faults.staleReadsRefused == 0)
+    func reconcile() -> Task<Void, Never> { Task { await model.reconcileThread(id: "th") } }
+
+    // Taken, with two newer rows kept: an item and a turn.
+    transport.script(.threadReconcile, [.hold])
+    let first = reconcile()
+    try await waitUntil("the first is out") { transport.heldCount(.threadReconcile) == 1 }
+    transport.emit(try itemEvent(.toolCompleted, tool(ended: true)))  // 1
+    transport.emit(PhoneFixture.turnEvent(.turnFinished, ended))  // 2
+    try await waitUntil("both ends") {
+      model.activeTurns["th"] == nil && model.detail?.items == [tool(ended: true)]
+    }
+    #expect(transport.release(.threadReconcile, with: try placed(old, 0)))
+    await first.value
+    #expect(model.detail?.items == [tool(ended: true)] && model.detail?.turns == [ended])
+    #expect(model.inUse.faults.staleReadsRefused == 1)
+
+    // Taken whole.
+    transport.script(.threadReconcile, [try placed(new, 2), .hold, .hold])
+    await model.reconcileThread(id: "th")
+    #expect(model.inUse.faults.staleReadsRefused == 1)
+
+    // Refused whole: a newer read is shown while it is out.
+    let older = reconcile()
+    try await waitUntil("the older is out") { transport.heldCount(.threadReconcile) == 1 }
+    let newer = reconcile()
+    try await waitUntil("the newer is out") { transport.heldCount(.threadReconcile) == 2 }
+    #expect(transport.release(.threadReconcile, with: try placed(new, 3), newest: true))
+    await newer.value
+    #expect(model.inUse.faults.staleReadsRefused == 1)
+    #expect(transport.release(.threadReconcile, with: try placed(old, 2)))
+    await older.value
+    #expect(model.detail?.items == [tool(ended: true)] && model.detail?.turns == [ended])
+    #expect(model.inUse.faults.staleReadsRefused == 2)
+    await model.disconnect()
+  }
+
+  /// Each alone is enough: a newer item, a newer turn, or a newer read for one that does not say its place.
+  @Test(arguments: ["a tool's end", "a turn's end", "a newer read"])
+  func aReadOvertakenByOneThingIsCounted(by overtaker: String) async throws {
+    let transport = ScriptedTransport()
+    let model = try await opened(transport, items: [tool(ended: false)])
+    let old = ThreadRead.Result(thread: thread, turns: [running], items: [tool(ended: false)], requests: [])
+    transport.script(.threadReconcile, [.hold, .hold])
+    let late = Task { await model.reconcileThread(id: "th") }
+    try await waitUntil("the read is out") { transport.heldCount(.threadReconcile) == 1 }
+    var answer = try placed(old, 0)
+    switch overtaker {
+    case "a tool's end":
+      transport.emit(try itemEvent(.toolCompleted, tool(ended: true)))
+      try await waitUntil("the tool's end") { model.detail?.items == [tool(ended: true)] }
+    case "a turn's end":
+      transport.emit(PhoneFixture.turnEvent(.turnFinished, ended))
+      try await waitUntil("the turn's end") { model.activeTurns["th"] == nil }
+    default:
+      // The turn is the same in both, or it would be counted too.
+      let new = ThreadRead.Result(thread: thread, turns: [running], items: [tool(ended: true)], requests: [])
+      let newer = Task { await model.reconcileThread(id: "th") }
+      try await waitUntil("the newer is out") { transport.heldCount(.threadReconcile) == 2 }
+      #expect(transport.release(.threadReconcile, with: try placed(new, 3), newest: true))
+      await newer.value
+      answer = .result(try JSONValue(encoding: old))
+    }
+    #expect(model.inUse.faults.staleReadsRefused == 0)
+    #expect(transport.release(.threadReconcile, with: answer))
+    await late.value
+    #expect(model.inUse.faults.staleReadsRefused == 1)
+    let byTurn = overtaker == "a turn's end"
+    #expect(model.detail?.items == [tool(ended: !byTurn)])
+    #expect(model.detail?.turns == [byTurn ? ended : running])
+    await model.disconnect()
+  }
+
   @Test func staleInitialReadKeepsOnlyExactSurvivingPendingIdentities() async throws {
     let transport = ScriptedTransport()
     let model = try await model(transport, open: false)

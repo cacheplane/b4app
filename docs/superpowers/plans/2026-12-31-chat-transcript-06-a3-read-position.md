@@ -2,50 +2,64 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+Amended 2027-01-01 for D-439 and D-441.
+
 **Goal:** A late `thread.read` never puts older turns or items over newer events, on the Mac or the iPhone.
 
-**Architecture:** `thread.read` and `thread.reconcile` say which event their rows are at least as new as (`EventPosition`). A pure struct in `WorkspaceUI`, `LiveRows`, remembers the selected thread's rows heard by event with each event's sequence, and is the one rule for merging them with a read or with pages from the Mac. The model hears every row there first, and its three read paths take their turns and items from `LiveRows.adopt`.
+**Architecture:** D-439 gave `thread.read` and `thread.reconcile` their `position` (`EventPosition`) and one way in, `WorkspaceModel.upToDate(_:asked:)`. This step adds `LiveRows`, a pure struct in `WorkspaceUI` that remembers the selected thread's items heard by event with the sequence each was heard at. It is the one rule for items against a read or a page from the Mac. `upToDate` uses it in place of `ThreadReadOut.items`, and the pages use it in place of `unfinishedItems`. Turns keep D-436's rule, by `updatedAt`.
 
-**Tech Stack:** Swift 6, Swift Testing, `Synchronization.Mutex`; `WorkspaceProtocol`, `Coordinator`, `WorkspaceMirror`, `WorkspaceUI`.
+**Tech Stack:** Swift 6, Swift Testing; `WorkspaceUI`. Tests only in `WorkspaceProtocol` and `Coordinator`.
 
 **Spec:** `docs/superpowers/specs/2026-12-31-chat-transcript-defects-and-evidence-design.md`, section A3 and "Where the sections disagree, this holds".
 
-**Branch:** one branch, one pull request, Order step 6. **Depends on** step 5 (A2, both edit `observe`), step 1 (B1, `SplitMix64`) and step 3 (F1, `staleReadsRefused`), all on main. D.13, which waits on the owner, would build on it; step 7 (A4's first item) does not need it.
+**Branch:** one branch, one pull request, Order step 6. **Depends on** step 5 (A2, D-441; both edit `observe`), D-436 and D-439 (pull request 554), step 1 (B1, `SplitMix64`) and step 3 (F1, `staleReadsRefused`). All are on this branch. D.13, which waits on the owner, would build on it; step 7 (A4's first item) does not need it.
 
 ## Global Constraints
 
-- The contract: "the rows hold at least everything that events up to `position` said. They may hold more. So the position is taken *before* the rows."
-- Names exactly: `EventPosition` (`epoch`, `sequence`), `ThreadRead.Result.position`, `LiveRows`, `hear`, `adopt`, `over`, `appliedSequence`, `EventLog.position`, `staleReadsRefused`. Do not call the read's field `sequence`.
+- The contract, in force since D-439: "the rows hold at least everything that events up to `position` said. They may hold more. So the position is taken *before* the rows."
+- New names, exactly: `LiveRows`, `hear`, `adopt`, `over`, `liveRows`, `appliedSequence`, `streamEpoch`, `askedAt`.
+- `EventPosition` (`epoch`, `sequence`), `ThreadRead.Result.position`, `EventLog.position`, `MirrorTransport`'s stamps and `staleReadsRefused` exist. Do not add them again or change them. Keep the signature `apply(_ event: AdapterEvent, at sequence: Int = .max, inSnapshot: Bool = false)`.
+- **Turns are not in `LiveRows`.** `newest(_:of:)`, `noteTurns`, the turns loop of `upToDate(_:asked:)`, the thread row's activity, `ThreadReadOut.shown` and everything under "Snapshots" in `WorkspaceModel+ThreadReads.swift` keep their rules (D-436, D-439, D-441). An older read gives way to the newer one whole, its title, requests and history included.
+- `EventHold`, `repairAfterGap`, `isInSnapshot` and the order of `observe`'s checks keep their rules (D-441).
 - `LiveRows` is `nonisolated` and imports Foundation and `WorkspaceProtocol` only. `WorkspaceProtocol` stays Foundation-only. `SessionService` stays the only writer of turns and items.
-- Never `await eventLog.sequence` in `readResult`: `publish` can wait on the hub pull's lock while it holds the actor.
-- `MirrorTransport` stamps its own epoch and sequence, never the Mac's.
-- No protocol bump. No change to `RelayMethod`, `ThreadHistoryPage`, `ThreadHistoryChunk`, `Tests/Fixtures/sync/*.json` or `Hub/`.
-- Requests (`projectRequests`), background tasks (`BackgroundTaskMerge.folded`), the thread row and `predatesRunningTurn` keep their rules. No text is compared and streams are untouched (D-252). Peeks do not merge.
+- No change in `Sources/WorkspaceProtocol`, `Sources/Coordinator` or `Sources/WorkspaceMirror`. No protocol bump. No change to `Tests/Fixtures/sync/*.json` or `Hub/`.
+- Requests (`projectRequests`), background tasks (`BackgroundTaskMerge.folded`) and `predatesRunningTurn` keep their rules. No text is compared and streams are untouched (D-252). Peeks do not merge.
 - No view changes. No speed is claimed. Tests assert state and counts, never elapsed time.
 - Fixtures and fake runtimes only. Run `./Scripts/test-swift.sh --filter '...'` as each task says, one heavy suite at a time, and `swift format lint --strict --recursive Sources Tests Apps Package.swift` before every commit.
 - Commit messages end with the session's attribution line.
+- The code blocks in this plan have not been compiled. The ones written or changed on 2027-01-01 say so beside them. They were checked by reading against the fixtures at `867cd6bc`; where the compiler disagrees, keep the assertion and fix the form.
 
-## Anchors at `3dd6359d`
+## Anchors at `867cd6bc`
 
-Read in the source for this plan; steps 1 to 5 will move them, so find by name. `WM` is `Sources/WorkspaceUI/WorkspaceModel.swift`, `WM+H` is `WorkspaceModel+History.swift` beside it, `MT` is `Sources/WorkspaceMirror/MirrorTransport.swift`, `SS` is `Sources/Coordinator/SessionService.swift`.
+Read again in the source for the amendment; find by name. `WM` is `Sources/WorkspaceUI/WorkspaceModel.swift`, `TR` is `WorkspaceModel+ThreadReads.swift` and `WM+H` is `WorkspaceModel+History.swift` beside it. The spec's own line numbers are from `3dd6359d`.
 
-- The spec's anchors hold, with these precisions: `noteUnfinished` is called at WM:2846, its state is WM:184, the clear is WM:430; `hold`'s `copies` comparison is WM+H:237-239; the comment to correct is WM:2749-2750.
-- `ThreadReconcile.Result` is a typealias of `ThreadRead.Result` (`Commands.swift:668`): one field serves both.
-- The spec leaves open whether every writer in `SessionService` stores before it publishes. Read for this plan: every item and turn event there is built from the row a `db.` call returned, so yes. Two writes publish no turn event of their own (a request that opens or resolves flips the turn's `waitingForUser`); the request event schedules a refetch, which the rule takes. That is the spec's known limit.
+- `WM`: `unfinishedItems` 184, its clear in `selectedThreadId`'s `didSet` 430, `threadReadsOut` 793, `connect` 954 (`client.ready()` 976), `loadDetail` 1666, `reconcileThread` 1838, `patchItems` 2228, `refetch` 2257, `observe` 2682, `apply` 2762, the comment over `projectRequests` 2856, `applyToDetail` 2937, its call of `noteUnfinished` 2953.
+- `TR`: `ThreadReadOut` 11, `beginThreadRead` 27, `noteTurns` 37, `noteItem` 46, `newest` 60, `upToDate(_:asked:)` 71, `isInSnapshot` 129.
+- `WM+H`: `LoadedHistory` 27, `transcriptItems(of:)` 48, `shown(_:under:)` 57, `noteUnfinished` 64, `startHistory` 164, `hold` 226.
+- All three read paths call `upToDate(_:asked:)` once, after their last `await`, and what follows reads the merged turns. `refetch` skips it for a peek. `transcriptItems(of:)` is called right after it in each (1737, 1861, 2308).
+- `observe` is the only caller of `apply` in `Sources`, and passes `at: envelope.sequence`. Only tests call it without one.
+- `ThreadReconcile.Result` is a typealias of `ThreadRead.Result`: one field serves both.
+- The spec leaves open whether every writer in `SessionService` stores before it publishes. Read for this plan at `3dd6359d`: every item and turn event there is built from the row a `db.` call returned, so yes. Two writes publish no turn event of their own (a request that opens or resolves flips the turn's `waitingForUser`); the request event schedules a refetch, which the rule takes. That is the spec's known limit.
 
 ## Decisions made here where the spec is silent
 
 1. **A read that is not whole (`history` not `local`) and lacks a heard item keeps the item.** Only a `local` read removes rows.
-2. **Pages survive a reconnect, so their `askedAt` must not be an old number.** At a new hello, held pages go to `askedAt` 0, and a page answered by a client that has been replaced is stored with 0.
-3. **An unplaced read that crosses a hello** is placed at `min(askedAt, appliedSequence)`: numbers only rise within a stream, so the minimum changes nothing otherwise.
+2. **Pages survive a reconnect, so their `askedAt` must not be an old number.** At a new hello, held pages go to `askedAt` 0, and a page answered by a client that has been replaced is stored with 0. *As built:* the epoch, the number, `LiveRows` and the pages' places start again where `connect()` sets the new client, before its hello (a review found a page could be asked for in between).
+3. **A read with no position of this stream** (none, or another epoch's) is placed at `min(askedAt, appliedSequence)`. Numbers only rise within a stream, so the minimum matters only for a read that crosses a hello.
 4. **`reconcileThread` drops a reply from a replaced client,** as `loadDetail` and `refetch` already do.
 5. **A row kept counts as newer** only if the read lacks it or holds it differently, so `keptNewer` is not set by an event the read simply repeats.
+6. **`LiveRows` holds items only.** The spec has turns in it too, judged by sequence. That contradicts D-436: on the phone an older turn event can come after the synced row that overtook it, and only `updatedAt` tells them apart. `AttentionModelTests.aReadNewerThanWhatWasHeardWins` would fail. So a turn event is never refused as covered by a read, and `activeTurns` is set as today.
+7. **An older read gives way whole.** The spec lets its title and requests show. D-439 shows the newer read in its place, title, requests and history included, which is newer in all of it. That stands.
+8. **Only positions of this stream are compared for giving way.** A read without one keeps `position` nil and is not given a made-up one: `note(.row(_:), at:)` takes a position as the read's own word. If `LiveRows` refuses such a read, its items alone are refused, and the shown detail's stay. *As built:* a refused read shows `LiveRows.over` of the held pages, and `LiveRows` keeps the last whole read's items for it, so a read refused before the detail is on screen shows none of its own items.
+9. **An item event that `isInSnapshot` is heard as any other.** A snapshot lists threads, connections and running turns, never items, so it says nothing of one (D-441). Only a read can cover it.
+10. **`reconcileThread` adopts whether or not the thread's detail is on screen yet,** since it calls `upToDate(_:asked:)` either way. An open that is still out then gives way to that answer and shows it.
+11. **The items noted for a thread that is not the selected one go.** `ThreadReadOut.items` also served a thread left and opened again while its first read was out. That read can now briefly show an older item, until the second read lands. Accepted, and recorded as a limit.
 
 ## Review Focus
 
 1. **The link drops and comes back while an older thread's pages are shown.** A reply that begins on the new link must not be hidden behind a page asked for on the old one. (Task 6)
-2. **A stale read that carries a new title or a new approval.** Its rows are refused, but the title and the request still show. (Task 5)
-3. **A reply's end that a read already covered.** Its live text must still finish; the row write is skipped, the end is not. (Task 5)
+2. **A stale read.** It gives way whole to the newer read shown since, and is counted once. (Task 6)
+3. **A reply's end that a read already covered.** Its live text must still finish; the row write is skipped, the end is not. The same holds for an end held by a repair, whatever `isInSnapshot` says of it. (Task 5)
 4. **A read from a coordinator that has just restarted.** Its number belongs to another stream and must not be used to refuse live events. (Task 5)
 5. **An older thread's read that lacks something just heard.** On the iPhone the row stays on screen. (Task 2)
 
@@ -53,29 +67,31 @@ Read in the source for this plan; steps 1 to 5 will move them, so find by name. 
 
 | File | Responsibility |
 | --- | --- |
-| `Sources/WorkspaceProtocol/Events.swift` | `EventPosition` |
-| `Sources/WorkspaceProtocol/Commands.swift` | `ThreadRead.Result.position` |
-| `Sources/Coordinator/EventLog.swift`, `SessionService.swift` | the Mac's position and its stamp |
-| `Sources/WorkspaceMirror/MirrorTransport.swift` | the phone's three stamps; a late start is not announced |
-| `Sources/WorkspaceUI/LiveRows.swift` (new) | the one merge rule, pure |
-| `Sources/WorkspaceUI/WorkspaceModel.swift`, `WorkspaceModel+History.swift` | place in the stream, hearing, adopting, pages |
+| `Sources/WorkspaceUI/LiveRows.swift` (new) | the one merge rule for items, pure |
+| `Sources/WorkspaceUI/WorkspaceModel.swift` | place in the stream, hearing items |
+| `Sources/WorkspaceUI/WorkspaceModel+ThreadReads.swift` | `upToDate(_:asked:)`: a read's place, adopting, the count |
+| `Sources/WorkspaceUI/WorkspaceModel+History.swift` | pages by the time of asking |
 | `Tests/WorkspaceUITests/LiveRowsTests.swift` (new) | each line of the rule and the property test |
 
 ---
 
 ### Task 1: Reproduce the traced faults
 
-Nothing in A3 has been reproduced. This task turns three traces into failing tests, kept green by `withKnownIssue` until Task 5 removes it. **If one passes unwrapped, stop and report it: the trace is wrong.**
+D-439 reproduced and fixed the placed half of this: a message heard after a read that has a position. What is left is a read without a position, and a page. This task turns those traces into failing tests, kept green by `withKnownIssue` until Task 5 removes it. **If a wrapped expectation passes unwrapped, stop and report it: the trace is wrong.**
+
+The same Mac tests also run with a position, unwrapped. Those cases pass at once. They cover what D-439 did not test: a tool, `reconcileThread`, and an event heard while the draft is out.
 
 **Files:**
-- Test: `Tests/WorkspaceUITests/RequestAnswerTests.swift` (beside `olderPendingReadCannotRestoreSettledRequest`, 335, and `staleInitialReadStillBuildsDetailWithoutSettledCard`, 376)
-- Test: `Tests/WorkspaceUITests/MirrorModelTests.swift` (after `anOlderPageWaitsForAReadAgain`, 1057)
+- Test: `Tests/WorkspaceUITests/RequestAnswerTests.swift` (beside `olderPendingReadCannotRestoreSettledRequest` and `staleInitialReadStillBuildsDetailWithoutSettledCard`)
+- Test: `Tests/WorkspaceUITests/MirrorModelTests.swift` (after `anOlderPageWaitsForAReadAgain`, 1093)
 
 **Interfaces:**
-- Consumes: `ScriptedTransport` (`script`, `release`, `heldCount`, `emit`, `setRead`), `PhoneFixture.turn` and `.turnEvent`, `waitUntil`, `loadedOlder()`, `dropMac(_:)`, `Older.request()` and `.answer(_:items:next:)`, `agent(_:)`, `itemEvent(_:_:)`.
+- Consumes: `ScriptedTransport` (`script`, `release`, `heldCount`, `emit`, `setRead`, `position`), `PhoneFixture.turn` and `.turnEvent`, `waitUntil`, `loadedOlder()`, `dropMac(_:)`, `Older.request()` and `.answer(_:items:next:)`, `agent(_:)`, `itemEvent(_:_:)`.
 - Produces, private to `RequestAnswerTests` and used in Task 5: `tool(ended: Bool) -> DisplayItem`, `itemEvent(_ kind: EventKind, _ item: DisplayItem) throws -> AdapterEvent`, `renamed(_ title: String) throws -> AdapterEvent`.
 
 - [ ] **Step 1: Write the two Mac tests**
+
+Uncompiled.
 
 ```swift
 private func tool(ended: Bool) -> DisplayItem {
@@ -102,8 +118,9 @@ private func renamed(_ title: String) throws -> AdapterEvent {
 }
 
 /// A read taken before a tool and its turn ended, landing after both ends were heard.
-@Test(arguments: ["loadDetail", "reconcileThread", "refetch"])
-func aReadFromBeforeAnEventDoesNotUndoIt(path: String) async throws {
+/// `positioned`: whether the read says where it was taken.
+@Test(arguments: ["loadDetail", "reconcileThread", "refetch"], [false, true])
+func aReadFromBeforeAnEventDoesNotUndoIt(path: String, positioned: Bool) async throws {
   let transport = ScriptedTransport()
   let model = try await model(transport, open: false)
   let running = PhoneFixture.turn("turn-1", in: "th", operationId: "op")
@@ -125,6 +142,7 @@ func aReadFromBeforeAnEventDoesNotUndoIt(path: String) async throws {
     model.apply(try renamed("asks for a read"))
   }
   try await waitUntil("the read is held") { transport.heldCount(method) == 1 }
+  if positioned { before.position = transport.position }
   // The read that follows the turn's end would hide the fault.
   model.refetchDelay = .seconds(3600)
   // `emit`, not `apply`: only it gives a sequence.
@@ -137,22 +155,25 @@ func aReadFromBeforeAnEventDoesNotUndoIt(path: String) async throws {
   #expect(transport.release(method, with: .result(try JSONValue(encoding: before))))
   await readTask?.value
   try await waitUntil("the read landed") { model.threads.first?.title == "the read landed" }
-  withKnownIssue("A3") {
+  if positioned {
     #expect(model.detail?.items == [tool(ended: true)])
-    #expect(model.detail?.turns.map(\.status) == [.terminal])
-    #expect(model.activeTurns["th"] == nil)
+  } else {
+    withKnownIssue("A3") { #expect(model.detail?.items == [tool(ended: true)]) }
   }
+  #expect(model.detail?.turns.map(\.status) == [.terminal])
+  #expect(model.activeTurns["th"] == nil)
   await model.disconnect()
 }
 
 /// What happens between choosing a thread and its detail showing is not lost.
-@Test func anEventDuringTheOpenIsShown() async throws {
+@Test(arguments: [false, true])
+func anEventDuringTheOpenIsShown(positioned: Bool) async throws {
   let transport = ScriptedTransport()
   let model = try await model(transport, open: false)
   transport.setRead(
     ThreadRead.Result(
       thread: thread, turns: [PhoneFixture.turn("turn-1", in: "th", operationId: "op")],
-      items: [tool(ended: false)], requests: []))
+      items: [tool(ended: false)], requests: [], position: positioned ? transport.position : nil))
   transport.script(.draftRead, [.hold])
   let opening = Task { await model.openThread(id: "th") }
   try await waitUntil("the draft is held") { transport.heldCount(.draftRead) == 1 }
@@ -163,7 +184,11 @@ func aReadFromBeforeAnEventDoesNotUndoIt(path: String) async throws {
   let draft = DraftRead.Result(draft: nil)
   #expect(transport.release(.draftRead, with: .result(try JSONValue(encoding: draft))))
   await opening.value
-  withKnownIssue("A3") { #expect(model.detail?.items == [tool(ended: true)]) }
+  if positioned {
+    #expect(model.detail?.items == [tool(ended: true)])
+  } else {
+    withKnownIssue("A3") { #expect(model.detail?.items == [tool(ended: true)]) }
+  }
   await model.disconnect()
 }
 ```
@@ -199,7 +224,7 @@ func aReadFromBeforeAnEventDoesNotUndoIt(path: String) async throws {
 
 Remove the three `withKnownIssue` wrappers for one run.
 Run: `./Scripts/test-swift.sh --filter 'RequestAnswerTests|MirrorModelTests'`
-Expected: FAIL on exactly the wrapped expectations, on all three paths: the tool and turn are running again; the open shows the running tool; the text is "the page's older copy". Put the output in the pull request, which records the faults as reproduced.
+Expected: FAIL on exactly the wrapped expectations: without a position, the tool is running again on all three paths, and the open shows the running tool; the text is "the page's older copy". The turns already stand in every case (D-436), and both tests pass with a position (D-439). If a positioned case fails, stop and report it. Put the output in the pull request, which records the faults as reproduced.
 
 - [ ] **Step 4: Put the wrappers back and run again**
 
@@ -222,23 +247,24 @@ git commit -m "Reproduce a late read undoing newer events"
 
 **Interfaces:**
 - Consumes: `SplitMix64` (`init(seed: UInt64)`) from step 1's `Tests/WorkspaceUITests/TranscriptWorkload.swift`; do not write a second generator. The test below passes it to `Int.random(in:using:)`, and step 1 makes it a `RandomNumberGenerator`.
-- Produces, for Tasks 5 and 6, for D.13 (which would take its merged turns and items from `adopt`), and for F1's count (`nil`, or `keptNewer`):
+- Turns are not here. On the phone an older turn event can come after the synced row that overtook it, so they go by `updatedAt`, in `upToDate(_:asked:)` (D-436).
+- Produces, for Tasks 5 and 6 and for F1's count (`nil`, or `keptNewer`). D.13 would take its merged turns and items from `upToDate(_:asked:)`, which alone calls `adopt`. Uncompiled:
 
 ```swift
 nonisolated struct LiveRows {
-  /// What an item's event says of its end. `unfinished` restates an old row after a gap (`MT` `cleared`).
+  /// What an item's event says of its end. `unfinished` restates an old row after a gap
+  /// (`MirrorTransport.cleared`).
   enum End { case open, ended, unfinished }
   /// An item of a page from the Mac, and the last event applied when the page was asked for.
   struct Page: Equatable { var item: DisplayItem; var askedAt: Int }
-  /// `keptNewer`: at least one row heard after the read stood over it.
-  struct Adopted: Equatable { var turns: [Turn]; var items: [DisplayItem]; var keptNewer: Bool }
+  /// `keptNewer`: at least one item heard after the read stood over it.
+  struct Adopted: Equatable { var items: [DisplayItem]; var keptNewer: Bool }
 
   init()
   /// False when a read already covers the row, which must then not be written. `unplaced`: the event has
   /// no sequence of its own, so its row is always taken.
   mutating func hear(_ item: DisplayItem, at sequence: Int, _ end: End, unplaced: Bool = false) -> Bool
-  mutating func hear(_ turn: Turn, at sequence: Int, unplaced: Bool = false) -> Bool
-  /// Nil when a newer read was taken before: nothing of this one's turns, items or history counts.
+  /// Nil when a newer read was taken before: this one's items say nothing.
   mutating func adopt(_ read: ThreadRead.Result, at position: Int, over pages: [Page]) -> Adopted?
   /// The pages with the live items over them, by `(sequence, id)`.
   func over(_ pages: [Page]) -> [DisplayItem]
@@ -249,7 +275,7 @@ nonisolated struct LiveRows {
 
 - [ ] **Step 1: Write the failing tests**
 
-`hear` and `adopt` are mutating, and `#expect(live.hear(...))` alone does not compile (the macro calls it on a copy it cannot change), so each is compared with a value.
+`hear` and `adopt` are mutating, and `#expect(live.hear(...))` alone does not compile (the macro calls it on a copy it cannot change), so each is compared with a value. Uncompiled.
 
 ```swift
 import Foundation
@@ -268,15 +294,8 @@ import WorkspaceProtocol
       createdAt: PhoneFixture.at(0))
   }
 
-  private func turn(_ id: String, _ status: TurnStatus, at seconds: Double = 0) -> Turn {
-    Turn(
-      id: id, threadId: "th", operationId: "op-\(id)", status: status, createdAt: PhoneFixture.at(seconds))
-  }
-
-  private func read(
-    _ items: [DisplayItem], turns: [Turn] = [], _ history: ThreadHistoryState = .local
-  ) -> ThreadRead.Result {
-    ThreadRead.Result(thread: thread, turns: turns, items: items, requests: [], history: history)
+  private func read(_ items: [DisplayItem], _ history: ThreadHistoryState = .local) -> ThreadRead.Result {
+    ThreadRead.Result(thread: thread, turns: [], items: items, requests: [], history: history)
   }
 
   @Test func aRowHeardAfterTheReadStands() {
@@ -315,17 +334,6 @@ import WorkspaceProtocol
     #expect(live.adopt(read([item("a", 2)]), at: 5, over: []) != nil)
     #expect(live.adopt(read([item("a", 1)]), at: 4, over: []) == nil)
     #expect(live.adopt(read([item("a", 3)]), at: 5, over: [])?.items == [item("a", 3)])
-  }
-
-  @Test func turnsFollowTheSameRuleAndKeepTheReadsOrder() {
-    var live = LiveRows()
-    _ = live.hear(turn("one", .terminal, at: 1), at: 5)
-    _ = live.hear(turn("two", .running, at: 2), at: 6)
-    let adopted = live.adopt(
-      read([], turns: [turn("zero", .terminal), turn("one", .running, at: 1)]), at: 4, over: [])
-    #expect(adopted?.turns.map(\.id) == ["zero", "one", "two"])
-    #expect(adopted?.turns.map(\.status) == [.terminal, .terminal, .running])
-    #expect(live.adopt(read([], turns: [turn("zero", .terminal)]), at: 6, over: [])?.turns.count == 1)
   }
 
   @Test func anUnplacedEventIsAlwaysWrittenAndTheNextReadDecides() {
@@ -448,15 +456,16 @@ Expected: FAIL to compile, `cannot find 'LiveRows' in scope`.
 
 - [ ] **Step 3: Implement `LiveRows`**
 
-One entry per item: the row, `heardAt`, `ended`. One per turn: the row, `heardAt`. Also the last read's position. The parts the tests do not make obvious:
+One entry per item: the row, `heardAt`, `ended`. Also the last read's position and whether its history was `local`. The parts the tests do not make obvious:
 
 - `ended` follows the last event heard: a later `.open` clears it, as `noteUnfinished` does today.
+- `keptNewer` is set when an entry after the position is an item the read lacks or holds differently.
 - `.unfinished` replaces the row, clears `ended`, and keeps the earlier `heardAt` (0 if there is none). Whether it is *covered* is judged by its own sequence.
 - A covered item on a thread whose last read was `local` is not recorded. On any other it updates `heardAt` and `ended` and keeps the read's row if there is one.
-- `adopt` with a `local` read drops every entry at or before the position. With any other it keeps them, puts the read's row in each entry at or before the position, and adds a read item with no entry as heard at 0 and not ended. A turn's entry at or before the position is dropped whatever the history, since a read's turns are always whole.
-- Items sort by `(sequence, id)`. Turns keep the read's order; ones it lacks are added and the list is then sorted stably by `createdAt`, only when something was added.
+- `adopt` with a `local` read drops every entry at or before the position. With any other it keeps them, puts the read's row in each entry at or before the position, and adds a read item with no entry as heard at 0 and not ended.
+- Items sort by `(sequence, id)`.
 
-Its doc comment is the rule's one statement: the four lines for a read, the two for a page.
+Its doc comment is the rule's one statement for items: the four lines for a read, the two for a page, and one saying that turns go by `updatedAt` in `upToDate(_:asked:)`.
 
 - [ ] **Step 4: Run to see it pass**
 
@@ -467,25 +476,24 @@ Expected: PASS, all seeds.
 
 ```bash
 git add Sources/WorkspaceUI/LiveRows.swift Tests/WorkspaceUITests/LiveRowsTests.swift
-git commit -m "Add LiveRows, the one rule for a read against events and pages"
+git commit -m "Add LiveRows, the one rule for items against a read or a page"
 ```
 
 ---
 
-### Task 3: The Mac's reads say where they stand
+### Task 3: Two tests D-439 left out
+
+`EventPosition`, `ThreadRead.Result.position`, `EventLog.position` and the stamp in `readResult` are D-439's. Two things are not tested: that a read without a position says nothing of one on the wire, and that a read holds the tools its position covers (D-439's test reads messages only). **Change no source in this task.**
 
 **Files:**
-- Modify: `Sources/WorkspaceProtocol/Events.swift`, `Sources/WorkspaceProtocol/Commands.swift` (`ThreadRead.Result`, 541-589)
-- Modify: `Sources/Coordinator/EventLog.swift`, `Sources/Coordinator/SessionService.swift` (`readResult`, 896-903)
-- Test: `Tests/WorkspaceProtocolTests/ConversationCommandTests.swift`, `Tests/CoordinatorTests/CoordinatorTests.swift` (`EventLogTests`, 349), `Tests/CoordinatorTests/SessionTests.swift`
+- Test: `Tests/WorkspaceProtocolTests/ConversationCommandTests.swift`, `Tests/CoordinatorTests/SessionTests.swift` (`SessionServiceTests`)
 
 **Interfaces:**
-- Consumes: `EventLog` as A2 left it (`subscribe() -> EventSubscription`).
-- Produces: `public struct EventPosition: Codable, Sendable, Equatable { public var epoch: String; public var sequence: Int; public init(epoch: String, sequence: Int) }`; `ThreadRead.Result.position: EventPosition?`, the last parameter of its `init`, defaulting to nil; `EventLog`'s `public nonisolated var position: EventPosition`.
+- Consumes: `EventPosition`, `ThreadRead.Result.position`; `Harness.start(adapterFactory:)`, `InjectingAdapter`, `EventCollector.until`, as `aCompletedToolItemRecordsWhenItEnded` uses them.
 
-- [ ] **Step 1: Write the failing tests**
+- [ ] **Step 1: Write the two tests**
 
-In `ConversationCommandTests`:
+In `ConversationCommandTests`. Uncompiled:
 
 ```swift
 @Test func aReadCarriesItsPlaceOnlyWhenItHasOne() throws {
@@ -499,23 +507,11 @@ In `ConversationCommandTests`:
 }
 ```
 
-In `EventLogTests`:
+In `SessionServiceTests`. Uncompiled:
 
 ```swift
-@Test func thePositionIsTheLastEventPublished() async {
-  let log = EventLog(epoch: "e")
-  #expect(log.position == EventPosition(epoch: "e", sequence: 0))
-  let event = AdapterEvent(kind: .sessionCreated, connectionId: "c", payload: ["nativeSessionId": "s"])
-  for _ in 0..<3 { await log.publish(event) }
-  // No `await`: a read never waits for whoever holds the log.
-  #expect(log.position == EventPosition(epoch: "e", sequence: 3))
-}
-```
-
-In `SessionServiceTests`, with the harness of `aCompletedToolItemRecordsWhenItEnded` (356):
-
-```swift
-/// The contract: a read holds at least everything that events up to its position said.
+/// The contract for tools, whose rows are written twice: a read holds at least everything that events up to
+/// its position said. `aReadHoldsWhatTheEventsUpToItsPositionSaid` has it for messages.
 @Test func aReadHoldsWhatItsPositionCovers() async throws {
   let (injected, deliver) = AsyncStream<AdapterEvent>.makeStream()
   let h = try await Harness.start(adapterFactory: { connection, environment, version, secrets in
@@ -543,11 +539,14 @@ In `SessionServiceTests`, with the harness of `aCompletedToolItemRecordsWhenItEn
       && $0.contains { $0.kind == .turnFinished && $0.turnId == turn.id }
   }
   var reads: [ThreadRead.Result] = []
-  while !ends(await h.events.events.map(\.event)) || reads.isEmpty { reads.append(try await h.read(thread)) }
-  let reconciled = try await h.client.request(
-    ThreadReconcile.self, ThreadReconcile.Params(threadId: thread.id),
-    options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30)))
-  reads.append(reconciled)
+  while !ends(await h.events.events.map(\.event)), reads.count < 500 { reads.append(try await h.read(thread)) }
+  let settled = await h.events.until(ends)
+  try #require(settled != nil)
+  reads.append(try await h.read(thread))
+  reads.append(
+    try await h.client.request(
+      ThreadReconcile.self, ThreadReconcile.Params(threadId: thread.id),
+      options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30))))
 
   let events = await h.events.events
   for read in reads {
@@ -567,147 +566,61 @@ In `SessionServiceTests`, with the harness of `aCompletedToolItemRecordsWhenItEn
 }
 ```
 
-- [ ] **Step 2: Run to see them fail**
+- [ ] **Step 2: Run them**
 
-Run: `./Scripts/test-swift.sh --filter 'ConversationCommandTests|EventLogTests|aReadHoldsWhatItsPositionCovers'`
-Expected: FAIL to compile, `cannot find 'EventPosition' in scope`.
+Run: `./Scripts/test-swift.sh --filter 'aReadCarriesItsPlaceOnlyWhenItHasOne|aReadHoldsWhatItsPositionCovers'`
+Expected: PASS at once, both. If one fails, D-439 has a fault: stop and report it, and change no source.
 
-- [ ] **Step 3: Implement**
+- [ ] **Step 3: See whether the second can notice the order**
 
-- `EventPosition`, with the contract in its doc comment. In `ThreadRead.Result`: `decodeIfPresent`, `encodeIfPresent`.
-- `EventLog`: a `private nonisolated let` `Mutex<Int>` that `publish` sets to the new sequence before it yields to subscribers. `position` reads it.
-- `readResult` stays synchronous. `context.eventLog.position` is its first line, before any `db` call. Not at the start of `threadRead`, which may reconcile and publish first.
+For one run only, move `let position = context.eventLog.position` in `readResult` below the rows, run `aReadHoldsWhatItsPositionCovers` five times, and put the line back. Note for Task 7's record whether it failed. D-439's record says that its own test passed both ways. Then `git diff --stat Sources` must print nothing.
 
-- [ ] **Step 4: Run to see them pass**
-
-Run: `./Scripts/test-swift.sh --filter 'ConversationCommandTests|BackgroundTaskTests|EventLogTests|SessionServiceTests'`
-Expected: PASS.
-
-- [ ] **Step 5: Lint and commit**
+- [ ] **Step 4: Lint and commit**
 
 ```bash
-git add Sources/WorkspaceProtocol Sources/Coordinator/EventLog.swift Sources/Coordinator/SessionService.swift Tests/WorkspaceProtocolTests Tests/CoordinatorTests
-git commit -m "Say which event a thread read is at least as new as"
+git add Tests/WorkspaceProtocolTests/ConversationCommandTests.swift Tests/CoordinatorTests/SessionTests.swift
+git commit -m "Test a read's position on the wire and for tools"
 ```
 
 ---
 
-### Task 4: The iPhone's reads say where they stand
+### Task 4: The iPhone's reads say where they stand (done by D-439)
 
-**Files:**
-- Modify: `Sources/WorkspaceMirror/MirrorTransport.swift` (`prepareThread` 276-293, `peekThread` 298-308, `.threadRead` 530-545, `relayed` 997-1001)
-- Test: `Tests/WorkspaceMirrorTests/MirrorTransportTests.swift` (beside 315, 713 and 783)
+Nothing to build, and no commit. `MirrorTransport` stamps every read it answers with its own epoch and sequence (`MirrorTransportTests.readsSayWhereTheEventStreamWas`), and passes no start on after its item's end, relayed or brought by sync (`aLateStartIsNotAnnounced`).
 
-**Interfaces:**
-- Consumes: `EventPosition`, `ThreadRead.Result.position` (Task 3).
-- Produces: every read the transport answers carries `position` in its own epoch. A start heard after its completion emits no event.
+One thing differs from what this task asked for: a prepared read is placed before its rows are read, not as it is activated. That is a safe lower bound, since the activation proves the rows unchanged and that the thread has no overlay. Do not change it, and do not add the test that asked for the later place.
 
-- [ ] **Step 1: Write the failing tests**
+- [ ] **Step 1: Check that both tests are there**
 
-```swift
-@Test func everyReadCarriesTheLastPublishedSequence() async throws {
-  let store = try MirrorStore.inMemory()
-  let transport = MirrorTransport(store: store, version: "0.2.0")
-  let client = WorkspaceClient(transport: transport)
-  let hello = try await client.ready()
-  // Thread, connection, turns and items of the fixture; how many events they make is `publish`'s affair.
-  transport.publish(try store.apply(try fixtureAsStored()))
-  let last = try await client.request(EventsSnapshot.self, EmptyParams()).sequence
-  try #require(last > 0)
-  let expected = EventPosition(epoch: hello.epoch, sequence: last)
-
-  let peeked = try await client.peekThread(id: "thread-1", scope: .init(itemLimit: 1))
-  #expect(peeked.position == expected)
-  let prepared = try #require(await client.prepareThread(id: "thread-1"))
-  #expect(prepared.activate(id: "thread-1")?.read.position == expected)
-  #expect(try await client.request(ThreadRead.self, .init(threadId: "thread-1")).position == expected)
-  await client.close()
-}
-
-/// The overlay keeps the completion, so the start would be a newer event with an older row.
-@Test func aLateStartIsNotAnnounced() async throws {
-  let (store, h, socket) = try await relayedMirror()
-  let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))
-  _ = try await client.ready()
-  var events = (await client.events()).makeAsyncIterator()
-  _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
-  let done = agent("item-9", native: "native-item-9", text: "Done", sequence: 9)
-  let start = agent("item-9", native: "native-item-9", text: "", sequence: 9)
-  socket.deliver(.event(try itemEvent(.messageCompleted, done)))
-  socket.deliver(.event(try itemEvent(.messageStarted, start)))
-  socket.deliver(.event(marker()))
-  let seen = try await collect(&events, until: .turnStateChanged)
-  #expect(seen.map(\.kind) == [.messageCompleted, .turnStateChanged])
-  let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
-  #expect(read.items.last == done)
-  await client.close()
-  await h.relay.stop()
-}
-```
-
-```swift
-/// The activation proves the rows unchanged, so they cover what was published since they were read.
-@Test func aPreparedReadIsPlacedWhenItIsActivated() async throws {
-  let (store, h, _) = try await relayedMirror()
-  let transport = MirrorTransport(store: store, version: "0.2.0")
-  let client = WorkspaceClient(transport: transport)
-  _ = try await client.ready()
-  let prepared = try #require(await client.prepareThread(id: "thread-1"))
-  transport.publish(try store.apply([change("threads", "thread-2", "update", column: "title", value: "x")]))
-  let last = try await client.request(EventsSnapshot.self, EmptyParams()).sequence
-  try #require(last > 0)
-  #expect(prepared.activate(id: "thread-1")?.read.position?.sequence == last)
-  await client.close()
-  await h.relay.stop()
-}
-```
-
-- [ ] **Step 2: Run to see them fail**
-
-Run: `./Scripts/test-swift.sh --filter 'MirrorTransportTests'`
-Expected: FAIL: `position` is nil in the first and third; the second sees `[.messageCompleted, .messageStarted, .turnStateChanged]`.
-
-- [ ] **Step 3: Implement the stamps and the return**
-
-- `.threadRead`: `state.sequence`, under the lock already held.
-- `peekThread`: take the sequence in the `withLock` that copies the overlay, before the store reads.
-- `prepareThread`: the activation closure returns the sequence it saw under its lock (nil when it failed), and the read is stamped with that. It must not wait for the lock.
-- `relayed`: a start whose item is known as completed stores `overlay` (with its `connectionId`) and returns without `emit`.
-
-- [ ] **Step 4: Run to see them pass**
-
-Run: `./Scripts/test-swift.sh --filter 'MirrorTransportTests'`
-Expected: PASS, `preparingKeepsTheWatchAndActivatingUsesNoSQLiteReads` (713) included: it compares a prepared read with a live one whole. If a `host.presence` event of the fake link falls between the two, make the test wait for that event before `prepareThread`; do not loosen the comparison. `aSyncedRowOfAStreamingItemKeepsItsLiveText` (844) passes unchanged.
-
-- [ ] **Step 5: Lint and commit**
-
-```bash
-git add Sources/WorkspaceMirror/MirrorTransport.swift Tests/WorkspaceMirrorTests/MirrorTransportTests.swift
-git commit -m "Place the phone's reads in its event stream"
-```
+Run: `grep -n "func readsSayWhereTheEventStreamWas\|func aLateStartIsNotAnnounced" Tests/WorkspaceMirrorTests/MirrorTransportTests.swift`
+Expected: two lines.
 
 ---
 
 ### Task 5: The model hears first and adopts reads
 
 **Files:**
-- Modify: `Sources/WorkspaceUI/WorkspaceModel.swift` (184, 430, `connect` 956, `loadDetail` 1631-1720, `reconcileThread` 1787, `refetch` 2204, `observe` 2618, `apply` 2663, comment 2749-2750, `applyToDetail` 2830)
-- Modify: `Sources/WorkspaceUI/WorkspaceModel+History.swift` (`LoadedHistory`, `transcriptItems`, `shown`, `noteUnfinished`, `startHistory`, `hold`)
-- Test: `Tests/WorkspaceUITests/RequestAnswerTests.swift`, `Tests/WorkspaceUITests/MirrorModelTests.swift`
+- Modify: `Sources/WorkspaceUI/WorkspaceModel.swift` (`unfinishedItems`, its clear in `selectedThreadId`'s `didSet`, `connect`, `loadDetail`, `reconcileThread`, `refetch`, `observe`, `apply`, `applyToDetail`, the comments over `apply` and `projectRequests`)
+- Modify: `Sources/WorkspaceUI/WorkspaceModel+ThreadReads.swift` (`ThreadReadOut`, `beginThreadRead`, `noteItem`, `upToDate(_:asked:)`, the header comment)
+- Modify: `Sources/WorkspaceUI/WorkspaceModel+History.swift` (`LoadedHistory`, `transcriptItems`, `shown`, `noteUnfinished`, `startHistory`, `hold`, `merged`)
+- Test: `Tests/WorkspaceUITests/RequestAnswerTests.swift`, `Tests/WorkspaceUITests/MirrorModelTests.swift`, `Tests/WorkspaceUITests/LinkReconnectTests.swift`
 
 **Interfaces:**
-- Consumes: `LiveRows` (Task 2), `position` (Tasks 3 and 4), A2's `observe(_:events:desync:covered:)` with its `EventHold`; step 3's `inUse.heard`, `readAsked`, `readLanded`.
+- Consumes: `LiveRows` (Task 2); D-439's `beginThreadRead(of:)`, `endThreadRead(_:)`, `upToDate(_:asked:)` and `ThreadReadOut.shown`; D-441's `observe(_:events:desync:covered:)` with its `EventHold`, and `isInSnapshot(_:)`; step 3's `inUse.heard`, `readAsked`, `readLanded`.
 - Produces, on `WorkspaceModel`:
-  - `@ObservationIgnored var liveRows: LiveRows`
-  - `@ObservationIgnored private(set) var appliedSequence: Int`, and `@ObservationIgnored private var streamEpoch: String?`
-  - `func apply(_ event: AdapterEvent, sequence: Int? = nil)`
-  - `private func adopt(_ read: ThreadRead.Result, askedAt: Int) -> LiveRows.Adopted?`, the only caller of `LiveRows.adopt` and where D.13 will take its merged items
+  - `@ObservationIgnored var liveRows = LiveRows()`
+  - `@ObservationIgnored private(set) var appliedSequence = 0` and `@ObservationIgnored private(set) var streamEpoch: String?`. Not `private`: `upToDate(_:asked:)` and `startHistory` read them from other files.
+  - `ThreadReadOut.askedAt: Int`, set by `beginThreadRead(of:)` from `appliedSequence`
   - `LoadedHistory.items: [LiveRows.Page]`
-- Removes: `unfinishedItems`, `noteUnfinished`, `transcriptItems(of:)`, `shown(_:under:)`.
+  - `upToDate(_:asked:)` as the only caller of `LiveRows.adopt`, and where D.13 will take its merged turns and items. There is no `WorkspaceModel.adopt`.
+- Keeps: `apply(_:at:inSnapshot:)`, `newest(_:of:)`, `noteTurns`, `ThreadReadOut.turns` and `.shown`, `heardForSnapshots`, `upToDate(_:)` for a snapshot.
+- Removes: `noteItem(of:at:)`, `ThreadReadOut.items`, `unfinishedItems`, `noteUnfinished`, `transcriptItems(of:)`, `shown(_:under:)`.
 
 - [ ] **Step 1: Unwrap Task 1's three `withKnownIssue` blocks and write the rest**
 
-In `RequestAnswerTests`. `placed` is the reply of `thread.reconcile`, which any test can ask for at any time:
+With the wrappers gone, the `if positioned` branches around them go too: one `#expect` serves both cases.
+
+In `RequestAnswerTests`. `placed` is the reply of `thread.reconcile`, which any test can ask for at any time. Uncompiled:
 
 ```swift
 private func placed(_ read: ThreadRead.Result, _ sequence: Int, epoch: String = "scripted-epoch") throws
@@ -719,7 +632,11 @@ private func placed(_ read: ThreadRead.Result, _ sequence: Int, epoch: String = 
 }
 
 private var running: Turn { PhoneFixture.turn("turn-1", in: "th", operationId: "op") }
-private var ended: Turn { PhoneFixture.turn("turn-1", in: "th", operationId: "op", status: .terminal) }
+private var ended: Turn {
+  var turn = PhoneFixture.turn("turn-1", in: "th", operationId: "op", status: .terminal)
+  turn.updatedAt = PhoneFixture.at(2)  // turns are judged by `updatedAt`, which the fixture leaves at 0
+  return turn
+}
 
 private func opened(_ transport: ScriptedTransport, items: [DisplayItem]) async throws -> WorkspaceModel {
   let model = try await model(transport, open: false)
@@ -745,27 +662,7 @@ private func opened(_ transport: ScriptedTransport, items: [DisplayItem]) async 
   await model.disconnect()
 }
 
-/// Only its rows are refused: the title and the requests have rules of their own.
-@Test func anOlderReadAfterANewerOneChangesNothing() async throws {
-  let transport = ScriptedTransport()
-  let model = try await opened(transport, items: [tool(ended: false)])
-  let newer = ThreadRead.Result(thread: thread, turns: [ended], items: [tool(ended: true)], requests: [])
-  var titled = thread
-  titled.title = "from the older read"
-  let older = ThreadRead.Result(
-    thread: titled, turns: [running], items: [], requests: [request(.pending)], history: .onMac)
-  transport.script(.threadReconcile, [try placed(newer, 5), try placed(older, 3)])
-  await model.reconcileThread(id: "th")
-  await model.reconcileThread(id: "th")
-  #expect(model.detail?.items == [tool(ended: true)] && model.detail?.turns == [ended])
-  #expect(model.detail?.history == .local && model.remoteHistory == .none)
-  #expect(model.activeTurns["th"] == nil)
-  #expect(model.detail?.thread.title == "from the older read")
-  #expect(model.detail?.requests.map(\.id) == ["r1"])
-  await model.disconnect()
-}
-
-/// A guard, green before this change: the history merge removes rows (D-031).
+/// A guard, green before this change, for a read without a position: the history merge removes rows (D-031).
 @Test func aRowTheReadNoLongerHasGoes() async throws {
   let transport = ScriptedTransport()
   let model = try await opened(transport, items: [])
@@ -814,53 +711,123 @@ private func opened(_ transport: ScriptedTransport, items: [DisplayItem]) async 
 }
 ```
 
+An older read after a newer one needs no test here: `AttentionModelTests.anOlderReadDoesNotTakeAMessageANewerOneBrought` is it.
+
+In `LinkReconnectTests`, for decision 4. Uncompiled:
+
+```swift
+/// A reconcile can outlive its connection: its answer says nothing of the new one.
+@Test func aReconcileOfAReplacedConnectionIsDropped() async throws {
+  let first = ScriptedTransport()
+  let second = ScriptedTransport()
+  for transport in [first, second] { transport.set(threads: [thread("t")]) }
+  let transports = TransportQueue([first, second])
+  let model = WorkspaceModel(transportProvider: { try transports.next() })
+  model.connect()
+  try #require(await model.settledLink() == .ready)
+  first.script(.threadReconcile, [.hold])
+  let reconcile = Task { await model.reconcileThread(id: "t") }
+  try await waitUntil("the reconcile is out") { first.heldCount(.threadReconcile) == 1 }
+  // Unlike `reconnect()`, this leaves the old client open, so its answer still comes.
+  model.connect()
+  try #require(await model.settledLink() == .ready)
+  var old = thread("t")
+  old.title = "from the old connection"
+  let read = ThreadRead.Result(thread: old, turns: [], items: [], requests: [])
+  #expect(first.release(.threadReconcile, with: .result(try JSONValue(encoding: read))))
+  await reconcile.value
+  #expect(model.threads.first?.title == "t")
+  await first.close()
+  await model.disconnect()
+}
+```
+
 - [ ] **Step 2: Run to see them fail**
 
-Run: `./Scripts/test-swift.sh --filter 'RequestAnswerTests|MirrorModelTests'`
-Expected: FAIL: Task 1's three; `aReadThatCoversAnEventIsNotUndoneByIt` (running again); `anOlderReadAfterANewerOneChangesNothing` (the older rows show). The other three pass and must go on passing.
+Run: `./Scripts/test-swift.sh --filter 'RequestAnswerTests|MirrorModelTests|LinkReconnectTests'`
+Expected: FAIL: Task 1's unplaced cases (three paths and the open) and its page; the item expectation of `aReadThatCoversAnEventIsNotUndoneByIt` (the tool runs again; its turns already stand by D-436); `aReconcileOfAReplacedConnectionIsDropped` (the old title shows). The rest pass and must go on passing.
 
 - [ ] **Step 3: Know the place and hear first**
 
-- In `connect()`, right after `client.ready()` returns, set `streamEpoch` and `appliedSequence` from the **hello**, only while `self.client === client` (a connect replaced while it waited must not renumber the newer one), and not from `covered`: on a reconnect `refreshSnapshot` rereads the open thread before `observe` begins.
-- Keep step 3's calls: `inUse.heard(event)` in `apply` goes ahead of any rule that skips a row, and `readAsked` and `readLanded` stay in the three paths, `readLanded` right before `adopt`, for a refused read too.
-- In `observe`, set `appliedSequence` to each envelope's sequence as its turn comes: for one that `covered` skips, and for one that is applied, after A2's `await hold.wait()` and its client check, with no `await` in between, right before `apply(envelope.event, sequence: envelope.sequence)`.
-- At the top of `apply`, after the deleted-thread guard, decode the row and hear it when `event.threadId == selectedThreadId`, before `activeTurns` is set and before `applyToDetail` can return. `End` is `.ended` for `messageCompleted` and `toolCompleted`, `.unfinished` when such a one carries `unfinished: true`, else `.open`. With no sequence: heard at `appliedSequence`, `unplaced: true`, always written.
-- Do not give `sequence` a default of `appliedSequence`: that equals the last read's position, and the rule would drop the row.
-- Decode a row once and pass it on. Items of a thread that is neither selected nor shown are not decoded, as today.
-- When `hear` is false, skip `current.upsert` and, for a turn, the change to `activeTurns`. Everything else still runs: clearing `stopStates` (by today's condition), `resolvePendingSends`, `streams.complete`, `turnFinished()`, announcements, `scheduleRefetch`.
-- `selectedThreadId`'s `didSet` starts `liveRows` afresh where it clears `unfinishedItems` today.
+- In `connect()`, right after `client.ready()` returns, set `streamEpoch` and `appliedSequence` from the **hello**, only while `self.client === client` (a connect replaced while it waited must not renumber the newer one). Not from `covered`: on a reconnect `refreshSnapshot` rereads the open thread before `observe` begins.
+- In `observe`, set `appliedSequence = envelope.sequence` right after the check that leaves the loop for a replaced client, so after `await hold.wait()` and before the `covered` check. It then follows both the events that `covered` skips and those that are applied, with no `await` before `apply(envelope.event, at: envelope.sequence, inSnapshot: isInSnapshot(envelope))`, which stays as it is.
+- In `apply`, keep the guard for a deleted thread and then `inUse.heard(event)`, and put the hearing where `noteItem(of:at:)` is called today, before the `switch`. For `.messageStarted`, `.messageCompleted`, `.toolStarted` and `.toolCompleted` of the selected thread (`event.threadId == selectedThreadId`), decode `displayItem` once and hear it in `liveRows`. So it is heard before `applyToDetail` can return for a missing detail. `End` is `.ended` for the two completions, `.unfinished` when one of them carries `unfinished: true`, else `.open`.
+- An `at` of `.max` means that the event has no sequence: hear it at `appliedSequence` with `unplaced: true`, which always writes. Never store `.max`: it would stand over every later read. Never pass `appliedSequence` without `unplaced`: it can equal the last read's position, and the rule would drop the row.
+- **An item event that `isInSnapshot` is heard as any other, at its own sequence.** `apply` reads `inSnapshot` in three places, for what a snapshot lists: the thread's row, the connection, and a running turn. It lists no items, so `inSnapshot` must not reach `hear` or the row write. A repair's held events are judged by the read of the open thread that follows its lists: heard before that read lands, they are covered by it; applied after, `hear` is false.
+- Hand the decoded item and what `hear` said on to `applyToDetail`, which decodes nothing twice. When `hear` is false, skip only `current.upsert(item)`. Everything else there still runs: `inUse.liveTextCut()`, `streams.complete`, announcements, `readHistoryIfATurnEnded`. `noteUnfinished(item, event)` goes.
+- A thread whose detail is still shown while another is being opened is not the selected one. Its items are decoded and written as today, and not heard. Items of a thread that is neither are not decoded.
+- Turn events do not change: `newest(_:of:)`, `noteTurns`, `note(.turn(_:threadId:), at:)`, `activeTurns` and `stopStates` stay as they are.
+- `selectedThreadId`'s `didSet` sets `liveRows = LiveRows()` where it clears `unfinishedItems` today.
+- Correct `apply`'s comment: without a sequence an event is newer than every snapshot's rows, as before, but an item is heard at `appliedSequence`, and the next read decides.
 
-- [ ] **Step 4: Adopt in the three paths**
+- [ ] **Step 4: Use `LiveRows` in `upToDate(_:asked:)`**
 
-`adopt(_:askedAt:)` passes a thread that is not selected through as it is. Otherwise it places the read and calls `liveRows.adopt(read, at:, over: loadedHistory?.items ?? [])`. The place is `read.position` when its epoch is `streamEpoch`, else `min(askedAt, appliedSequence)`.
+`ThreadReadOut` gets `let askedAt: Int`, which `beginThreadRead(of:)` fills from `appliedSequence`, and loses `items`. All three paths already call `beginThreadRead` before their request (`loadDetail`: before `prepared?.activate` too).
 
-Each path takes `askedAt = appliedSequence` right before its request (`loadDetail`: before `prepared?.activate` too) and calls `adopt` once, after its last `await`; in `loadDetail` that is after the draft.
+`upToDate(_:asked:)` then reads as below. The turns loop and its two lines on the thread's row are today's, unchanged; the loop over `items` and its sort go. Uncompiled:
 
-- **Adopted:** `turns` and `items` are the merged ones. Everything that read `read.turns` for the open thread now reads them: `keepStreams`, the `streams.turnFinished()` check, `activeTurns`, `readHistoryIfATurnEnded`. Keep today's order, `activeTurns` after the streams. `followHistory` as now.
-- **Nil:** the shown turns, items, history and `activeTurns` stay, and `followHistory` is not called. The thread row, requests, background tasks, `resolvePendingSends` and clearing `lastError` go on as now.
-- `loadDetail` with nil and no detail of this thread on screen cannot happen, since a read is adopted only as its detail is set; build from the read's own rows rather than return without a detail.
-- `reconcileThread` adopts only when the detail shown is the thread's; else it sets `activeTurns` as now. It also drops a reply whose client was replaced meanwhile.
-- `refetch` for a peek does not merge.
+```swift
+/// A read's own place in this stream: nil when it does not say, or says another stream's.
+private func position(of read: ThreadRead.Result) -> Int? {
+  guard let position = read.position, position.epoch == streamEpoch else { return nil }
+  return position.sequence
+}
+
+func upToDate(_ answer: ThreadRead.Result, asked ticket: Int) -> ThreadRead.Result {
+  let out = threadReadsOut[ticket]
+  var read = answer
+  if let taken = position(of: answer), let shown = out?.shown, let later = position(of: shown), later > taken {
+    read = shown
+  }
+  // … today's loop over `out?.turns`, unchanged …
+  endThreadRead(ticket)
+  noteTurns(read.turns, of: read.thread.id, answering: ticket)
+  // Before any page is merged in: a read that gives way to this one is judged again with its own items.
+  if let taken = position(of: read) {
+    for (other, out) in threadReadsOut
+    where out.threadId == read.thread.id && (out.shown.flatMap { position(of: $0) } ?? -1) < taken {
+      threadReadsOut[other]?.shown = read
+    }
+  }
+  guard read.thread.id == selectedThreadId else { return read }
+  let place = position(of: read) ?? min(out?.askedAt ?? 0, appliedSequence)
+  if let adopted = liveRows.adopt(read, at: place, over: loadedHistory?.items ?? []) {
+    read.items = adopted.items
+  } else if let detail, detail.thread.id == read.thread.id {
+    read.items = detail.items
+  }
+  return read
+}
+```
+
+- An older read has given way by the time it is adopted, so `adopt` answers nil only for a read with no position of this stream. Its items are then refused alone, and the shown detail's stay.
+- Do not write the place into `read.position`: the callers give that to `note(.row(_:), at:)`, where nil means that the read says nothing of its place.
+- Adopt a `reconcileThread` answer even when the thread's detail is not on screen yet. The open that is still out gives way to it.
+- In the three paths, replace `transcriptItems(of: read)` with `read.items`. Nothing else in them moves: `inUse.readLanded(mark)` stays right before `detail` is set, and the turns, `activeTurns`, `keepStreams`, `followHistory` and `readHistoryIfATurnEnded` already read the merged `read`.
+- In `reconcileThread`, take `let client = self.client` before the request, and add `self.client === client` to the guard after it, as the other two have.
+- `refetch` still calls `upToDate` for no peek.
+- Correct the header comment of `WorkspaceModel+ThreadReads.swift` and the doc comment of `upToDate(_:asked:)`: items are `LiveRows`' to judge.
 
 - [ ] **Step 5: Pages by the time of asking**
 
-- `startHistory` takes `askedAt = appliedSequence` before its task starts, and `hold` stores it with each of the page's items. `hold`'s own merging of pages is unchanged, now over `LiveRows.Page`.
+- `startHistory` takes `let askedAt = appliedSequence` before its task starts, and passes it to `hold`, which stores it with each of the page's items. A read of several pages has the one `askedAt`. `hold`'s own merging of pages is unchanged, now over `LiveRows.Page`, so `merged` and `newestHeld` read `item.id` and `item.sequence`.
 - `hold` ends with `patchItems(of: threadId) { _ in liveRows.over(items) }`. The `copies` comparison goes.
-- Correct the comment over `projectRequests` (WM:2749-2750): a stale read may supply the thread row and task rows; its turns and items are `LiveRows`' to judge.
+- Correct the comment over `projectRequests`: a read reaches it with its turns and items already settled by `upToDate(_:asked:)`; what it must not do is restore settled request cards.
+- `InUseCountTests.aReadAnItemOvertookIsCounted` has a comment on what the read does "today". Correct that comment and nothing else there.
 
 - [ ] **Step 6: Run to see them pass**
 
-Run: `./Scripts/test-swift.sh --filter 'RequestAnswerTests|LiveRowsTests|AttentionModelTests|WorkspaceModelTests|TurnEndGuardTests|EventGapTests|LinkReconnectTests|HostPresenceTests|SendStateTests|OwnSendTests|ThreadTabsModelTests|NeighbourDetailsTests'`, then `./Scripts/test-swift.sh --filter 'MirrorModelTests'`
-Expected: PASS. These must pass **unchanged**: `theMacsCopyEndsAMessageThatWasCutShort`, the tests from `theNewestPageIsReadAgainWhenTheMacReturns` to `anOlderPageWaitsForAReadAgain`, `aThreadServedAgainGoesBackToTheMirror`, `aReadThatPredatesTheRunningTurnKeepsItsStream`.
+Run: `./Scripts/test-swift.sh --filter 'RequestAnswerTests|LiveRowsTests|AttentionModelTests|InUseCountTests|WorkspaceModelTests|TurnEndGuardTests|EventGapTests|LinkReconnectTests|HostPresenceTests|SendStateTests|OwnSendTests|ThreadTabsModelTests|NeighbourDetailsTests'`, then `./Scripts/test-swift.sh --filter 'MirrorModelTests'`
+Expected: PASS. These must pass **unchanged**: `theMacsCopyEndsAMessageThatWasCutShort`, the tests from `theNewestPageIsReadAgainWhenTheMacReturns` to `anOlderPageWaitsForAReadAgain`, `aThreadServedAgainGoesBackToTheMirror`, `aReadThatPredatesTheRunningTurnKeepsItsStream`, D-436's `aReadNewerThanWhatWasHeardWins` and `aLateEventDoesNotUndoATurnsEnd`, D-439's `aLateReadKeepsAMessageThatCompleted`, `aReadTakenAfterAMessageWasSaidWins` and `anOlderReadDoesNotTakeAMessageANewerOneBrought`, and all of `EventGapTests`.
 
-Run: `grep -rn "unfinishedItems\|noteUnfinished\|transcriptItems(of\|withKnownIssue(\"A3\")" Sources Tests`
+Run: `grep -rn "unfinishedItems\|noteUnfinished\|noteItem(of\|transcriptItems(of\|withKnownIssue(\"A3\")" Sources Tests`
 Expected: nothing.
 
 - [ ] **Step 7: Lint and commit**
 
 ```bash
 git add Sources/WorkspaceUI Tests/WorkspaceUITests
-git commit -m "Never let a late read put older rows over newer events"
+git commit -m "Judge a thread's items by when they were heard, against reads and pages"
 ```
 
 ---
@@ -868,14 +835,16 @@ git commit -m "Never let a late read put older rows over newer events"
 ### Task 6: A new stream, and the count of stale reads
 
 **Files:**
-- Modify: `Sources/WorkspaceUI/WorkspaceModel.swift` (`connect`, `adopt`), `Sources/WorkspaceUI/WorkspaceModel+History.swift` (`hold`)
+- Modify: `Sources/WorkspaceUI/WorkspaceModel.swift` (`connect`), `Sources/WorkspaceUI/WorkspaceModel+ThreadReads.swift` (`upToDate(_:asked:)`), `Sources/WorkspaceUI/WorkspaceModel+History.swift` (`startHistory`), `Sources/WorkspaceUI/InUse/InUseReport.swift` (one comment)
 - Test: `Tests/WorkspaceUITests/LinkReconnectTests.swift`, `Tests/WorkspaceUITests/RequestAnswerTests.swift`
 
 **Interfaces:**
-- Consumes: `TransportQueue` (in `LinkReconnectTests.swift`; step 5 made it internal), `TestClock`; from step 3's plan, `model.inUse.readMerged(refused: Bool)` and `model.inUse.faults.staleReadsRefused: Int?`, nil until the first call.
-- Produces: `staleReadsRefused` measured, by read and not by row. Diagnostics then shows a number by itself.
+- Consumes: `TransportQueue` (in `LinkReconnectTests.swift`), `TestClock`; `placed`, `running`, `ended`, `tool` and `itemEvent` of Task 5's tests; step 3's `InUseRecorder.readMerged(refused: Bool)` and `model.inUse.faults.staleReadsRefused: Int?`, nil until the first call. Nothing calls `readMerged` yet.
+- Produces: `staleReadsRefused` measured, by read and not by row. A row that stood can be an item or a turn. Diagnostics then shows a number by itself.
 
 - [ ] **Step 1: Write the failing reconnect tests**
+
+In `LinkReconnectTests`. Uncompiled:
 
 ```swift
 private func item(_ text: String) -> DisplayItem {
@@ -947,7 +916,7 @@ Expected: FAIL: event 1 is refused as covered by the read at 5, so the wait time
 
 - [ ] **Step 3: Start afresh at the hello**
 
-Where Task 5 sets `appliedSequence` from the hello: `liveRows = LiveRows()`, and every held page's `askedAt` becomes 0. In `startHistory`'s task, a page answered by a client that is no longer `self.client` is held with `askedAt` 0.
+Where Task 5 sets `streamEpoch` and `appliedSequence` from the hello, under the same check: `liveRows = LiveRows()`, and every held page's `askedAt` becomes 0. In `startHistory`'s task, a page answered by a client that is no longer `self.client` is held with `askedAt` 0. `connect()` already clears `heardForSnapshots` for the same reason, earlier, where it sets `self.client`; leave that there.
 
 - [ ] **Step 4: Run to see it pass**
 
@@ -955,7 +924,7 @@ Expected: PASS, both cases.
 
 - [ ] **Step 5: Write the failing count test**
 
-In `RequestAnswerTests`:
+In `RequestAnswerTests`. The refused read must be out while the newer one is shown: a coordinator's positions only rise, so one asked for later is never the older. Uncompiled:
 
 ```swift
 /// Reads, not rows: one refused whole is one, and one in which any number of newer rows stood is one.
@@ -964,27 +933,55 @@ In `RequestAnswerTests`:
   let model = try await opened(transport, items: [tool(ended: false)])
   let old = ThreadRead.Result(thread: thread, turns: [running], items: [tool(ended: false)], requests: [])
   let new = ThreadRead.Result(thread: thread, turns: [ended], items: [tool(ended: true)], requests: [])
-  transport.emit(try itemEvent(.toolCompleted, tool(ended: true)))
-  transport.emit(PhoneFixture.turnEvent(.turnFinished, ended))
-  try await waitUntil("both ends") { model.activeTurns["th"] == nil && model.appliedSequence == 2 }
   // The open merged one read and refused nothing: measured, and 0.
   #expect(model.inUse.faults.staleReadsRefused == 0)
-  // Taken, with two newer rows kept; taken whole; refused whole.
-  transport.script(.threadReconcile, [try placed(old, 0), try placed(new, 2), try placed(old, 1)])
+  func reconcile() -> Task<Void, Never> { Task { await model.reconcileThread(id: "th") } }
+
+  // Taken, with two newer rows kept: an item and a turn.
+  transport.script(.threadReconcile, [.hold])
+  let first = reconcile()
+  try await waitUntil("the first is out") { transport.heldCount(.threadReconcile) == 1 }
+  transport.emit(try itemEvent(.toolCompleted, tool(ended: true)))  // 1
+  transport.emit(PhoneFixture.turnEvent(.turnFinished, ended))  // 2
+  try await waitUntil("both ends") {
+    model.activeTurns["th"] == nil && model.detail?.items == [tool(ended: true)]
+  }
+  #expect(transport.release(.threadReconcile, with: try placed(old, 0)))
+  await first.value
+  #expect(model.detail?.items == [tool(ended: true)] && model.detail?.turns == [ended])
+  #expect(model.inUse.faults.staleReadsRefused == 1)
+
+  // Taken whole.
+  transport.script(.threadReconcile, [try placed(new, 2), .hold, .hold])
   await model.reconcileThread(id: "th")
   #expect(model.inUse.faults.staleReadsRefused == 1)
-  await model.reconcileThread(id: "th")
+
+  // Refused whole: a newer read is shown while it is out.
+  let older = reconcile()
+  try await waitUntil("the older is out") { transport.heldCount(.threadReconcile) == 1 }
+  let newer = reconcile()
+  try await waitUntil("the newer is out") { transport.heldCount(.threadReconcile) == 2 }
+  #expect(transport.release(.threadReconcile, with: try placed(new, 3), newest: true))
+  await newer.value
   #expect(model.inUse.faults.staleReadsRefused == 1)
-  await model.reconcileThread(id: "th")
+  #expect(transport.release(.threadReconcile, with: try placed(old, 2)))
+  await older.value
+  #expect(model.detail?.items == [tool(ended: true)] && model.detail?.turns == [ended])
   #expect(model.inUse.faults.staleReadsRefused == 2)
   await model.disconnect()
 }
 ```
 
-- [ ] **Step 6: Run to see it fail, then count in `adopt`**
+- [ ] **Step 6: Run to see it fail, then count in `upToDate(_:asked:)`**
 
 Run: `./Scripts/test-swift.sh --filter 'aStaleReadIsCountedOnce|InUse'`
-Expected: FAIL, the count is nil. Then, in `WorkspaceModel.adopt` only, call `inUse.readMerged(refused:)` once for each read of the selected thread: true when `LiveRows.adopt` answers nil or `keptNewer`, else false. Make no second counter. Run again: PASS.
+Expected: FAIL, the count is nil. Then, at the end of `upToDate(_:asked:)` and nowhere else, past the guard for the selected thread, call `inUse.readMerged(refused:)` once. It is true when any of these holds, else false:
+
+- the read gave way to `shown`;
+- the turns loop put in a turn that the read lacks or holds differently (a heard turn equal to the read's is not one);
+- `LiveRows.adopt` answered nil, or `keptNewer`.
+
+Make no second counter. `inUse.readLanded(mark)` stays in the three paths, so a `reconcileThread` answer or a refresh that is merged while the thread's detail is not on screen yet counts here and not in `reads`. That is rare and accepted; the decision says so, and `Faults`' comment on `staleReadsRefused` gets half a line for it. Run again: PASS, `InUseCountTests` unchanged included.
 
 - [ ] **Step 7: Lint and commit**
 
@@ -998,22 +995,24 @@ git commit -m "Start the numbers again on a new link, and count stale reads"
 ### Task 7: Decision, layout notes and the gate
 
 **Files:**
-- Create: `docs/decisions/D-NNN-reads-carry-their-position.md`, `docs/verification/YYYY-MM-DD-reads-carry-their-position.md`
+- Create: `docs/decisions/D-NNN-items-go-by-when-they-were-heard.md`, `docs/verification/YYYY-MM-DD-items-go-by-when-they-were-heard.md`
 - Modify: `AGENTS.md` (Layout), `docs/milestones.md`
 
 - [ ] **Step 1: Write the decision**
 
 Number it with `Scripts/docs-index.sh --next` when the pull request opens; `D-NNN` until then. It records:
-- the contract, and that the position is sampled before the rows, without waiting for the log;
-- the rule for a read, and the rule for a page, which uses the time of asking since a page's rows come from the Mac's database;
-- the five "Decisions made here" above;
+- the rule for an item against a read, and the rule against a page, which uses the time of asking since a page's rows come from the Mac's database;
+- that turns stay with D-436's rule by `updatedAt`, and why: on the phone a turn's event can come after the synced row that overtook it;
+- the other "Decisions made here" above, as far as a reader of the code needs them;
+- that `staleReadsRefused` (D-437) is measured from now on, what it counts, and the one case in which a read counts there and not in `reads`;
+- **amends D-439's "Not covered"**: an item event that comes after a read which holds it no longer writes its row, and a page now has a place, the time of asking. It amends the same line in **D-441's** known limits;
 - **amends D-426** in one respect: how the phone lays its pages under live items;
-- D-031, D-252, D-253, D-306 and D-308 stand;
-- the known limits, as the spec's A3 lists them.
+- D-031, D-252, D-253, D-306, D-308 and D-436 stand, and so do D-439's position and D-441's hold and `isInSnapshot`. Do not repeat the contract of `position` or how it is sampled: D-439 records both;
+- the known limits, as the spec's A3 lists them. Add one: a thread left and opened again while its first read is out can briefly show an older item, until the second read lands.
 
 - [ ] **Step 2: Update `AGENTS.md` and `docs/milestones.md`**
 
-In Layout, one bullet: `Sources/WorkspaceUI/LiveRows.swift` is the one rule for the open thread's turns and items against a read (`adopt`) and for its live items against pages (`over`), by the sequence each was heard at. Every read path goes through `WorkspaceModel.adopt`, never an assignment. `ThreadRead.Result.position` is taken before the rows, by `EventLog.position` on the Mac and by `MirrorTransport`'s own sequence on the phone. In `docs/milestones.md`: implemented and fixture-tested.
+In Layout, one bullet: `Sources/WorkspaceUI/LiveRows.swift` is the one rule for the open thread's items against a read (`adopt`) and against pages from the Mac (`over`), by the sequence each was heard at. Every read path goes through `upToDate(_:asked:)` (`WorkspaceModel+ThreadReads.swift`), which alone calls `adopt`, and never assigns a read's items itself. Turns are not in it: they go by `updatedAt` (D-436). In `docs/milestones.md`, a row beside "Late answers (D-439)" and "Event gaps (D-441)": implemented and fixture-tested.
 
 `Scripts/ci_scope.py` needs no change: every file is in a directory it already maps.
 
@@ -1026,21 +1025,21 @@ swift format lint --strict --recursive Sources Tests Apps Package.swift
 xcodebuild build -project B4App.xcodeproj -scheme B4App-macOS -destination 'platform=macOS'
 xcodebuild build -project B4App.xcodeproj -scheme B4App-iOS -destination 'generic/platform=iOS Simulator'
 Scripts/docs-index.sh --check
-git diff --stat origin/main -- Hub Tests/Fixtures
+git diff --stat 867cd6bc -- Hub Tests/Fixtures Sources/WorkspaceProtocol Sources/Coordinator Sources/WorkspaceMirror
 ```
 
-Expected: tests and builds pass, lint and the index check are silent, and the last command prints nothing.
+Expected: tests and builds pass, lint and the index check are silent, and the last command prints nothing. (If main is merged into the branch meanwhile, compare with the merge base instead.)
 
 - [ ] **Step 4: Write the gate record and commit**
 
-The record says what was run and its result, which faults Task 1 reproduced and on which paths, and that nothing was timed or used by hand unless it was.
+The record says what was run and its result, which faults Task 1 reproduced and on which paths, whether Task 3's test noticed the position taken after the rows, and that nothing was timed or used by hand unless it was. It says too that the two Mac faults need a read without a position, which neither transport sends today; the page's fault and the covered event do not.
 
 ```bash
 git add AGENTS.md docs
-git commit -m "Record that reads carry their position"
+git commit -m "Record that items go by when they were heard"
 ```
 
 ## Self-review
 
-- **Coverage:** design 1 is Tasks 3 and 4; 2 is Task 2; 3 is Tasks 5 and 6; 4 is held by the Global Constraints and the gate's last command. Every test the spec names has a task. `staleReadsRefused` follows the ruling that it counts reads.
-- **Not covered, by design:** an older `events.snapshot` outside a repair (A2's known limit), text deltas during an open, and the thread row.
+- **Coverage:** design 1 is D-439's, with Task 3's two tests; 2 is Task 2, for items, and D-436's rule for turns; 3 is Tasks 5 and 6; 4 is held by the Global Constraints and the gate's last command. Every test the spec names is here or has its counterpart in D-436 or D-439 (`AttentionModelTests`, `MirrorTransportTests`, `SessionTests`, `EventLogTests`). `staleReadsRefused` follows the ruling that it counts reads.
+- **Not covered, by design:** the connections of an older `events.snapshot` outside a repair (D-441's known limit), text deltas during an open, and a read's thread row against `thread.updated` (D-439's "Not covered").

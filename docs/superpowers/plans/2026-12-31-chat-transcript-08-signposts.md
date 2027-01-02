@@ -174,7 +174,7 @@ private func files(naming words: [String]) throws -> Set<String> {
 
 **Interfaces:**
 - Consumes: Task 1's `begin`, `event`, `Interval.end`, `Probe`. Test helpers at HEAD: `ScriptedTransport` (`script`, `heldCount`, `release`, `setRead`, `recorded`), `Phone.macModel(_:threads:connections:)`, `PhoneFixture.thread(_:owner:)`, `CardFixture` (`working`, `turn`, `ended`, `numbered`), `waitUntil`, `AdapterEvent.threadUpdated`.
-- From earlier steps, to live beside and not to change: A3's `LiveRows.adopt` in both reads and its optional `sequence:` on `apply`; A2's held events. An event A3 finds covered by a read still reaches `applyToDetail`, so it is still marked.
+- From earlier steps, to live beside and not to change: A3's `upToDate(_:asked:)` in both reads, and the `at:` and `inSnapshot:` of `apply`; A2's held events. An event A3 finds covered by a read still reaches `applyToDetail`, so it is still marked.
 - Produces: the marks `open`, `read`, `apply`, `turn-ended`.
 
 - [ ] **Step 1: Write the failing tests.** Helpers in the suite:

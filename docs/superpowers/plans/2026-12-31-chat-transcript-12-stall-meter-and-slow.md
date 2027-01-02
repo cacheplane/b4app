@@ -550,7 +550,7 @@ Expected: does not compile, "has no member 'isOpening'".
 | `openThread`, its call of `loadDetail` (1563) | pass `span: span` |
 | `loadDetail`, once `read` has its value, prepared or answered | `inUse.openReached(.read, span)` |
 | `loadDetail`, once `draft` has its value | `inUse.openReached(.draftRead, span)` |
-| `loadDetail`, right after the detail is published (`detail = next` at 1695; step 6 may set it through `adopt`) | `inUse.openPublished(span, items: next.items.count, prepared: ready != nil)` |
+| `loadDetail`, right after the detail is published (`detail = next` at 1695; step 6 takes its rows from `upToDate(_:asked:)`) | `inUse.openPublished(span, items: next.items.count, prepared: ready != nil)` |
 
 `openLeft` does nothing once the detail was published: the record then ends when it settles. An open refused by the first guard starts no record. A thread that is gone (`not_found`) drops the selection, so its record reads `superseded`, not `failed`; neither is counted in the words.
 
