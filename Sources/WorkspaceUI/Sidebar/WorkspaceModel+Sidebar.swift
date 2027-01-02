@@ -2,10 +2,7 @@ import Foundation
 import WorkspaceProtocol
 
 /// TEMPORARY (the stall meter's control): the rows and cards tapped, and how many of the taps were held.
-@MainActor enum StallControlCount {
-  static var taps = 0
-  static var held = 0
-}
+var stallControl = (taps: 0, held: 0)
 
 extension WorkspaceModel {
   /// What the sidebar draws: the threads under the connection filter, arranged by the view
@@ -130,10 +127,10 @@ extension WorkspaceModel {
     // TEMPORARY (the stall meter's control): before the `Task`, so that it holds the tap itself, from the
     // sixth tap on. The first five are what opening a thread costs by itself.
     if ProcessInfo.processInfo.environment["LAYOUT_STALL_CONTROL"] == "1" {
-      StallControlCount.taps += 1
-      if StallControlCount.taps > 5 {
+      stallControl.taps += 1
+      if stallControl.taps > 5 {
         usleep(100_000)
-        StallControlCount.held += 1
+        stallControl.held += 1
       }
     }
     Task {
