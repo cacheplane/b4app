@@ -407,6 +407,22 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
+  /// The send that made the turn may have ended, and then only the turn itself says that this one joined it.
+  /// An `ended` here beside that send's own would say how long after it the owner sent this one.
+  @Test func aRelayedSendFoundInAnothersTurnHasJoinedIt() async throws {
+    let (model, _) = try await sendUnanswered(PhoneFixture.transport()) { _ in
+      PhoneFixture.lookup(.found, PhoneFixture.turn("turn-9", operationId: "another send"))
+    }
+    try await waitUntil("found") { model.pendingSends["t1"]?.state == .accepted(turnId: "turn-9") }
+    model.apply(
+      PhoneFixture.turnEvent(
+        .turnFinished, PhoneFixture.turn("turn-9", operationId: "another send", status: .terminal)))
+    let turn = try #require(turns(model).first)
+    #expect(turns(model).count == 1 && turn.joined && turn.ended == nil)
+    #expect(turn.accepted == 30_000_000 && turn.outcome == .completed)
+    await model.disconnect()
+  }
+
   @Test func aSendThatDidNotReachIsNoTurn() async throws {
     let (model, sent) = try await sendUnanswered(PhoneFixture.transport()) { _ in PhoneFixture.lookup(.none) }
     try await waitUntil("did not reach") { model.pendingSends["t1"]?.state == .didNotReach }
@@ -549,8 +565,8 @@ import WorkspaceProtocol
   }
 
   /// A send that joined shares its turn with the one that made it, and has none of its times: two of one
-  /// event would say how long after the first the owner sent the second. The third was found by a lookup,
-  /// which does not say that it joined.
+  /// event would say how long after the first the owner sent the second. Of the third the recorder is not told
+  /// that it joined.
   @Test func sendsOfOneTurnAllEnd() throws {
     let recorder = bareRecorder()
     for (key, joined) in [("s1", false), ("s2", true), ("s3", false)] {

@@ -590,10 +590,13 @@ extension WorkspaceModel {
     }
   }
 
-  /// The Mac has the turn: clear the composer when it still holds what was sent.
-  private func accept(threadId: String, id: String, as state: SendState, turnId: String) {
+  /// The Mac has the turn: clear the composer when it still holds what was sent. `joined`: another send, or
+  /// the runtime, made the turn. One that an item settled, or whose reply named an item, says so by that.
+  private func accept(
+    threadId: String, id: String, as state: SendState, turnId: String, joined: Bool = false
+  ) {
     guard var send = pendingSends[threadId], send.id == id else { return }
-    inUse.sendAccepted(id, turnId: turnId, joined: send.itemId != nil)
+    inUse.sendAccepted(id, turnId: turnId, joined: joined || send.itemId != nil)
     send.state = state
     send.retryable = false
     pendingSends[threadId] = send
@@ -737,7 +740,9 @@ extension WorkspaceModel {
     switch found?.state {
     case .found? where found?.turn != nil:
       let turnId = found?.turn?.id ?? ""
-      accept(threadId: threadId, id: id, as: .accepted(turnId: turnId), turnId: turnId)
+      accept(
+        threadId: threadId, id: id, as: .accepted(turnId: turnId), turnId: turnId,
+        joined: found?.turn?.operationId != id)
       return
     case .none?:
       send.state = .didNotReach

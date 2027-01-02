@@ -165,7 +165,7 @@ extension InUseRecorder {
     var turn = runningTurns[index]
     turn.turnId = turnId
     turn.sent.accepted = Self.microseconds(elapsed() - turn.pressed)
-    // A lookup finds the turn and does not say that the message joined it.
+    // An earlier send with this turn says so too, should the caller not know that the message joined it.
     turn.sent.joined =
       joined || runningTurns[..<index].contains { $0.threadId == turn.threadId && $0.turnId == turnId }
     let heard = turn.heard[turnId]
