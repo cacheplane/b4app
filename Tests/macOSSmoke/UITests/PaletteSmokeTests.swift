@@ -179,9 +179,9 @@ final class PaletteSmokeTests: XCTestCase {
     try clear(composer, app)
     app.typeText("/")
     try requireElement(completions, in: app)
-    try await wait("this thread's commands") { slashRows.count == 8 }
-    XCTAssertTrue(slashRows.element(boundBy: 6).label.hasPrefix("/review"))
-    XCTAssertTrue(slashRows.element(boundBy: 7).label.hasPrefix("/compact"))
+    try await wait("this thread's commands") { slashRows.count == 9 }
+    XCTAssertTrue(slashRows.element(boundBy: 7).label.hasPrefix("/review"))
+    XCTAssertTrue(slashRows.element(boundBy: 8).label.hasPrefix("/compact"))
     snap(app, "slash")
     app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [])
     try await wait("the second command to be selected") { slashRows.element(boundBy: 1).isSelected }
@@ -213,7 +213,7 @@ final class PaletteSmokeTests: XCTestCase {
     }
     snap(app, "slash-values")
     app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
-    try await wait("the commands again") { composer.value as? String == "/" && slashRows.count == 8 }
+    try await wait("the commands again") { composer.value as? String == "/" && slashRows.count == 9 }
     app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
     XCTAssertTrue(completions.disappears(within: 5))
     XCTAssertEqual(composer.value as? String, "/")
@@ -225,7 +225,7 @@ final class PaletteSmokeTests: XCTestCase {
     // A row answers the pointer too: clicking `/pin` runs it (the thread was pinned above) and clears the token.
     try clear(composer, app)
     app.typeText("/")
-    try await wait("this thread's commands") { slashRows.count == 8 }
+    try await wait("this thread's commands") { slashRows.count == 9 }
     // By position: the pointer lands where the row is drawn, whatever accessibility makes of the list.
     slashRows.element(boundBy: 2).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
     try await wait("the thread to be unpinned") {

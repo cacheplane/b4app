@@ -17,6 +17,7 @@ public nonisolated struct CommandID: RawRepresentable, Hashable, Sendable {
   public static let newThread = CommandID("workspace.newThread")
   public static let showArchived = CommandID("workspace.showArchived")
   public static let useAsMessage = CommandID("workspace.useAsMessage")
+  public static let feltSlow = CommandID("workspace.feltSlow")
   public static let openSettings = CommandID("settings.open")
   public static let environmentNewThread = CommandID("environment.newThread")
   public static let connectionOpen = CommandID("connection.open")
@@ -157,6 +158,8 @@ public enum CommandCatalog {
     CommandDefinition(
       .showArchived, "Show archived threads", symbol: .archive, aliases: ["archive", "hidden"]),
     CommandDefinition(.useAsMessage, "Use as message", symbol: .useAsMessage, aliases: ["send", "ask"]),
+    CommandDefinition(
+      .feltSlow, "That felt slow", symbol: .diagnostics, aliases: ["slow", "lag", "stutter"], slash: "slow"),
     CommandDefinition(.openSettings, "Settings", symbol: .settings, aliases: ["settings", "preferences"]),
     CommandDefinition(.environmentNewThread, "New thread here", symbol: .folder, aliases: ["environment"]),
     CommandDefinition(
@@ -246,8 +249,9 @@ extension WorkspaceModel {
     switch target {
     case .workspace:
       #if os(macOS)
-        return [.newThread, .importSession, .showArchived]
+        return [.newThread, .importSession, .showArchived, .feltSlow]
       #else
+        // The phone says that it felt slow by `/slow`, or in Diagnostics.
         return [.newThread]
       #endif
     case .settings: return [.openSettings]
@@ -289,7 +293,7 @@ extension WorkspaceModel {
 
   /// The commands the composer's `/` offers for a target.
   public func slashCommands(for target: CommandTarget) -> [CommandID] {
-    let offered = (commands(for: target) + (target == .draft ? [] : [.newThread]))
+    let offered = (commands(for: target) + (target == .draft ? [] : [.newThread, .feltSlow]))
       .filter { CommandCatalog.definition($0).slash != nil }
     // Settings first: they are what a slash is most often typed for.
     return offered.filter { CommandCatalog.definition($0).argument == .choice }
@@ -440,7 +444,8 @@ extension WorkspaceModel {
       #endif
     }
     switch id {
-    case .find, .commands, .openSettings, .connectionOpen, .threadOpen, .showArchived,
+    // Keeping the last minute needs no link: it matters most when the link is broken.
+    case .find, .commands, .openSettings, .connectionOpen, .threadOpen, .showArchived, .feltSlow,
       .threadBackground, .draftEnvironment, .draftChooseFolder, .draftRuntime, .draftPermission:
       return .available
     case .newThread, .threadNewWithRuntime:
@@ -633,6 +638,9 @@ extension WorkspaceModel {
     }
     if let reason = availability(of: id, target: target, text: argument).reason { return .failed(reason) }
     switch (id, target) {
+    case (.feltSlow, _):
+      inUse.keepMoment()
+      return .completed("Kept the last minute on this device.")
     case (.find, _):
       presentPalette(.find)
       return .completed("Find")

@@ -163,7 +163,7 @@ final class SlashController {
     for id in workspace.slashCommands(for: target) {
       let definition = CommandCatalog.definition(id)
       guard let name = definition.slash else { continue }
-      let commandTarget: CommandTarget = id == .newThread ? .workspace : target
+      let commandTarget = self.commandTarget(id)
       let availability = workspace.availability(of: id, target: commandTarget)
       var item = Item(
         id: id.rawValue, command: "/\(name)",
@@ -182,6 +182,11 @@ final class SlashController {
       }
     }
     return named + aliased + runtimeItems
+  }
+
+  /// What a listed command acts on: the workspace for its own commands, else the thread or the draft.
+  private func commandTarget(_ id: CommandID) -> CommandTarget {
+    id == .newThread || id == .feltSlow ? .workspace : target
   }
 
   /// The heading a target's commands are listed under, as the palette names them.
@@ -309,7 +314,7 @@ final class SlashController {
         failure = nil
         return .text("")
       }
-      return await run(id, target: id == .newThread ? .workspace : target, argument: nil).map(Pick.text)
+      return await run(id, target: commandTarget(id), argument: nil).map(Pick.text)
     case .choice(let value):
       guard case .choices(let id) = state else { return nil }
       return await run(id, target: target, argument: value).map(Pick.text)
