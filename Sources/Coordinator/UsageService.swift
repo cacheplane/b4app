@@ -127,6 +127,21 @@ extension SessionService {
     for connection in missing { _ = inspectInBackground(connection) }
   }
 
+  /// Coordinator start: a sign-in reports back only to the coordinator that started it, so one that is still
+  /// open in the store never will. How it ended is asked in the background, and until then nothing says that
+  /// one is in progress.
+  func checkOpenSignIns() {
+    let open =
+      (try? db.listConnections(includeDisabled: false))?.filter {
+        ($0.kind == .codex || $0.kind == .claude) && $0.authStatus == .authenticating
+      }
+      ?? []
+    for connection in open {
+      _ = try? db.updateConnection(id: connection.id) { $0.authStatus = .unknown }
+      _ = inspectInBackground(connection)
+    }
+  }
+
   /// A session reported what it can run (`commands.changed`). Stored when it names a command the
   /// connection's list does not have (`RuntimeCommand.replacement`), and announced with the connection.
   func storeCommands(_ event: AdapterEvent) async throws {
@@ -147,34 +162,42 @@ extension SessionService {
   /// Inspect, retrying while the runtime is unreachable (offline, or `endpoint_unavailable`), after each
   /// of `checkRetryDelays`. Each try is announced on `connection.changed` with its attempt number, so a
   /// card can show "try 2 of 3". A missing executable, a sign-in state, or an incompatible route is an
-  /// answer, not a blip, and is never retried.
+  /// answer, not a blip, and is never retried. What is said of the connection meanwhile is what is stored by
+  /// then: a sign-in can complete while it is checked. Returns the answer, and the sign-in that was stored as
+  /// its try began.
   func inspectRetrying(
     _ connection: Connection, adapter: any AgentAdapter
-  ) async throws -> ConnectionInspection {
+  ) async throws -> (answer: ConnectionInspection, signIn: AuthStatus) {
     let delays = context.checkRetryDelays
     let attempts = delays.count + 1
     var attempt = 1
     do {
       while true {
+        let signIn = stored(connection).authStatus
         await context.eventLog.publish(
           AdapterEvent.connectionChanged(
-            connectionId: connection.id, status: .connecting, authStatus: connection.authStatus,
+            connectionId: connection.id, status: .connecting, authStatus: signIn,
             transport: .disconnected, message: "Checking…", attempt: attempt, attempts: attempts))
         let inspection = try await adapter.inspectConnection()
         let unreachable = inspection.status == .offline || inspection.error?.code == .endpointUnavailable
-        guard unreachable, attempt < attempts else { return inspection }
+        guard unreachable, attempt < attempts else { return (inspection, signIn) }
         try await Task.sleep(for: delays[attempt - 1])
         attempt += 1
       }
     } catch {
       // A check that ends early (the runtime threw, or the wait was cancelled) still closes, so no card
-      // is left spinning: the connection goes back to what was stored.
+      // is left spinning: the connection goes back to what is stored.
+      let stored = stored(connection)
       await context.eventLog.publish(
         AdapterEvent.connectionChanged(
-          connectionId: connection.id, status: connection.status, authStatus: connection.authStatus,
+          connectionId: connection.id, status: stored.status, authStatus: stored.authStatus,
           transport: .disconnected, message: WorkspaceError.from(error).message))
       throw error
     }
+  }
+
+  private func stored(_ connection: Connection) -> Connection {
+    (try? db.connection(id: connection.id)) ?? connection
   }
 
   /// A check the caller does not wait for: it answers with the stored connection at once and reports
