@@ -48,6 +48,8 @@ import WorkspaceProtocol
   /// Told, as a turn ends, how many characters were still to show when the end shows them at once:
   /// once for the turn, all its streams together, and not at all when none were.
   @ObservationIgnored var onEndBurst: (@MainActor (Int) -> Void)?
+  /// Told of every reveal of any stream, as `revision` is raised.
+  @ObservationIgnored var onShown: (@MainActor () -> Void)?
 
   public convenience init() { self.init(documents: SettledDocuments()) }
 
@@ -106,7 +108,11 @@ import WorkspaceProtocol
     previous?.discard()
     let stream = MessageStream(
       pacing: pacing, ticker: makeTicker(), revealedPrefix: previous?.shown ?? "")
-    stream.onReveal = { [weak self] in self?.revision += 1 }
+    stream.onReveal = { [weak self] in
+      guard let self else { return }
+      self.revision += 1
+      self.onShown?()
+    }
     streams[nativeItemId] = stream
     stream.append(delta)
   }

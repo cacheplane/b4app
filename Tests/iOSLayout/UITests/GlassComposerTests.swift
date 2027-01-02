@@ -516,7 +516,7 @@ final class GlassComposerTests: XCTestCase {
   /// stays below the navigation bar, every command can be scrolled wholly into it, and the
   /// first can be tapped after the last has been.
   @MainActor func testALongSlashListScrollsInTheRoomOverTheField() {
-    for (name, screen, own) in [("new-thread", "model-picker", 3), ("thread", "detail", 6)] {
+    for (name, screen, own) in [("new-thread", "model-picker", 3), ("thread", "detail", 7)] {
       let app = launch(screen, extra: ["LAYOUT_WIDTH": "375", "LAYOUT_COMMANDS": "12"])
       if screen == "detail" { writeInThread(app, name) } else { newThread(app) }
       let card = typeSlash(app, name)
@@ -669,7 +669,7 @@ final class GlassComposerTests: XCTestCase {
     openThread(app)
     let whole = typeSlash(app, "thread-ax5")
     XCTAssertLessThanOrEqual(whole.maxY, editor(app).frame.minY, "Over a thread's field")
-    let first = checkStackedRows(app, whole, room: slashRoom(app, whole), count: 6 + 2, "In a thread")[0]
+    let first = checkStackedRows(app, whole, room: slashRoom(app, whole), count: 7 + 2, "In a thread")[0]
     XCTAssertGreaterThanOrEqual(
       first.frame.minY, app.navigationBars.firstMatch.frame.maxY - 0.5, "The first row under the bar")
     XCTAssertTrue(hittable(slashRow(app, first.label)), "The first can be tapped")

@@ -450,6 +450,7 @@ extension WorkspaceModel {
       id: UUID().uuidString.lowercased(), threadId: threadId, text: text, tappedAt: now(),
       allowRestart: allowRestart)
     pendingSends[threadId] = send
+    inUse.sendPressed(send.id, threadId: threadId, kind: connection(id: thread.connectionId)?.kind)
     countOwnSend(in: threadId)
     await attempt(threadId: threadId, id: send.id)
   }
@@ -511,6 +512,7 @@ extension WorkspaceModel {
     let send = PendingSend(
       id: UUID().uuidString.lowercased(), threadId: threadId, text: text, tappedAt: now(), start: params)
     pendingSends[threadId] = send
+    inUse.sendPressed(send.id, threadId: threadId, kind: connection.kind)
     await attempt(threadId: threadId, id: send.id)
     let settled = pendingSends[threadId]
     if settled?.state.turnId != nil, threads.contains(where: { $0.id == threadId }) {
@@ -575,6 +577,8 @@ extension WorkspaceModel {
     current.state = state
     current.retryable = retryable
     pendingSends[threadId] = current
+    // One not confirmed stays timed: a lookup can still find its turn.
+    if case .refused = state { inUse.sendRefused(id) }
     if state == .notConfirmed {
       // Its item may already be in the transcript, having arrived while the reply was awaited (when
       // items settle nothing): it settles the send now, since no event will bring it again.
@@ -586,9 +590,13 @@ extension WorkspaceModel {
     }
   }
 
-  /// The Mac has the turn: clear the composer when it still holds what was sent.
-  private func accept(threadId: String, id: String, as state: SendState, turnId: String) {
+  /// The Mac has the turn: clear the composer when it still holds what was sent. `joined`: another send, or
+  /// the runtime, made the turn. One that an item settled, or whose reply named an item, says so by that.
+  private func accept(
+    threadId: String, id: String, as state: SendState, turnId: String, joined: Bool = false
+  ) {
     guard var send = pendingSends[threadId], send.id == id else { return }
+    inUse.sendAccepted(id, turnId: turnId, joined: joined || send.itemId != nil)
     send.state = state
     send.retryable = false
     pendingSends[threadId] = send
@@ -732,11 +740,14 @@ extension WorkspaceModel {
     switch found?.state {
     case .found? where found?.turn != nil:
       let turnId = found?.turn?.id ?? ""
-      accept(threadId: threadId, id: id, as: .accepted(turnId: turnId), turnId: turnId)
+      accept(
+        threadId: threadId, id: id, as: .accepted(turnId: turnId), turnId: turnId,
+        joined: found?.turn?.operationId != id)
       return
     case .none?:
       send.state = .didNotReach
       send.retryable = false
+      inUse.sendRefused(id)
     case .inFlight?:
       // Still running on the Mac: ask again in 5 s.
       send.unansweredLookups = 0
@@ -759,6 +770,8 @@ extension WorkspaceModel {
     sendTimer = nil
     phaseTimer?.cancel()
     phaseTimer = nil
+    // No answer can come to one that is not accepted.
+    for send in pendingSends.values where send.state.turnId == nil { inUse.sendRefused(send.id) }
     pendingSends = [:]
     stopStates = [:]
     answerStates = [:]

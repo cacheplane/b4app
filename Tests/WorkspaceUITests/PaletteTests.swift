@@ -579,7 +579,8 @@ struct SelectionMotionTests {
     slash.textChanged(from: "", to: "/")
     #expect(slash.isShowing)
     #expect(
-      slash.items.compactMap(\.command) == ["/model", "/permissions", "/pin", "/archive", "/unread", "/new"])
+      slash.items.compactMap(\.command)
+        == ["/model", "/permissions", "/pin", "/archive", "/unread", "/new", "/slow"])
     slash.textChanged(from: "/", to: "/pe")
     #expect(slash.items.compactMap(\.command) == ["/permissions"])
     #expect(slash.selected?.primary == "Choose permissions")
@@ -848,6 +849,53 @@ struct SelectionMotionTests {
     await model.disconnect()
   }
 
+  // MARK: "That felt slow"
+
+  @Test func slowKeepsOneMomentAndSendsNothing() async throws {
+    // One quiet thread: a card's brief, read in the background, would land in the log below.
+    let (model, transport) = try await connected(threads: [fixtureThreads[0]])
+    let slash = SlashController(workspace: model, target: .thread("quiet"))
+    slash.textChanged(from: "", to: "/")
+    slash.textChanged(from: "/", to: "/slow")
+    #expect(slash.items.compactMap(\.command) == ["/slow"])
+    #expect(slash.selected?.title == "That felt slow")
+    let sent = transport.methods()
+    #expect(await slash.choose() == .text(""))
+    #expect(slash.state == .closed && slash.failure == nil)
+    #expect(model.inUse.report().felt.count == 1)
+    #expect(transport.methods() == sent)
+    #expect(
+      await model.run(.feltSlow, target: .workspace) == .completed("Kept the last minute on this device."))
+    #expect(model.inUse.report().felt.count == 2)
+    await model.disconnect()
+  }
+
+  /// It matters most when the link is broken.
+  @Test func slowWorksWithoutACoordinator() async throws {
+    let model = WorkspaceModel(transportProvider: { throw CancellationError() })
+    try #require(model.link != .ready)
+    guard case .completed = await model.run(.feltSlow, target: .workspace) else {
+      Issue.record("the command was refused")
+      return
+    }
+    #expect(model.inUse.report().felt.count == 1)
+  }
+
+  @Test func slowIsOfferedWhereNewIs() async throws {
+    let (model, _) = try await connected()
+    #expect(model.slashCommands(for: .thread("quiet")).suffix(2) == [.newThread, .feltSlow])
+    #expect(!model.slashCommands(for: .draft).contains(.feltSlow))
+    for target in [CommandTarget.workspace, .draft, .thread("quiet")] {
+      let offered = model.slashCommands(for: target)
+      #expect(Set(offered).count == offered.count, "\(target)")
+    }
+    #if os(macOS)
+      #expect(model.commands(for: .workspace).last == .feltSlow)
+    #endif
+    #expect(CommandCatalog.definition(.feltSlow).shortcut == nil)
+    await model.disconnect()
+  }
+
   // MARK: Runtime commands
 
   private static let reported = [
@@ -866,7 +914,7 @@ struct SelectionMotionTests {
     slash.textChanged(from: "", to: "/")
     #expect(
       slash.items.compactMap(\.command) == [
-        "/model", "/permissions", "/pin", "/archive", "/unread", "/new", "/context", "/compact",
+        "/model", "/permissions", "/pin", "/archive", "/unread", "/new", "/slow", "/context", "/compact",
         "/superpowers:brainstorming",
       ])
     // A name that starts with the token, then a plugin's command by its own name or its alias.

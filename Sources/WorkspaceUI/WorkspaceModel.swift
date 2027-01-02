@@ -517,6 +517,23 @@ public final class WorkspaceModel {
   }
   /// What goes wrong while the app is used, counted and kept in `preferences`.
   public let inUse: InUseRecorder
+
+  /// Measures from now how long the main thread is held. Each app calls it once, and a test's model never
+  /// does, since other tests' work would land in it. The context is read at every wait of the main loop.
+  public func startStallMeter() {
+    inUse.startMeter { [weak self] in self?.stallContext ?? StallContext(phase: .other, size: .upTo12) }
+  }
+
+  /// What a stall that ends now is filed under.
+  var stallContext: StallContext {
+    let turn = selectedThreadId.flatMap { activeTurns[$0] }
+    return StallContext(
+      phase: StallPhase.of(
+        isOpening: inUse.isOpening, isStreaming: turn?.status == .running,
+        sinceTurnEnded: inUse.sinceTurnEnded),
+      size: SizeBand.of(detail?.items.count ?? 0))
+  }
+
   /// Set after `connection.login`; the view opens it in the system browser and clears it.
   public var pendingLoginURL: URL?
 
@@ -836,6 +853,10 @@ public final class WorkspaceModel {
     inUse = InUseRecorder(preferences: preferences)
     self.streams = streams
     streams.onEndBurst = { [inUse] in inUse.endBurst(characters: $0) }
+    streams.onShown = { [weak self] in
+      guard let self else { return }
+      self.inUse.textShown(threadId: self.detail?.thread.id)
+    }
   }
 
   /// Unarchived threads under the connection filter: approve, reply, failed, finished, working, and
@@ -1308,6 +1329,8 @@ public final class WorkspaceModel {
     threads = snapshot.threads
     // A thread deleted while its event could not be heard is only missing here.
     streams.documents.keepOnly(threadIds: listedThreadIds)
+    // One still being started may not be listed yet.
+    inUse.turnsKept(of: listedThreadIds.union(pendingSends.keys))
     pendingRequestTargets = pendingRequestTargets.filter { listedThreadIds.contains($0.value.threadId) }
     // A filter cleared with its connection was rebased on the threads from before this snapshot.
     if arrivalsAwaitSnapshot || connectionFilter != filterBefore {
@@ -1591,6 +1614,8 @@ public final class WorkspaceModel {
         && (whilePresented?() ?? true) && !deletedThreadIds.contains(id)
     }
     guard current() else { return false }
+    let span = inUse.openPressed(threadId: id)
+    defer { inUse.openLeft(span, superseded: selectedThreadId != id) }
     // On a retry the selection already moved after a successful draft write,
     // but the previous detail can still be on screen until the read succeeds.
     if let currentDetail = detail, currentDetail.thread.id != id,
@@ -1606,6 +1631,7 @@ public final class WorkspaceModel {
         await saveDraft(threadId: currentDetail.thread.id)
       }
       guard current(), ticket == navigationGeneration else { return false }
+      inUse.openReached(.draftSaved, span)
     }
     guard !landing || tabDestination == id else { return false }
     var prepared: PreparedThread?
@@ -1621,7 +1647,8 @@ public final class WorkspaceModel {
     selectedThreadId = id
     let opening = navigationGeneration
     unreadHold.remove(id)
-    let loaded = await loadDetail(id: id, whilePresented: whilePresented, prepared: prepared)
+    let loaded = await loadDetail(
+      id: id, whilePresented: whilePresented, prepared: prepared, span: span)
     guard loaded, current(), opening == navigationGeneration, selectedThreadId == id,
       whilePresented == nil || detail?.thread.id == id
     else { return false }
@@ -1680,8 +1707,10 @@ public final class WorkspaceModel {
     noteThreadList()
   }
 
+  /// `span` is the open this read is for, nil when it refreshes the open thread.
   @discardableResult private func loadDetail(
-    id: String, whilePresented: (() -> Bool)? = nil, prepared: PreparedThread? = nil
+    id: String, whilePresented: (() -> Bool)? = nil, prepared: PreparedThread? = nil,
+    span: InUseRecorder.OpenMark? = nil
   ) async -> Bool {
     guard let client else { return true }
     let openInterval = TranscriptSignposts.begin("open")
@@ -1713,6 +1742,7 @@ public final class WorkspaceModel {
           ThreadRead.self, ThreadRead.Params(threadId: id), options: RequestOptions(timeout: .seconds(60)))
         readInterval.end(read.items.count)
       }
+      inUse.openReached(.read, span)
       guard currentRead() else { return true }
       // Deleted while this read was out (a refresh can start just before a delete): stay closed.
       guard !deletedThreadIds.contains(id), read.thread.id == id, read.thread.userDeletedAt == nil else {
@@ -1736,6 +1766,7 @@ public final class WorkspaceModel {
           failed = answer == nil
           draft = answer?.draft
         }
+        inUse.openReached(.draftRead, span)
         guard currentRead(), !deletedThreadIds.contains(id) else { return true }
         // Another load of this thread can have opened it during the read: the composer's text stays.
         let opened = detail?.thread.id == id
@@ -1766,6 +1797,7 @@ public final class WorkspaceModel {
       inUse.readLanded(mark)
       detail = next
       openInterval.end(next.items.count)
+      inUse.openPublished(span, items: next.items.count, prepared: ready != nil)
       followHistory(read.history, retrying: true)
       if let before { readHistoryIfATurnEnded(since: before) }
       if draftReadsOwed.contains(id) { reloadRemoteDraftIfIdle(threadId: id) }
@@ -2195,6 +2227,7 @@ public final class WorkspaceModel {
     // Before the list changes: a pending send keeps its thread's tab (`syncTabs`), so cleared later the
     // shown tab would not give way to its neighbour.
     pendingSends[threadId] = nil
+    inUse.turnsForgotten(of: threadId)
     threads.removeAll { $0.id == threadId }
     noteThreadList()
     activeTurns[threadId] = nil
@@ -2399,18 +2432,25 @@ public final class WorkspaceModel {
     }
     let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return }
+    let span = UUID().uuidString
+    inUse.sendPressed(
+      span, threadId: detail.thread.id, kind: connection(id: detail.thread.connectionId)?.kind)
     let generation = accountGeneration
     composerText = ""
     countOwnSend(in: detail.thread.id)
     sendingThreadId = detail.thread.id
     defer { if sendingThreadId == detail.thread.id { sendingThreadId = nil } }
-    let sent: Turn? = await perform {
+    let sent: TurnSend.Result? = await perform {
       try await $0.request(
         TurnSend.self,
         TurnSend.Params(
           threadId: detail.thread.id, text: text, allowRestart: allowRestart ? true : nil),
-        options: Self.mutation(timeout: .seconds(90))
-      ).turn
+        options: Self.mutation(timeout: .seconds(90)))
+    }
+    if let sent {
+      inUse.sendAccepted(span, turnId: sent.turn.id, joined: sent.itemId != nil)
+    } else {
+      inUse.sendRefused(span)
     }
     // A refusal can already have a terminal turn (for example, a stopped B4 endpoint). Keep the
     // input for deliberate recovery even when no active turn remains; never overwrite newer text.
@@ -2977,6 +3017,11 @@ public final class WorkspaceModel {
     case .messageDelta:
       // The stream is outside `detail`: a token re-evaluates only the row that reads it.
       if let itemId = event.nativeIds["itemId"], let delta = event.payload["delta"]?.stringValue {
+        // Before the append, inside which text that is not paced is shown.
+        if !delta.isEmpty {
+          inUse.deltaHeard(
+            threadId: current.thread.id, turnId: event.turnId, paced: streams.pacing == .paced)
+        }
         streams.append(delta, to: itemId)
       }
       // For cost only: `detail` is unchanged, and not assigning it keeps a token from re-evaluating
@@ -3109,6 +3154,7 @@ public final class WorkspaceModel {
     visibleReadTurnId = nil
     unreadHold = []
     endRelayState()
+    inUse.turnsForgotten()
     isStartingThread = false
     forgetNewThreadDraft()
     connectionFilter = nil

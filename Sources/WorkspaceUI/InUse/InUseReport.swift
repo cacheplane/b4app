@@ -1,7 +1,7 @@
 import Foundation
 
-/// What the app counted while it was used, per build. Kept on this device under `key`, never synced
-/// and never sent.
+/// What the app counted and timed while it was used, per build. Kept on this device under `key`,
+/// never synced and never sent.
 ///
 /// The report is closed: numbers and the names of enums, and one exception, the binary's UUID. No
 /// text, title, path, or id of a thread, turn, item, account or device, nor a hash of one, and no
@@ -13,11 +13,16 @@ nonisolated struct InUseReport: Codable, Equatable, Sendable {
   static let currentSchema = 1
   /// At most one of them a Debug build.
   static let maximumBuilds = 4
+  /// Of opens, and of turns, for each build.
+  static let maximumRecords = 100
+  static let maximumMoments = 10
 
   var schema: Int
   var platform: Platform
   /// Least recently used first.
   var builds: [Build]
+  /// The minutes the owner said felt slow, oldest first.
+  var felt: [SlowMoment] = []
 
   init(platform: Platform = .current) {
     schema = Self.currentSchema
@@ -40,12 +45,21 @@ nonisolated struct InUseReport: Codable, Equatable, Sendable {
     return try? encoder.encode(self)
   }
 
-  /// Adds `faults` to the build's, makes it the newest, and holds the caps: of the Debug builds only
-  /// the newest stays, then the oldest builds go. `day` is kept only for a build seen for the first
-  /// time.
+  /// `add(gathered:to:day:)` with these counts alone.
   mutating func add(_ faults: Faults, to id: BuildIdentity, day: Int) {
+    add(gathered: Gathered(faults: faults), to: id, day: day)
+  }
+
+  /// Adds what was gathered to the build's, makes it the newest, and holds the caps: the oldest
+  /// opens, turns and moments go, of the Debug builds only the newest stays, then the oldest builds
+  /// go. `day` is kept only for a build seen for the first time.
+  mutating func add(gathered: Gathered, to id: BuildIdentity, day: Int) {
     var used = build(id) ?? Build(id: id, firstDay: day, faults: Faults())
-    used.faults.add(faults)
+    used.faults.add(gathered.faults)
+    for stall in gathered.stalls { used.stalls.add(stall) }
+    used.opens = Array((used.opens + gathered.opens).suffix(Self.maximumRecords))
+    used.turns = Array((used.turns + gathered.turns).suffix(Self.maximumRecords))
+    felt = Array((felt + gathered.felt).suffix(Self.maximumMoments))
     builds.removeAll { $0.id == id }
     builds.append(used)
     let newestDebug = builds.last { $0.id.debug }?.id
@@ -87,6 +101,22 @@ nonisolated struct InUseReport: Codable, Equatable, Sendable {
     /// The day it first counted, as yyyymmdd.
     var firstDay: Int
     var faults: Faults
+    /// One for each phase and size seen.
+    var stalls: [StallSummary] = []
+    /// Oldest first, as are the turns.
+    var opens: [OpenRecord] = []
+    var turns: [TurnRecord] = []
+  }
+
+  /// What one build counted and has not yet stored. Never stored itself.
+  nonisolated struct Gathered: Equatable, Sendable {
+    var faults = Faults()
+    var stalls: [StallSummary] = []
+    var opens: [OpenRecord] = []
+    var turns: [TurnRecord] = []
+    var felt: [SlowMoment] = []
+
+    var isEmpty: Bool { self == Gathered() }
   }
 
   /// The text still held back when a turn ended, which the screen then showed at once: how many
@@ -161,6 +191,7 @@ nonisolated extension InUseReport {
     schema = try c.decodeIfPresent(Int.self, forKey: .schema) ?? Self.currentSchema
     platform = try c.decodeIfPresent(Platform.self, forKey: .platform) ?? .current
     builds = try c.decodeIfPresent([Build].self, forKey: .builds) ?? []
+    felt = try c.decodeIfPresent([SlowMoment].self, forKey: .felt) ?? []
   }
 }
 
@@ -170,6 +201,9 @@ nonisolated extension InUseReport.Build {
     id = try c.decodeIfPresent(BuildIdentity.self, forKey: .id) ?? .unknown
     firstDay = try c.decodeIfPresent(Int.self, forKey: .firstDay) ?? 0
     faults = try c.decodeIfPresent(InUseReport.Faults.self, forKey: .faults) ?? .init()
+    stalls = try c.decodeIfPresent([StallSummary].self, forKey: .stalls) ?? []
+    opens = try c.decodeIfPresent([OpenRecord].self, forKey: .opens) ?? []
+    turns = try c.decodeIfPresent([TurnRecord].self, forKey: .turns) ?? []
   }
 }
 

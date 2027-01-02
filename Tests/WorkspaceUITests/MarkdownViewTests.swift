@@ -124,7 +124,22 @@
 
     #if DEBUG
       /// A token reaches only the row that reads its stream: the transcript's grouping is not run again.
-      @Test func aTokenDoesNotRerunTheGrouping() async throws {
+      @Test func aTokenDoesNotRerunTheGrouping() async throws { try await tokensRerunNoGrouping() }
+
+      /// F2's guard: recording what the main thread does draws nothing.
+      @Test func recordingAddsNoProjection() async throws {
+        let recorder = InUseRecorder(preferences: InMemoryPreferences())
+        recorder.startMeter { StallContext(phase: .streaming, size: .upTo200) }
+        defer { recorder.stopMeter() }
+        let port = Self.holdPort()
+        defer { Self.letGo(port) }
+        try await tokensRerunNoGrouping(recording: recorder)
+        #expect(recorder.report().builds.last?.stalls.isEmpty == false, "the meter never ran")
+        #expect(recorder.runningTurns.first?.record.firstShown != nil, "the turn was not timed")
+      }
+
+      /// With a recorder, a sent message's turn is timed as the tokens come and are shown.
+      private func tokensRerunNoGrouping(recording recorder: InUseRecorder? = nil) async throws {
         let thread = "grouping-\(UUID().uuidString)"
         var turns: [Turn] = []
         var items: [DisplayItem] = []
@@ -154,6 +169,11 @@
           turns: turns, items: items, requests: [])
         let ticker = ManualTicker()
         let streams = MessageStreamStore(pacing: .paced, makeTicker: { ticker })
+        if let recorder {
+          recorder.sendPressed("send", threadId: thread, kind: .codex)
+          recorder.sendAccepted("send", turnId: "t75", joined: false)
+          streams.onShown = { recorder.textShown(threadId: thread) }
+        }
         let window = SnapshotWindow(
           // GitHub's Macs have Reduce Motion on, which would reveal at once, with no tick.
           rootView: TranscriptView(detail: detail, streams: streams)
@@ -175,6 +195,7 @@
         #expect(before[.projections, default: 0] > 0, "the transcript was never drawn")
 
         for index in 0..<50 {
+          recorder?.deltaHeard(threadId: thread, turnId: "t75", paced: true)
           streams.append("word\(index) ", to: "n-live")
           ticker.fire()
           await pass()
@@ -194,6 +215,16 @@
 
     /// Synchronous by design: `RunLoop.run` is unavailable from async code.
     private static func turnRunLoop() { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
+
+    /// What the main loop waits on: with no timer and no source it would return at once, and the meter
+    /// would hear nothing.
+    private static func holdPort() -> Port {
+      let port = Port()
+      RunLoop.main.add(port, forMode: .common)
+      return port
+    }
+
+    private static func letGo(_ port: Port) { RunLoop.main.remove(port, forMode: .common) }
 
     private static func name(of kind: MarkdownBlock.Kind) -> String {
       switch kind {

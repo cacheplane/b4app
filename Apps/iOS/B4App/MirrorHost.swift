@@ -223,6 +223,9 @@ extension MirrorAccount: @retroactive AccountHost {}
     let model = WorkspaceModel(
       transportProvider: Self.transportProvider, accountSource: .host, preferences: UserDefaults.standard)
     model.inUse.flavor = FlavorTag(rawValue: Self.flavor.rawValue) ?? .unknown
+    // A push can launch the app with nobody looking; `enter` says when someone does.
+    model.inUse.isSeen = UIApplication.shared.applicationState != .background
+    model.startStallMeter()
     model.signInConfiguration = SignInConfiguration(
       siteDomain: Self.flavor.siteDomain, appleSignIn: Self.flavor.appleSignIn, badge: Self.flavor.badge)
     model.accountHost = account
@@ -753,10 +756,14 @@ extension MirrorAccount: @retroactive AccountHost {}
     control(lifecycle.enter(phase))
     switch phase {
     case .background:
+      // First, so that what runs is marked interrupted before it is written.
+      model?.inUse.isSeen = false
       model?.inUse.flush()
       controlSync(.suspend)
-    case .active: controlSync(.resume)
-    case .inactive: break
+    case .active:
+      model?.inUse.isSeen = true
+      controlSync(.resume)
+    case .inactive: model?.inUse.isSeen = true
     }
   }
 
