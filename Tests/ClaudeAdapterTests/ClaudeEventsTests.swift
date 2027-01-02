@@ -329,6 +329,17 @@ private let streamedTurn = """
     #expect(idle.processExited(status: "exited(0)").map(\.kind) == [.connectionChanged])
   }
 
+  /// The process was one thread's, so its end says nothing of the connection: not that it is ready, nor
+  /// that nobody knows who is signed in.
+  @Test func aProcessExitSaysNothingOfTheConnection() throws {
+    var t = tracker()
+    let exit = try #require(t.processExited(status: "exited(0)").last)
+    #expect(exit.kind == .connectionChanged)
+    #expect(exit.payload["status"] == nil)
+    #expect(exit.payload["authStatus"] == nil)
+    #expect(exit.payload["message"]?.stringValue == "claude exited (exited(0)) for thread s1.")
+  }
+
   @Test func snapshotItemsComeFromTheTranscript() {
     let lines = [
       #"{"type":"user","uuid":"u1","message":{"role":"user","content":"hello"}}"#,

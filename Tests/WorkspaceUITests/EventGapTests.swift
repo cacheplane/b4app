@@ -467,7 +467,8 @@ private func delta(_ itemId: String) -> AdapterEvent {
     #expect(hold.isHeld)
   }
 
-  /// A snapshot assigns the connections outright, so only the hold keeps what was heard of one.
+  /// A guard: a snapshot keeps what was heard of a connection since it was taken (D-442), so this holds
+  /// without the repair's hold too.
   @Test func aConnectionHeardDuringTheRepairStands() async throws {
     let ready = Connection(id: "c1", kind: .codex, label: "Codex", target: "", status: .ready)
     let transport = ScriptedTransport()
