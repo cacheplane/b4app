@@ -1,3 +1,4 @@
+import ClaudeAdapter
 import Foundation
 import Testing
 import WorkspaceProtocol
@@ -105,6 +106,27 @@ import WorkspaceProtocol
       AdapterEvent.connectionChanged(
         connectionId: "c", status: .ready, authStatus: .authenticated, transport: .connected))
     #expect(model.checks["c"] == nil)
+  }
+
+  /// What Claude's adapter says when one thread's process exits changes nothing of its connection: the
+  /// sign-in and status stay as they were, and a check in progress goes on.
+  @Test(arguments: [AuthStatus.authenticated, .required])
+  func aThreadsExitLeavesItsConnectionAlone(signIn: AuthStatus) async throws {
+    let h = try await ModelHarness.start()
+    defer { Task { await h.stop() } }
+    let model = h.model
+    let codex = try #require(
+      await model.addConnection(kind: .codex, label: "Codex", executablePath: fakeCodex))
+    model.apply(
+      .connectionChanged(
+        connectionId: codex.id, status: .connecting, authStatus: signIn, transport: .disconnected,
+        attempt: 2, attempts: 3))
+    var tracker = ClaudeTurnTracker(connectionId: codex.id, sessionId: "s1", generation: 1)
+    for event in tracker.processExited(status: "exited(0)") { model.apply(event) }
+    let connection = try #require(model.connections.first { $0.id == codex.id })
+    #expect(connection.authStatus == signIn)
+    #expect(connection.status == .connecting)
+    #expect(model.checks[codex.id] == ConnectionCheck(attempt: 2, attempts: 3))
   }
 
   @Test func aBackgroundCheckLeavesTheModelFreeAndSkipsARecentOne() async throws {
