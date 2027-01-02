@@ -12,7 +12,7 @@ A B4 reply no longer says "Partial reply." while it is still being written, and 
 
 ### CI
 
-Not yet run on this head. An earlier run, 53223940129 on `6bcf2d33`, passed the lint, B4 runtime and hub jobs; its Mac jobs had not started. That commit has the flag, the note and the first version of taking the flag back, and not `c4a95b0c` or `04aebde8`. So no Swift of this change has been compiled yet.
+Run 53225946133, on `0a76f747` (the whole change, before main was merged in again): the Swift package tests passed, 3838 tests in 357 suites in the largest process and 1098 in 142 in the coordinator's, with `LiveReplyTests`, `AccountManagerTests`, `ProtocolPermissionTests`, `ProtocolOperationTests` and `ConnectionsModelTests` among them. The lint, the B4 runtime job (`npm test`) and both hub jobs passed. The app builds and the iOS layout tests had not finished when this was written. Nothing was built or run on a Mac by hand, no test was seen to fail before its change, and the opt-in check against a published B4 server was not run.
 
 ### Which tests fail on the old code, by reading
 
