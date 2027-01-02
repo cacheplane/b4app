@@ -14,7 +14,7 @@ The change was built on `1793ce04`. It touches only `Sources/WorkspaceUI`, `Test
 
 ### CI
 
-No run of this change is recorded here yet.
+Run 53235866246 on `f165067c` (this change with main merged in) passed the macOS and iOS app builds, so both apps compile in Debug, and the Swift package tests: 3863 tests in 358 suites in the main process and 1098 in 142 in the coordinator's, with `TranscriptSignpostsTests` passing. The iOS layout tests had not finished when this was written. No Release build has been made.
 
 ### Which tests fail without the marks, by reading
 
