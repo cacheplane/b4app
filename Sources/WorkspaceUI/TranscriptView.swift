@@ -579,6 +579,7 @@ struct TranscriptContent: View {
       // An ended turn's messages fold, and its line opens, with the card as it closes.
       .animation(folds.isFolding ? CardMotion.moving(reduceMotion) : nil, value: unfolded)
       .redraws(asTheyGo: closing, ended: $closed)
+      .recordsTranscriptWidth()
       .padding(.top, LLA.Metrics.margin)
       .padding(.bottom, card == nil ? LLA.Metrics.margin : 0)
       .transcriptColumn()
