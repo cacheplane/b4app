@@ -1127,8 +1127,7 @@ private struct AttentionDocument: Decodable {
   }
 
   /// A snapshot's rows are read after its position, so one can be newer than an event after it: that row
-  /// stays, also at the same `updatedAt`, which a change of its environment does not move. A check that
-  /// began and ended meanwhile is still over.
+  /// stays, also at the same `updatedAt`. A check that began and ended meanwhile is still over.
   @Test(arguments: [3, 4])
   func aSnapshotsNewerConnectionStays(at read: Int) async throws {
     let transport = ScriptedTransport()

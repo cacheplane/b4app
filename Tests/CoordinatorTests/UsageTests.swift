@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import WorkspaceClient
 import WorkspacePlatform
@@ -378,6 +379,82 @@ actor RefusingRemoveStore: SecretStore {
         && (Timestamp.date(from: $0.at) ?? .distantPast) > startedAt
     }
     #expect(await state.inspections == 6, "one add check plus one shared background check")
+    await h.stop()
+  }
+
+  /// What is stored of a connection while it is being checked (a sign-in that completes) is newer than the
+  /// check's own copy: neither the later tries nor the end of a check that failed says the old sign-in.
+  @Test(arguments: [true, false])
+  func aCheckSaysTheSignInThatIsStored(fails: Bool) async throws {
+    let state = CurrentCoordinatorFixtureState()
+    let signIn = Mutex<(@Sendable () throws -> Void)?>(nil)
+    let h = try await Harness.start(adapterFactory: { _, _, _, _ in
+      var adapter = CurrentCoordinatorFixtureAdapter(state: state)
+      adapter.onInspect = {
+        try signIn.withLock { $0 }?()
+        if fails { throw WorkspaceError(.endpointUnavailable, "The check failed.") }
+        return nil
+      }
+      return adapter
+    })
+    let db = h.coordinator.database
+    let connection = try db.insertConnection(
+      Connection(
+        id: "signing-in", kind: .codex, label: "Codex", target: "/fixture/codex", commands: [],
+        status: .ready, authStatus: .authenticating))
+    signIn.withLock {
+      $0 = { _ = try db.updateConnection(id: "signing-in") { $0.authStatus = .authenticated } }
+    }
+    let checked = try? await h.inspect(connection.id)
+    #expect((checked == nil) == fails)
+    // The check's own end: the last word, without a try.
+    try await h.events.waitFor {
+      $0.kind == .connectionChanged && $0.connectionId == connection.id && $0.payload["attempt"] == nil
+    }
+    let said = await h.events.events.map(\.event).filter {
+      $0.kind == .connectionChanged && $0.connectionId == connection.id
+    }
+    let signIns = said.map { $0.payload["authStatus"]?.stringValue }
+    if fails {
+      #expect(signIns == ["authenticating", "authenticated"])
+    } else {
+      // Three tries of a runtime that cannot be reached, whose answer ends the check.
+      #expect(signIns.prefix(3) == ["authenticating", "authenticated", "authenticated"])
+    }
+    await h.stop()
+  }
+
+  /// A runtime can read its account, and the sign-in complete before the check ends: the check's older answer
+  /// does not replace it. What a runtime's exit left unknown is the check's to say.
+  @Test(arguments: [AuthStatus.authenticated, .unknown])
+  func aSignInHeardDuringACheckStands(_ heard: AuthStatus) async throws {
+    let asked = Mutex<(@Sendable () throws -> Void)?>(nil)
+    let h = try await Harness.start(adapterFactory: { _, _, _, _ in
+      var adapter = CurrentCoordinatorFixtureAdapter(state: CurrentCoordinatorFixtureState())
+      adapter.onInspect = {
+        try asked.withLock { $0 }?()
+        return ConnectionInspection(status: .ready, authStatus: .required)
+      }
+      return adapter
+    })
+    let db = h.coordinator.database
+    _ = try db.insertConnection(
+      Connection(
+        id: "signing-in", kind: .codex, label: "Codex", target: "/fixture/codex", commands: [],
+        status: .ready, authStatus: .authenticating))
+    asked.withLock { $0 = { _ = try db.updateConnection(id: "signing-in") { $0.authStatus = heard } } }
+    let stands: AuthStatus = heard == .unknown ? .required : heard
+    let checked = try await h.inspect("signing-in")
+    #expect(checked.connection.authStatus == stands)
+    #expect(checked.inspection.authStatus == stands)
+    #expect(try db.connection(id: "signing-in")?.authStatus == stands)
+    let end = try await h.events.waitFor {
+      $0.kind == .connectionChanged && $0.connectionId == "signing-in" && $0.payload["connection"] != nil
+    }
+    #expect(end.payload["authStatus"]?.stringValue == stands.rawValue)
+    // Nothing is said during the next one, so its answer counts.
+    asked.withLock { $0 = nil }
+    #expect(try await h.inspect("signing-in").connection.authStatus == .required)
     await h.stop()
   }
 

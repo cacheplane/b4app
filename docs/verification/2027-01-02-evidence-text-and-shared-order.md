@@ -12,7 +12,7 @@ The change was built on `f2621e3f`, step 8 (D-448), which was not yet on main. I
 
 ### CI
 
-Not yet run.
+Run 53245761346 on `3cbb4bd5` (this change with main merged in, step 8 included) passed every check: the macOS and iOS app builds, the iOS layout tests, and the Swift package tests, 3876 tests in 359 suites in the main process and 1098 in 142 in the coordinator's. No Release build has been made.
 
 ### Which tests fail on the old code, by reading
 
@@ -54,7 +54,13 @@ These are ratios of `TranscriptGrowthTimingTests` from CI's `swift-timing` artif
 | 53223319733 | `c0a64a4c` | 1.52 | 1.67 | 1.57 | 18.34 | 16.68 | 17.29 |
 | Range | | 1.52 to 1.74 | 1.57 to 1.67 | 1.57 to 1.75 | 14.98 to 19.09 | 15.39 to 16.68 | 14.51 to 17.29 |
 
-"After": not yet run.
+"After" is one run of this change with main merged in.
+
+| Run | Commit | Text: line | Text: card | Text: workCard | Items: line | Items: card | Items: workCard |
+|---|---|---|---|---|---|---|---|
+| 53245761346 | `3cbb4bd5` | 0.71 | 1.02 | 1.01 | 14.07 | 17.73 | 18.08 |
+
+With sixteen times the text, the three text ratios were 1.52 to 1.75 before and are 0.71 to 1.02 in this run: a longer tool output no longer costs a closed row more. It is one run on one hosted Mac, so it informs and does not gate. The items' ratios are within or near the range before, as expected: this change does not make the order cheaper to build, it builds it once.
 
 ### What changed against the plan
 

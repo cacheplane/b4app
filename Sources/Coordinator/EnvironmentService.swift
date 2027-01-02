@@ -178,8 +178,8 @@ public actor EnvironmentService {
     try await alignConnections(onlyUnassigned: true)
   }
 
-  /// Point every local B4 connection at the environment that now owns its server's folder; returns how many
-  /// moved. Called after any edit that moves folders, since a folder's move or an environment's deletion can
+  /// Point every local B4 connection at the environment that now owns its server's folder, and say so; returns
+  /// how many moved. Called after any edit that moves folders, since a folder's move or an environment's deletion can
   /// change which environment a connection's folder is in.
   @discardableResult
   private func alignConnections(onlyUnassigned: Bool = false) async throws -> Int {
@@ -193,6 +193,12 @@ public actor EnvironmentService {
       else { continue }
       try db.setConnectionEnvironment(id: connection.id, environmentId: environmentId)
       moved += 1
+      if let row = try db.connection(id: connection.id) {
+        await eventLog.publish(
+          try AdapterEvent.connectionChanged(
+            connectionId: row.id, status: row.status, authStatus: row.authStatus, transport: .disconnected
+          ).carrying(row))
+      }
     }
     return moved
   }
