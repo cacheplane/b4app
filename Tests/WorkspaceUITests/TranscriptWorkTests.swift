@@ -36,7 +36,9 @@
     ) async throws {
       let live = try await WorkloadModel(workload)
       let screen = HostedScreen(
-        ThreadCardViewTests.Live(model: live.model), size: CGSize(width: 720, height: 700))
+        // GitHub's Macs have Reduce Motion on, which would reveal at once, with no tick.
+        ThreadCardViewTests.Live(model: live.model).environment(\._accessibilityReduceMotion, false),
+        size: CGSize(width: 720, height: 700), simulatesVisibleWindow: true)
       defer { screen.close() }
       try await settled(screen, live, quiet: .seconds(2))
       try await body(screen, live)
@@ -140,6 +142,7 @@
       try await hosted(workload) { screen, live in
         try await stream(reply.opening, to: reply.native, screen, live)
         try await settled(screen, live)
+        #expect(live.model.streams.pacing == .paced)
 
         let revision = live.model.streams.revision
         let spent = try await spent(screen, live) {

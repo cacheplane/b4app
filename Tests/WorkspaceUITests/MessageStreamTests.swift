@@ -23,6 +23,72 @@ import Testing
     #expect(stream.shown.count == 20)  // 10 + ceil(110 / 12)
   }
 
+  /// A slow frame does not slow the text: a tick that comes three beats late shows what three ticks do.
+  @Test func aLateTickCatchesUpInOneReveal() {
+    let ticker = ManualTicker()
+    let stream = MessageStream(pacing: .paced, ticker: ticker)
+    var reveals = 0
+    stream.onReveal = { reveals += 1 }
+    stream.append(String(repeating: "a", count: 120))
+    ticker.fire(beats: 3)
+    #expect(stream.shown.count == 29)  // 10 + 10 + 9
+    #expect(reveals == 1)
+  }
+
+  @Test func twoHalfBeatsAreOne() {
+    let ticker = ManualTicker()
+    let stream = MessageStream(pacing: .paced, ticker: ticker)
+    var reveals = 0
+    stream.onReveal = { reveals += 1 }
+    stream.append(String(repeating: "a", count: 120))
+    ticker.onTick?(RevealPace.beat / 2)
+    #expect(reveals == 0 && ticker.running)  // nothing to show yet: nothing is parsed
+    ticker.onTick?(RevealPace.beat / 2)
+    #expect(stream.shown.count == 10 && reveals == 1)
+  }
+
+  @Test(arguments: [[9], [4, 5], [1, 8], [2, 2, 2, 2, 1]])
+  func completionDrainsWithinNineBeatsHoweverGrouped(_ groups: [Int]) {
+    let ticker = ManualTicker()
+    let stream = MessageStream(pacing: .paced, ticker: ticker)
+    stream.append(String(repeating: "a", count: 900) + " **bo")
+    stream.complete(finalText: stream.received)
+    for beats in groups { ticker.fire(beats: beats) }
+    #expect(stream.shown == stream.received && stream.phase == .complete && !ticker.running)
+  }
+
+  /// The time left over when the text ran out is not credited to text that comes later.
+  @Test func aDrainedStreamOwesNothing() {
+    let ticker = ManualTicker()
+    let stream = MessageStream(pacing: .paced, ticker: ticker)
+    stream.append("a")
+    ticker.onTick?(RevealPace.beat * 3 / 2)
+    #expect(stream.shown == "a" && !ticker.running)
+    stream.append("bcd")
+    ticker.onTick?(RevealPace.beat / 2)
+    #expect(stream.shown == "a")
+  }
+
+  /// No time, or a clock that went back, shows nothing and takes nothing from the time that comes after.
+  @Test func timeThatDidNotPassCountsForNothing() {
+    var pace = RevealPace()
+    let none = [Duration.zero, .seconds(-5)].map { pace.advance(by: $0, backlog: 120, minimumStep: 1) }
+    #expect(none == [0, 0])
+    let one = pace.advance(by: RevealPace.beat, backlog: 120, minimumStep: 1)
+    #expect(one == 10)
+  }
+
+  /// A Mac that slept through the reply shows it whole on waking.
+  @Test func aVeryLateTickShowsEverythingOnce() {
+    let ticker = ManualTicker()
+    let stream = MessageStream(pacing: .paced, ticker: ticker)
+    var reveals = 0
+    stream.onReveal = { reveals += 1 }
+    stream.append(String(repeating: "a", count: 10_000))
+    ticker.onTick?(.seconds(8 * 3600))
+    #expect(stream.shown.count == 10_000 && reveals == 1 && !ticker.running)
+  }
+
   @Test func aSmallBacklogTricklesOneCharacterPerTickAndTheTickerStopsWhenEmpty() {
     let ticker = ManualTicker()
     let stream = MessageStream(pacing: .paced, ticker: ticker)
@@ -185,7 +251,7 @@ import Testing
     let frames = ManualFrames()
     let ticker = DisplayTicker(frame: { try await frames.wait() })
     var ticks = 0
-    ticker.onTick = { ticks += 1 }
+    ticker.onTick = { _ in ticks += 1 }
     ticker.start()
     await frames.requested()
     frames.release()
@@ -204,7 +270,7 @@ import Testing
     let frames = ManualFrames()
     let ticker = DisplayTicker(frame: { try await frames.wait() })
     var ticks = 0
-    ticker.onTick = { ticks += 1 }
+    ticker.onTick = { _ in ticks += 1 }
     for _ in 0..<5 {
       ticker.start()
       ticker.stop()
@@ -218,6 +284,59 @@ import Testing
       #expect(ticks == frame)
     }
     ticker.stop()
+  }
+
+  /// The ticker measures from the start that began its loop: neither a second `start()` nor idle time counts.
+  /// The clock is read before the tick, so the time a tick's own work takes is in the next one.
+  @Test func aDisplayTickerReportsTheTimeSinceTheLastTick() async {
+    let frames = ManualFrames()
+    var time = ContinuousClock.now
+    var elapsed: [Duration] = []
+    let ticker = DisplayTicker(frame: { try await frames.wait() }, now: { time })
+    ticker.onTick = {
+      elapsed.append($0)
+      if elapsed.count == 1 { time += .milliseconds(5) }  // the first tick's work
+    }
+    func frame(after wait: Duration) async {
+      await frames.requested()
+      time += wait
+      frames.release()
+      await frames.requested()
+    }
+    ticker.start()
+    await frame(after: .milliseconds(40))
+    ticker.start()
+    await frame(after: .milliseconds(10))
+    ticker.stop()
+    time += .seconds(5)
+    ticker.start()
+    await frame(after: .milliseconds(16))
+    ticker.stop()
+    #expect(elapsed == [.milliseconds(40), .milliseconds(15), .milliseconds(16)])
+  }
+
+  /// A reply that ends and another that begins inside one tick: the new loop measures from its own start.
+  @Test func aDisplayTickerRestartedInsideATickMeasuresFromThere() async {
+    let frames = ManualFrames()
+    var time = ContinuousClock.now
+    var elapsed: [Duration] = []
+    let ticker = DisplayTicker(frame: { try await frames.wait() }, now: { time })
+    ticker.onTick = { [weak ticker] passed in
+      elapsed.append(passed)
+      guard elapsed.count == 1 else { return }
+      time += .milliseconds(7)
+      ticker?.stop()
+      ticker?.start()
+    }
+    ticker.start()
+    for wait in [Duration.milliseconds(40), .milliseconds(10)] {
+      await frames.requested()
+      time += wait
+      frames.release()
+      await frames.requested()
+    }
+    ticker.stop()
+    #expect(elapsed == [.milliseconds(40), .milliseconds(10)])  // not 17
   }
 }
 

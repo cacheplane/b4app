@@ -24,15 +24,22 @@ import WorkspaceProtocol
   }
 
   /// The pacing the store was made with: paced in the app, immediate for a test that drives no
-  /// ticker. The reader gets it while the transcript is on screen and Reduce Motion is off.
+  /// ticker. The store keeps it until a transcript registers; from then on it applies while any viewer
+  /// sees the text without Reduce Motion (`StreamViewer.pacing`).
   @ObservationIgnored private let preferredPacing: RevealPacing
 
   @ObservationIgnored private let makeTicker: @MainActor () -> any RevealTicker
 
   /// A settled reply's document and the text it was parsed from.
   private typealias Settled = (text: String, document: MarkdownDocument)
-  /// Settled replies by item id. A cache: reading it never changes what a view observes.
+  /// The settled replies drawn from this store, by item id: what is on screen is never let go. A cache:
+  /// reading it never changes what a view observes.
   @ObservationIgnored private var settled: [String: Settled] = [:]
+  /// The documents of the threads read lately, shared by the model's stores. `reset()` leaves it alone, so
+  /// another thread does not forget them. The model forgets what is gone, in `forget(threadId:)` (a deleted
+  /// thread), `forgetWorkspace()` (the account) and `refreshSnapshot` (a thread no longer listed): a new way
+  /// for a thread to go must forget it here too.
+  let documents: SettledDocuments
   /// The last documents of the streams a turn's end let go, by native item id, with the text each
   /// received: the row takes one in place of a parse when its stored text is that text.
   @ObservationIgnored private var handedOver: [String: Settled] = [:]
@@ -42,41 +49,48 @@ import WorkspaceProtocol
   /// once for the turn, all its streams together, and not at all when none were.
   @ObservationIgnored var onEndBurst: (@MainActor (Int) -> Void)?
 
-  public convenience init() {
-    self.init(pacing: .paced, makeTicker: { DisplayTicker() })
+  public convenience init() { self.init(documents: SettledDocuments()) }
+
+  convenience init(documents: SettledDocuments) {
+    self.init(pacing: .paced, makeTicker: { DisplayTicker() }, documents: documents)
   }
 
-  init(pacing: RevealPacing, makeTicker: @escaping @MainActor () -> any RevealTicker) {
+  init(
+    pacing: RevealPacing, makeTicker: @escaping @MainActor () -> any RevealTicker,
+    documents: SettledDocuments = SettledDocuments()
+  ) {
     self.pacing = pacing
     preferredPacing = pacing
     self.makeTicker = makeTicker
+    self.documents = documents
   }
 
-  /// How many transcripts draw this store: a thread's new transcript can appear before the last one
-  /// has gone, so a count rather than a flag.
-  @ObservationIgnored private var transcripts = 0
-  @ObservationIgnored private var reduceMotion = false
+  /// The transcripts that draw this store, by an id each makes for itself: two windows can show one
+  /// thread, and a thread's new transcript can appear before the last one has gone.
+  @ObservationIgnored private var viewers: [UUID: StreamViewer] = [:]
 
-  /// With Reduce Motion on, or no transcript on screen, every stream shows what it has received at
-  /// once; otherwise the store's own pacing applies.
-  func transcriptAppeared(reduceMotion: Bool) {
-    transcripts += 1
-    self.reduceMotion = reduceMotion
+  /// While no viewer sees the text without Reduce Motion, every stream shows what it has received at
+  /// once and no ticker runs; otherwise the store's own pacing applies.
+  func transcriptAppeared(_ id: UUID, as viewer: StreamViewer) {
+    viewers[id] = viewer
     updatePacing()
   }
 
-  func transcriptDisappeared() {
-    transcripts = max(transcripts - 1, 0)
+  /// Does nothing for an id that is not registered: a transcript that has left can still be told that
+  /// its window changed, and must not come back as a viewer.
+  func transcriptChanged(_ id: UUID, to viewer: StreamViewer) {
+    guard viewers[id] != nil else { return }
+    viewers[id] = viewer
     updatePacing()
   }
 
-  func setReduceMotion(_ on: Bool) {
-    reduceMotion = on
+  func transcriptDisappeared(_ id: UUID) {
+    guard viewers.removeValue(forKey: id) != nil else { return }
     updatePacing()
   }
 
   private func updatePacing() {
-    pacing = transcripts > 0 && !reduceMotion ? preferredPacing : .immediate
+    pacing = StreamViewer.pacing(for: viewers.values, preferred: preferredPacing)
   }
 
   func append(_ delta: String, to nativeItemId: String) {
@@ -141,20 +155,27 @@ import WorkspaceProtocol
   }
 
   /// The document the row draws, chosen as `text(for:)` chooses. The stream's own document when it
-  /// wins, so a reveal re-evaluates only the row that reads that stream; otherwise the stored text
-  /// parsed once, cached by item id and text, or the last document of the item's stream when the turn's
-  /// end handed it over with this very text.
+  /// wins, so a reveal re-evaluates only the row that reads that stream; otherwise the document
+  /// of the stored text: this store's own, the shared cache's, the last document of the item's stream when
+  /// the turn's end handed it over with this very text, or a parse.
   func document(for item: DisplayItem) -> MarkdownDocument {
     let stored = item.payload["text"]?.stringValue ?? ""
     if let stream = winningStream(for: item, stored: stored) { return stream.document }
     if let entry = settled[item.id], entry.text == stored { return entry.document }
+    // Taken whichever document is used: one left waiting would keep a page on the live store.
+    let handed = item.nativeItemId.flatMap { handedOver.removeValue(forKey: $0) }
     let document: MarkdownDocument
-    if let id = item.nativeItemId, let handed = handedOver.removeValue(forKey: id), handed.text == stored {
-      document = handed.document
+    if let kept = documents.document(for: item, text: stored) {
+      document = kept
     } else {
-      settledParses += 1
-      RenderWork.note(.parses, in: item.threadId)
-      document = MarkdownParser.parse(stored)
+      if let handed, handed.text == stored {
+        document = handed.document
+      } else {
+        settledParses += 1
+        RenderWork.note(.parses, in: item.threadId)
+        document = MarkdownParser.parse(stored)
+      }
+      documents.keep(document, for: item, text: stored)
     }
     settled[item.id] = (stored, document)
     return document
