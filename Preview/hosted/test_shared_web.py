@@ -21,7 +21,7 @@ ENV = dict(
 
 class SharedWebTests(unittest.TestCase):
     def launch(self, script, **changes):
-        # No real process beyond Bash. Intercept exec with a builtin-only probe.
+        # Intercept the application exec. Only the private home uses the filesystem.
         source = (
             """
         source hosted/shared-web.sh
@@ -31,6 +31,7 @@ class SharedWebTests(unittest.TestCase):
         }
         validate
         isolate
+        trap 'rmdir "$HOME"' EXIT
         B4HUB_PROJECT_STORAGE_TOKEN=fixture_write B4HUB_PROJECT_RESTORE_TOKEN=fixture_read
         """
             + script
@@ -44,12 +45,28 @@ class SharedWebTests(unittest.TestCase):
             timeout=5,
         )
 
+    def test_one_final_line_feed_is_removed_before_handoff(self):
+        for value in [DB, DB + "\n"]:
+            result = self.launch(
+                '[[ "$DATABASE_URL" == "$EXPECTED" ]] && companion',
+                DATABASE_URL=value,
+                EXPECTED=DB,
+            )
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("b4-project-hub", result.stdout)
+            self.assertNotIn("synthetic-pass", result.stderr + result.stdout)
+
     def test_test_database_role_tls_region_and_account_pins_are_required(self):
         for change in (
             dict(DATABASE_URL=DB.replace("verify-full", "require")),
             dict(DATABASE_URL=DB.replace("b4hub-test", "b4hub-prod")),
             dict(DATABASE_URL=DB.replace("b4hub_app", "b4hub_owner")),
             dict(DATABASE_URL=DB + "&host=untrusted"),
+            dict(DATABASE_URL=DB + "&host=untrusted\n"),
+            dict(DATABASE_URL=DB + "\n\n"),
+            dict(DATABASE_URL=DB + "\r\n"),
+            dict(DATABASE_URL=DB + "\nother"),
+            dict(DATABASE_URL="\n" + DB),
             dict(DATABASE_URL=DB.replace(CA, "/tmp/ca.pem")),
             dict(B4HUB_INVITED_OWNER=""),
             dict(B4HUB_INVITED_ORG="00000000-0000-0000-0000-000000000000"),
