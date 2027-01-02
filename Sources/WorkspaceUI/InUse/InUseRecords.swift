@@ -209,7 +209,9 @@ nonisolated struct TurnRecord: Codable, Equatable, Sendable {
   var text = Text.none
   /// The reveal was paced when its first text came; false when that was not seen.
   var paced = false
-  /// The message joined a turn that was running, so the turn's times are not its own.
+  /// The message joined a turn that was running, so the turn's times are not its own and only `accepted` is
+  /// set: beside the times of the message that made the turn, they would say how long after it this one was
+  /// sent.
   var joined = false
   /// The Mac slept, the app was put away or the connection was lost meanwhile, so its times say
   /// nothing.
@@ -247,7 +249,7 @@ nonisolated struct SlowMoment: Codable, Equatable, Sendable {
     }
 
     var kind: Kind
-    /// Microseconds before the command.
+    /// Microseconds before the command, in whole seconds, so that no typing rhythm is kept.
     var before: Int
     var phase: StallPhase?
     var size: SizeBand?

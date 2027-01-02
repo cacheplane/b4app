@@ -206,12 +206,32 @@ nonisolated final class CountingPreferences: LocalPreferences {
     try await waitUntil("one write waits") { clock.sleepingCount == 1 }
     clock.advance(by: .seconds(30))
     try await waitUntil("written") { preferences.writes(of: "inUse") == 1 }
-    #expect(recorder.report().builds.last?.stalls.first?.wall.counts.reduce(0, +) == 1_001)
-    // The turn of the loop that wrote can be slow by itself. It is counted, and starts no other write.
+    func counted() -> Int? { recorder.report().builds.last?.stalls.first?.wall.counts.reduce(0, +) }
+    #expect(counted() == 1_001)
+    // The turn of the loop that wrote can be slow by itself: it is not counted, and starts no other write.
     recorder.spanEnded(span(40), in: streaming)
-    #expect(!recorder.writeIsDue)
+    #expect(!recorder.writeIsDue && counted() == 1_001)
     recorder.spanEnded(span(40), in: streaming)
-    #expect(recorder.writeIsDue)
+    #expect(recorder.writeIsDue && counted() == 1_002)
+  }
+
+  /// What the recorder itself takes is no stall of the app's, in the counts or in a moment.
+  @Test func theRecordersOwnWriteIsNoStall() throws {
+    let recorder = InUseRecorder(preferences: InMemoryPreferences(), clock: TestClock())
+    recorder.spanEnded(span(20), in: streaming)
+    recorder.flush()
+    recorder.spanEnded(span(300), in: .init(phase: .opening, size: .more))
+    recorder.spanEnded(span(40), in: streaming)
+    // One made as the app went out of sight was in a span the meter dropped.
+    recorder.flush()
+    recorder.isSeen = false
+    recorder.isSeen = true
+    recorder.spanEnded(span(50), in: streaming)
+    recorder.keepMoment()
+    let report = recorder.report()
+    #expect(report.builds.last?.stalls.map(\.phase) == [.streaming])
+    #expect(report.builds.last?.stalls.first?.wall.total == 110_000)
+    #expect(report.felt.last?.entries.compactMap(\.wall) == [20_000, 40_000, 50_000])
   }
 
   @Test func theLastMinuteIsKeptAndNoMore() throws {
@@ -235,6 +255,24 @@ nonisolated final class CountingPreferences: LocalPreferences {
         .init(kind: .stall, before: 2_000_000, phase: .streaming, size: .upTo200, wall: 100_000, cpu: 5_000),
         .init(kind: .fault, before: 0, fault: .repair),
       ])
+  }
+
+  /// Key presses that take longer than a frame are stalls: when each came would be how the owner types.
+  @Test func aMomentKeepsNoTypingRhythm() throws {
+    let clock = TestClock()
+    let recorder = InUseRecorder(preferences: InMemoryPreferences(), clock: clock)
+    for gap in [180, 420, 95, 610, 240, 1_300] {
+      recorder.spanEnded(span(20), in: streaming)
+      clock.advance(by: .milliseconds(gap))
+    }
+    recorder.repairTaken()
+    clock.advance(by: .milliseconds(999))
+    recorder.keepMoment()
+    let entries = try #require(recorder.report().felt.last?.entries)
+    #expect(entries.allSatisfy { $0.before.isMultiple(of: 1_000_000) })
+    let stalls = entries.filter { $0.kind == .stall }
+    #expect(stalls.map(\.before) == [3, 3, 3, 3, 2, 2].map { $0 * 1_000_000 })
+    #expect(entries.last?.kind == .fault && entries.last?.before == 0)
   }
 
   @Test func aLongMinuteKeepsItsLongestStalls() throws {

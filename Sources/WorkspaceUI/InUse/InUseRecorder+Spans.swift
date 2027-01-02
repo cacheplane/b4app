@@ -107,12 +107,39 @@ extension InUseRecorder {
     fileprivate let pressed: Duration
     /// Nil until the send is accepted.
     fileprivate var turnId: String?
-    /// The ends its thread's turns had while the send waited to be accepted, by turn id: a quick runtime
-    /// can end the turn before the send is answered.
-    fileprivate var ends: [String: TurnEnd] = [:]
-    /// The pieces of a reply its thread had since the press, on screen or not.
-    fileprivate var deltas = 0
-    fileprivate(set) var record: TurnRecord
+    /// What was heard since the press, by turn id: of every turn of its thread while the send waits to be
+    /// accepted, since a quick runtime can begin and even end the turn before the send is answered, and then
+    /// of its own alone. The agents of a turn that ended can work on beside it.
+    fileprivate var heard: [String: Heard] = [:]
+    /// What the send says of itself.
+    fileprivate var sent: TurnRecord
+
+    /// As it stands. One that joined a turn leaves that turn's times to the message that made it.
+    var record: TurnRecord {
+      guard let turnId, let heard = heard[turnId] else { return sent }
+      var record = sent
+      if heard.lastDelta != nil { record.text = .delta }
+      record.paced = heard.paced
+      guard !record.joined else { return record }
+      record.firstEvent = heard.firstEvent
+      record.firstDelta = heard.firstDelta
+      record.firstShown = heard.firstShown
+      record.lastDelta = heard.lastDelta
+      return record
+    }
+  }
+
+  /// A turn's stages, each since the press of the send that waits for it.
+  fileprivate struct Heard {
+    /// The pieces of its replies, on screen or not.
+    var deltas = 0
+    /// The pacing at `firstDelta`.
+    var paced = false
+    var firstEvent: Int?
+    var firstDelta: Int?
+    var firstShown: Int?
+    var lastDelta: Int?
+    var end: TurnEnd?
   }
 
   fileprivate struct TurnEnd {
@@ -127,7 +154,7 @@ extension InUseRecorder {
     // B4's text comes by reading the thread again, so no delta will say how it came.
     if record.kind == .b4 || record.kind == .agentProtocol { record.text = .reread }
     runningTurns.append(
-      RunningTurn(key: key, threadId: threadId, pressed: elapsed(), record: record))
+      RunningTurn(key: key, threadId: threadId, pressed: elapsed(), sent: record))
     runningTurns.removeFirst(max(0, runningTurns.count - Self.maximumRunningTurns))
   }
 
@@ -137,13 +164,16 @@ extension InUseRecorder {
     else { return }
     var turn = runningTurns[index]
     turn.turnId = turnId
-    turn.record.accepted = Self.microseconds(elapsed() - turn.pressed)
-    turn.record.joined = joined
-    if let end = turn.ends[turnId] {
+    turn.sent.accepted = Self.microseconds(elapsed() - turn.pressed)
+    // A lookup finds the turn and does not say that the message joined it.
+    turn.sent.joined =
+      joined || runningTurns[..<index].contains { $0.threadId == turn.threadId && $0.turnId == turnId }
+    let heard = turn.heard[turnId]
+    if let end = heard?.end {
       runningTurns.remove(at: index)
       save(turn.record, endedBy: end)
     } else {
-      turn.ends = [:]
+      turn.heard = heard.map { [turnId: $0] } ?? [:]
       runningTurns[index] = turn
     }
   }
@@ -159,24 +189,35 @@ extension InUseRecorder {
     if let threadId { threadsShown.remove(threadId) } else { threadsShown = [] }
   }
 
+  /// These threads are listed or still being started. Any other was deleted unheard, and no end of its turns
+  /// will be heard either.
+  func turnsKept(of threadIds: Set<String>) {
+    runningTurns.removeAll { !threadIds.contains($0.threadId) }
+    threadsShown.formIntersection(threadIds)
+  }
+
   /// A piece of a reply of the open thread, before it is shown, and after `turnEventHeard` had its event.
-  func deltaHeard(threadId: String, paced: Bool) {
-    changeTurns(of: threadId) { turn, now in
-      turn.record.text = .delta
-      turn.record.lastDelta = now
+  func deltaHeard(threadId: String, turnId: String?, paced: Bool) {
+    changeTurns(of: threadId, turnId: turnId) { heard, now in
+      heard.lastDelta = now
       // The first that is heard here is no first when others came before the thread was on screen.
-      if turn.record.firstDelta == nil, turn.deltas <= 1 {
-        turn.record.firstDelta = now
-        turn.record.paced = paced
+      if heard.firstDelta == nil, heard.deltas <= 1 {
+        heard.firstDelta = now
+        heard.paced = paced
       }
     }
   }
 
   /// More of a reply of this thread is on screen.
   func textShown(threadId: String?) {
-    guard let threadId else { return }
-    changeTurns(of: threadId) { turn, now in
-      if turn.record.firstDelta != nil, turn.record.firstShown == nil { turn.record.firstShown = now }
+    guard let threadId, !runningTurns.isEmpty else { return }
+    let now = elapsed()
+    for index in runningTurns.indices where runningTurns[index].threadId == threadId {
+      let sincePress = Self.microseconds(now - runningTurns[index].pressed)
+      for (turnId, heard) in runningTurns[index].heard
+      where heard.firstDelta != nil && heard.firstShown == nil {
+        runningTurns[index].heard[turnId]?.firstShown = sincePress
+      }
     }
   }
 
@@ -193,9 +234,9 @@ extension InUseRecorder {
       let isText =
         event.kind == .messageDelta && event.nativeIds["itemId"] != nil
         && event.payload["delta"]?.stringValue?.isEmpty == false
-      changeTurns(of: threadId) { turn, now in
-        if turn.record.firstEvent == nil { turn.record.firstEvent = now }
-        if isText { turn.deltas += 1 }
+      changeTurns(of: threadId, turnId: event.turnId) { heard, now in
+        if heard.firstEvent == nil { heard.firstEvent = now }
+        if isText { heard.deltas += 1 }
       }
     case .turnFinished:
       guard let turnId = event.turnId else { return }
@@ -207,17 +248,23 @@ extension InUseRecorder {
 
   /// The running turns' ends may never come, or come late.
   func interruptTurns() {
-    for index in runningTurns.indices { runningTurns[index].record.interrupted = true }
+    for index in runningTurns.indices { runningTurns[index].sent.interrupted = true }
   }
 
-  /// Every running record of the thread: a send that joined shares its turn with the one that made it.
-  /// `change` is given the time since that record's press.
-  private func changeTurns(of threadId: String, _ change: (inout RunningTurn, Int) -> Void) {
+  /// What every running record of the thread has heard of this turn: a send that joined shares its turn with
+  /// the one that made it. An accepted send hears its own turn alone. An event that names no turn is the
+  /// accepted ones', and one that waits to be accepted cannot tell whose it is. `change` is given the time
+  /// since that record's press.
+  private func changeTurns(
+    of threadId: String, turnId: String?, _ change: (inout Heard, Int) -> Void
+  ) {
     guard !runningTurns.isEmpty else { return }
     let now = elapsed()
     for index in runningTurns.indices where runningTurns[index].threadId == threadId {
+      let own = runningTurns[index].turnId
+      guard let id = own ?? turnId, turnId == nil || turnId == id else { continue }
       let sincePress = Self.microseconds(now - runningTurns[index].pressed)
-      change(&runningTurns[index], sincePress)
+      change(&runningTurns[index].heard[id, default: Heard()], sincePress)
     }
   }
 
@@ -231,7 +278,9 @@ extension InUseRecorder {
           save(turn.record, endedBy: end)
           continue
         }
-        if turn.turnId == nil, turn.ends[turnId] == nil { turn.ends[turnId] = end }
+        if turn.turnId == nil, turn.heard[turnId]?.end == nil {
+          turn.heard[turnId, default: Heard()].end = end
+        }
       }
       running.append(turn)
     }
@@ -241,7 +290,7 @@ extension InUseRecorder {
   private func save(_ record: TurnRecord, endedBy end: TurnEnd) {
     var record = record
     record.outcome = end.outcome
-    record.ended = end.at
+    if !record.joined { record.ended = end.at }
     gather { $0.turns.append(record) }
     remember(SlowMoment.Entry(kind: .turn, before: 0, turn: record))
   }

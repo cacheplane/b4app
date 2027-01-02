@@ -44,6 +44,7 @@ import WorkspaceProtocol
       } else {
         interrupt()
         meter?.stop()
+        wroteInThisSpan = false
       }
     }
   }
@@ -61,8 +62,9 @@ import WorkspaceProtocol
   private var unsaved = InUseReport.Gathered()
   /// The one write that waits, nil while nothing is unsaved.
   private var write: Task<Void, Never>?
-  /// A timed write was made, and no span over a frame has come since: the next may be the write's own.
-  private var hasJustWritten = false
+  /// The report was written in the main thread's span under way, which is then the recorder's own work and
+  /// no stall of the app's.
+  private var wroteInThisSpan = false
   /// What the last minute held. Not stored until the owner says that it felt slow.
   private var minute = LastMinute()
   /// When the open thread's last turn ended, on `elapsed`.
@@ -214,7 +216,6 @@ import WorkspaceProtocol
       // Cancelled by a `flush` or `clear` after the sleep had ended: what is unsaved now has a write
       // of its own.
       guard !Task.isCancelled else { return }
-      self?.hasJustWritten = true
       self?.flush()
     }
   }
@@ -239,9 +240,12 @@ import WorkspaceProtocol
   }
 
   /// The main loop waits again, and `context` holds now. A span of a frame or less starts no write, or an
-  /// idle app would write for ever. Nor does the first longer one after a timed write.
+  /// idle app would write for ever. One in which the report was written is left out, whatever else it held:
+  /// the write reads, adds to and encodes the whole report, and its own span would start the next write.
   func spanEnded(_ span: StallRule.Span, in context: StallContext) {
-    guard isOn, isSeen else { return }
+    let isOwnWrite = wroteInThisSpan
+    wroteInThisSpan = false
+    guard isOn, isSeen, !isOwnWrite else { return }
     let (wall, cpu) = (Self.microseconds(span.wall), Self.microseconds(span.cpu))
     let isStall = wall > Spread.frame
     if minute.phase != context.phase {
@@ -252,10 +256,9 @@ import WorkspaceProtocol
         SlowMoment.Entry(
           kind: .stall, before: 0, phase: context.phase, size: context.size, wall: wall, cpu: cpu))
     }
-    gather(startsNoWrite: !isStall || hasJustWritten) {
+    gather(startsNoWrite: !isStall) {
       $0.stalls.addSpan(wall: wall, cpu: cpu, phase: context.phase, size: context.size)
     }
-    if isStall { hasJustWritten = false }
   }
 
   // MARK: - The last minute
@@ -295,6 +298,7 @@ import WorkspaceProtocol
     collect()
     guard !unsaved.isEmpty, let data = report().encoded() else { return }
     forgetUnsaved()
+    wroteInThisSpan = isSeen
     preferences.set(data, forKey: InUseReport.key)
   }
 
@@ -326,7 +330,7 @@ import WorkspaceProtocol
     minute = LastMinute()
     runningOpen = nil
     runningTurns = []
-    hasJustWritten = false
+    wroteInThisSpan = false
     forgetUnsaved()
     preferences.set(nil, forKey: InUseReport.key)
   }

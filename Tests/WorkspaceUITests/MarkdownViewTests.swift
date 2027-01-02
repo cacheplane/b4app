@@ -171,6 +171,7 @@
         let streams = MessageStreamStore(pacing: .paced, makeTicker: { ticker })
         if let recorder {
           recorder.sendPressed("send", threadId: thread, kind: .codex)
+          recorder.sendAccepted("send", turnId: "t75", joined: false)
           streams.onShown = { recorder.textShown(threadId: thread) }
         }
         let window = SnapshotWindow(
@@ -194,7 +195,7 @@
         #expect(before[.projections, default: 0] > 0, "the transcript was never drawn")
 
         for index in 0..<50 {
-          recorder?.deltaHeard(threadId: thread, paced: true)
+          recorder?.deltaHeard(threadId: thread, turnId: "t75", paced: true)
           streams.append("word\(index) ", to: "n-live")
           ticker.fire()
           await pass()

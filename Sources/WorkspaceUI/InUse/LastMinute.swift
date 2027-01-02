@@ -1,7 +1,7 @@
 import Foundation
 
 /// What the main thread's spans are filed under: what the app is doing, and how large the open thread is.
-nonisolated struct StallContext {
+nonisolated struct StallContext: Equatable {
   var phase: StallPhase
   var size: SizeBand
 }
@@ -24,13 +24,15 @@ nonisolated struct LastMinute {
     entries.append((time, entry))
   }
 
-  /// The minute before this time, then what runs now.
+  /// The minute before this time, then what runs now. Each time is in whole seconds: where a key press takes
+  /// longer than a frame, the stalls' exact times would be the owner's typing rhythm, which is never kept
+  /// (D-437). The entries' order says what came first.
   func moment(
     at time: Duration, build: BuildIdentity, day: Int, running: [SlowMoment.Entry]
   ) -> SlowMoment {
     let past = entries.filter { time - $0.at <= Self.length }.map { at, entry in
       var entry = entry
-      entry.before = InUseRecorder.microseconds(time - at)
+      entry.before = Int((time - at).components.seconds) * 1_000_000
       return entry
     }
     return SlowMoment(build: build, day: day, entries: Self.capped(past + running))

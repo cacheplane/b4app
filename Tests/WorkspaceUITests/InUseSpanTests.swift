@@ -146,13 +146,13 @@ import WorkspaceProtocol
   }
 
   private func event(
-    _ kind: EventKind, _ id: String, role: DisplayItemRole = .assistant
+    _ kind: EventKind, _ id: String, role: DisplayItemRole = .assistant, of turnId: String = "u1"
   ) throws -> AdapterEvent {
     let item = DisplayItem(
-      id: id, threadId: "t1", turnId: "u1", nativeItemId: "n-\(id)", role: role, type: "agentMessage",
+      id: id, threadId: "t1", turnId: turnId, nativeItemId: "n-\(id)", role: role, type: "agentMessage",
       payload: ["text": ""], sequence: 1, provenance: .live)
     return AdapterEvent(
-      kind: kind, connectionId: "codex-1", threadId: "t1", turnId: "u1", nativeIds: ["itemId": "n-\(id)"],
+      kind: kind, connectionId: "codex-1", threadId: "t1", turnId: turnId, nativeIds: ["itemId": "n-\(id)"],
       payload: ["displayItem": try JSONValue(encoding: item), "delta": "Twelve words of text to show"])
   }
 
@@ -262,6 +262,93 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
+  @Test func anAccountThatLeftTakesItsTurnsAlong() async throws {
+    let transport = ScriptedTransport()
+    let model = try await self.model(transport)
+    try await sendGo(model, transport)
+    try #require(model.inUse.runningTurns.count == 1 && !model.inUse.threadsShown.isEmpty)
+    model.forgetWorkspace()
+    #expect(model.inUse.runningTurns.isEmpty && model.inUse.threadsShown.isEmpty)
+    await model.disconnect()
+  }
+
+  /// Deleted while its event could not be heard: the snapshot only lacks it.
+  @Test func aThreadMissingFromASnapshotIsForgotten() async throws {
+    let transport = ScriptedTransport()
+    let model = try await self.model(transport)
+    try await sendGo(model, transport)
+    await model.openThread(id: "t2")
+    settle(model)
+    try await model.refreshSnapshot()
+    try #require(model.inUse.runningTurns.count == 1 && model.inUse.threadsShown == ["t1", "t2"])
+    transport.set(threads: [thread("t2")])
+    try await model.refreshSnapshot()
+    #expect(model.inUse.runningTurns.isEmpty && model.inUse.threadsShown == ["t2"])
+    await model.disconnect()
+  }
+
+  /// The agents of a turn that ended work on while the next one runs, and their text is not its reply.
+  @Test func anotherTurnsWorkIsNotThisOnes() async throws {
+    let transport = ScriptedTransport()
+    let model = try await self.model(transport)
+    try await sendGo(model, transport)  // named `u1` after 40 ms
+    clock.advance(by: .milliseconds(10))
+    model.apply(try event(.toolCompleted, "old", role: .tool, of: "u0"))
+    model.apply(try event(.messageDelta, "older", of: "u0"))
+    #expect(model.inUse.runningTurns.first?.record.text == TurnRecord.Text.none)
+    clock.advance(by: .milliseconds(10))
+    model.apply(try event(.messageStarted, "a"))
+    clock.advance(by: .milliseconds(10))
+    model.apply(try event(.messageDelta, "a"))
+    clock.advance(by: .milliseconds(10))
+    model.apply(try event(.messageDelta, "older", of: "u0"))
+    model.apply(end(.completed))
+    let turn = try #require(turns(model).first)
+    #expect(turn.firstEvent == 60_000 && turn.firstDelta == 70_000 && turn.lastDelta == 70_000)
+    #expect(turn.ended == 80_000)
+    await model.disconnect()
+  }
+
+  // MARK: What a stall is filed under
+
+  /// The phase and the size are the open thread's, whatever another one does.
+  @Test func aStallIsFiledUnderWhatTheOpenThreadDoes() async throws {
+    let transport = ScriptedTransport()
+    let model = try await self.model(transport)
+    #expect(model.stallContext == StallContext(phase: .other, size: .upTo12))
+    transport.script(.threadRead, [.hold])
+    let opening = Task { await model.openThread(id: "t2") }
+    try await waitUntil("the read is out") { transport.heldCount(.threadRead) == 1 }
+    #expect(model.stallContext.phase == .opening)
+    let items = (1...13).map {
+      DisplayItem(
+        id: "i\($0)", threadId: "t2", turnId: "u9", role: .assistant, type: "agentMessage",
+        payload: ["text": "Some"], sequence: $0, provenance: .live)
+    }
+    transport.release(
+      .threadRead,
+      with: try reply(ThreadRead.Result(thread: thread("t2"), turns: [], items: items, requests: [])))
+    await opening.value
+    #expect(model.stallContext == StallContext(phase: .opening, size: .upTo50))  // drawn, not settled
+    settle(model)
+    let started = PhoneFixture.turnEvent(.turnStateChanged, PhoneFixture.turn("u1", operationId: "op"))
+    model.apply(started)  // in `t1`
+    #expect(model.stallContext == StallContext(phase: .other, size: .upTo50))
+
+    await model.openThread(id: "t1")
+    settle(model)
+    try await sendGo(model, transport)
+    model.apply(started)
+    #expect(model.stallContext == StallContext(phase: .streaming, size: .upTo12))
+    model.apply(end(.completed))
+    #expect(model.stallContext.phase == .settling)
+    clock.advance(by: .milliseconds(1_499))
+    #expect(model.stallContext.phase == .settling)
+    clock.advance(by: .milliseconds(1))
+    #expect(model.stallContext.phase == .other)
+    await model.disconnect()
+  }
+
   /// A quick runtime can end the turn before the answer to the send.
   @Test func anEndBeforeTheAcceptanceCounts() async throws {
     let recorder = InUseRecorder(preferences: InMemoryPreferences(), clock: clock)
@@ -343,6 +430,9 @@ import WorkspaceProtocol
     let sent = try #require(model.pendingSends.values.first)
     let thread = PhoneFixture.thread(sent.threadId)
     transport.setRead(ThreadRead.Result(thread: thread, turns: [], items: [], requests: []))
+    // No snapshot lists it yet, and it is not gone for that.
+    try await model.refreshSnapshot()
+    #expect(model.inUse.runningTurns.count == 1)
     clock.advance(by: .milliseconds(40))
     transport.release(.threadStart, with: Phone.started(thread, sent.id))  // names the turn `turn-1`
     _ = await starting.value
@@ -441,7 +531,8 @@ import WorkspaceProtocol
     let recorder = bareRecorder()
     recorder.sendPressed("s1", threadId: "t1", kind: .b4)
     recorder.sendPressed("s2", threadId: "t2", kind: .agentProtocol)
-    recorder.deltaHeard(threadId: "t2", paced: true)
+    recorder.sendAccepted("s2", turnId: "u2", joined: false)
+    recorder.deltaHeard(threadId: "t2", turnId: "u2", paced: true)
     recorder.keepMoment()
     #expect(recorder.report().felt.last?.entries.compactMap(\.turn?.text) == [.reread, .delta])
   }
@@ -451,20 +542,71 @@ import WorkspaceProtocol
     for number in 1...3 { recorder.sendPressed("s\(number)", threadId: "t\(number)", kind: .codex) }
     recorder.turnsForgotten(of: "t2")
     #expect(recorder.runningTurns.count == 2)
+    recorder.turnsKept(of: ["t3", "t4"])
+    #expect(recorder.runningTurns.count == 1)
     recorder.turnsForgotten()
     #expect(recorder.runningTurns.isEmpty)
   }
 
-  /// A send that joined shares its turn with the one that made it.
-  @Test func twoSendsOfOneTurnBothEnd() {
+  /// A send that joined shares its turn with the one that made it, and has none of its times: two of one
+  /// event would say how long after the first the owner sent the second. The third was found by a lookup,
+  /// which does not say that it joined.
+  @Test func sendsOfOneTurnAllEnd() throws {
     let recorder = bareRecorder()
-    for (key, joined) in [("s1", false), ("s2", true)] {
+    for (key, joined) in [("s1", false), ("s2", true), ("s3", false)] {
       recorder.sendPressed(key, threadId: "t1", kind: .codex)
+      clock.advance(by: .milliseconds(3))
       recorder.sendAccepted(key, turnId: "u1", joined: joined)
+      clock.advance(by: .milliseconds(200))
     }
+    recorder.heard(try event(.messageDelta, "a"))
+    recorder.deltaHeard(threadId: "t1", turnId: "u1", paced: true)
+    recorder.textShown(threadId: "t1")
+    recorder.keepMoment()
     recorder.heard(end(of: 1))
     let turns = recorder.report().builds.last?.turns ?? []
-    #expect(turns.map(\.joined) == [false, true] && turns.allSatisfy { $0.outcome == .completed })
+    #expect(turns.map(\.joined) == [false, true, true] && turns.allSatisfy { $0.outcome == .completed })
+    #expect(turns.first?.firstEvent == 609_000 && turns.first?.ended == 609_000)
+    let joined = TurnRecord(
+      kind: .codex, outcome: .completed, text: .delta, paced: true, joined: true, accepted: 3_000)
+    #expect(turns.dropFirst().allSatisfy { $0 == joined })
+    // Nor while they run.
+    var running = joined
+    running.outcome = nil
+    #expect(recorder.report().felt.last?.entries.compactMap(\.turn).dropFirst() == [running, running])
+  }
+
+  /// What came before the send was accepted is sorted out once its turn is known.
+  @Test func anEarlierTurnsWorkBeforeTheAcceptanceIsNotTheNewOnes() throws {
+    let recorder = bareRecorder()
+    func delta(of turnId: String) throws {
+      recorder.heard(try event(.messageDelta, "text-\(turnId)", of: turnId))
+      recorder.deltaHeard(threadId: "t1", turnId: turnId, paced: true)
+    }
+    recorder.sendPressed("s1", threadId: "t1", kind: .codex)
+    clock.advance(by: .milliseconds(10))
+    recorder.heard(try event(.toolCompleted, "old", role: .tool, of: "u1"))
+    try delta(of: "u1")
+    clock.advance(by: .milliseconds(10))
+    recorder.heard(try event(.messageStarted, "new", of: "u2"))
+    clock.advance(by: .milliseconds(10))
+    recorder.sendAccepted("s1", turnId: "u2", joined: false)
+    clock.advance(by: .milliseconds(10))
+    try delta(of: "u1")
+    recorder.textShown(threadId: "t1")  // the old turn's
+    clock.advance(by: .milliseconds(10))
+    try delta(of: "u2")
+    clock.advance(by: .milliseconds(10))
+    recorder.textShown(threadId: "t1")
+    clock.advance(by: .milliseconds(10))
+    recorder.heard(
+      PhoneFixture.turnEvent(.turnFinished, PhoneFixture.turn("u2", operationId: "op", status: .terminal)))
+    #expect(
+      recorder.report().builds.last?.turns == [
+        TurnRecord(
+          kind: .codex, outcome: .completed, text: .delta, paced: true, accepted: 30_000,
+          firstEvent: 20_000, firstDelta: 50_000, firstShown: 60_000, lastDelta: 50_000, ended: 70_000)
+      ])
   }
 
   @Test func anotherClientInterruptsTheRunningTurns() {

@@ -521,15 +521,17 @@ public final class WorkspaceModel {
   /// Measures from now how long the main thread is held. Each app calls it once, and a test's model never
   /// does, since other tests' work would land in it. The context is read at every wait of the main loop.
   public func startStallMeter() {
-    inUse.startMeter { [weak self] in
-      guard let self else { return StallContext(phase: .other, size: .upTo12) }
-      let turn = self.selectedThreadId.flatMap { self.activeTurns[$0] }
-      return StallContext(
-        phase: StallPhase.of(
-          isOpening: self.inUse.isOpening, isStreaming: turn?.status == .running,
-          sinceTurnEnded: self.inUse.sinceTurnEnded),
-        size: SizeBand.of(self.detail?.items.count ?? 0))
-    }
+    inUse.startMeter { [weak self] in self?.stallContext ?? StallContext(phase: .other, size: .upTo12) }
+  }
+
+  /// What a stall that ends now is filed under.
+  var stallContext: StallContext {
+    let turn = selectedThreadId.flatMap { activeTurns[$0] }
+    return StallContext(
+      phase: StallPhase.of(
+        isOpening: inUse.isOpening, isStreaming: turn?.status == .running,
+        sinceTurnEnded: inUse.sinceTurnEnded),
+      size: SizeBand.of(detail?.items.count ?? 0))
   }
 
   /// Set after `connection.login`; the view opens it in the system browser and clears it.
@@ -1327,6 +1329,8 @@ public final class WorkspaceModel {
     threads = snapshot.threads
     // A thread deleted while its event could not be heard is only missing here.
     streams.documents.keepOnly(threadIds: listedThreadIds)
+    // One still being started may not be listed yet.
+    inUse.turnsKept(of: listedThreadIds.union(pendingSends.keys))
     pendingRequestTargets = pendingRequestTargets.filter { listedThreadIds.contains($0.value.threadId) }
     // A filter cleared with its connection was rebased on the threads from before this snapshot.
     if arrivalsAwaitSnapshot || connectionFilter != filterBefore {
@@ -3015,7 +3019,8 @@ public final class WorkspaceModel {
       if let itemId = event.nativeIds["itemId"], let delta = event.payload["delta"]?.stringValue {
         // Before the append, inside which text that is not paced is shown.
         if !delta.isEmpty {
-          inUse.deltaHeard(threadId: current.thread.id, paced: streams.pacing == .paced)
+          inUse.deltaHeard(
+            threadId: current.thread.id, turnId: event.turnId, paced: streams.pacing == .paced)
         }
         streams.append(delta, to: itemId)
       }
