@@ -127,9 +127,6 @@ private struct ReadObserver: View {
 final class SmokeDelegate: NSObject, NSApplicationDelegate {
   static var model: WorkspaceModel?
   private var quitting = false
-  func applicationDidFinishLaunching(_ notification: Notification) {
-    if let model = Self.model { StallControl.startIfAsked(model) }
-  }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     guard !quitting else { return .terminateNow }
     quitting = true

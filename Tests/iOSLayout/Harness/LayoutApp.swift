@@ -468,7 +468,6 @@ struct LayoutApp: App {
       transportProvider: { CountedTransport(transport, reads: briefs) }, accountSource: .host)
     model.accountHost = account
     model.hubLinkRefused = notice == "refused"
-    if StallControl.isAsked { model.startStallMeter() }
     if ProcessInfo.processInfo.environment["LAYOUT_HOLD_THREAD_OPEN"] == "1" { model.clock = HeldClock() }
     model.accountHasNoMac = screen == "connect-mac"
     if screen == "protocol-tabs" || screen == "detail" || screen == "notification-cold"
@@ -579,7 +578,6 @@ struct LayoutApp: App {
           if screen.hasPrefix("background") { DrawnScreensMark(model: model).frame(width: 1, height: 1) }
         }
         .overlay(alignment: .topTrailing) { TouchesHeardMark().frame(width: 1, height: 1) }
-        .modifier(StallControl(model: model))
         .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
         .environment(\._accessibilityReduceMotion, reduceMotion)

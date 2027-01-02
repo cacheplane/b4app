@@ -97,21 +97,11 @@ name_skipped() {
   python3 Scripts/ios_layout_results.py "$1" || true
 }
 
-# TEMPORARY (the stall meter's control): -quiet keeps what a test says out of the log, so its "7a " lines are
-# printed from what it attached to the results.
-say_control() {
-  said=$(mktemp -d)
-  xcrun xcresulttool export attachments --path "$1" --test-id StallControlLayoutTests --output-path "$said" \
-    >/dev/null 2>&1 || true
-  grep -rh --include='*.txt' '^7a ' "$said" || echo "7a not judged: iPhone tap: the test left no line"
-}
-
 results=${B4APP_LAYOUT_RESULTS:-"$PWD/.build/iOSLayout/Results-$(date -u +%Y%m%dT%H%M%S).xcresult"}
 if xcodebuild "$action" -quiet -project .build/iOSLayout/WorkspaceLayout.xcodeproj -scheme WorkspaceLayout \
   -destination "$destination" -parallel-testing-enabled NO \
   -disableAutomaticPackageResolution -derivedDataPath "$derived" \
   -resultBundlePath "$results" "$@"; then
-  say_control "$results"
   xcrun xcresulttool get test-results summary --path "$results" --compact > "$results.summary.json"
   python3 -c '
 import json, sys
@@ -123,7 +113,6 @@ if summary.get("totalTestCount", 0) == 0 or summary.get("result") != "Passed":
   name_skipped "$results"
 else
   result=$?
-  say_control "$results"
   if [ -d "$results" ]; then
     xcrun xcresulttool get test-results summary --path "$results" --compact || true
     name_skipped "$results"
