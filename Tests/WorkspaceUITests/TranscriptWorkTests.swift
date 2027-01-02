@@ -395,7 +395,7 @@
         try await settled(screen, live)
 
         var keys: [Counts] = []
-        func each(_ kind: RenderWork.Kind) -> [Int] { keys.map { $0[kind, default: 0] } }
+        @MainActor func each(_ kind: RenderWork.Kind) -> [Int] { keys.map { $0[kind, default: 0] } }
         do {
           // A key that never comes to rest still leaves those before it in the log.
           defer {
