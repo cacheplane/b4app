@@ -717,6 +717,12 @@ private let acme = AuthSession(
     try await ProtocolOperationTests.verifyLiveReplyAtStartUp(in: rig.accounts.scope())
   }
 
+  @Test func aProtocolAnswerLeavesNoReplyLiveAfterItsObserverEnds() async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    try await ProtocolPermissionTests.verifyAnswerAfterItsObserver(in: rig.accounts.scope())
+  }
+
   @Test func protocolApprovalResumesWithOneStreamingReply() async throws {
     let rig = try await Self.protocolRig()
     defer { Task { await rig.close() } }

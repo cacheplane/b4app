@@ -165,20 +165,8 @@ extension SessionService {
         channels: ["messages", "input", "lifecycle"], namespaces: [[]],
         descriptor: try ProtocolProjectionJSON(utf8: Data("{}".utf8)))
       let task = Task<Void, Never> {
-        defer {
-          conversation.close()
-          if protocolConversations[key]?.owner === conversation { protocolConversations[key] = nil }
-        }
-        if !Task.isCancelled {
-          // Cancelled before the flag is taken back, or a reread still waiting could put it there again.
-          let refresh = Task { await refreshQuietTurns(conversation, thread: thread, coverage: coverage) }
-          defer { refresh.cancel() }
-          try? await observeStagedProtocolThread(
-            connectionId: connection.id, threadId: thread.id, coverage: coverage, via: conversation.link,
-            conversation: conversation, reconcileOnOpen: reconcileOnOpen)
-        }
-        // Also for a task cancelled before it began: the conversation it replaced left the flag to it.
-        await endLiveReplies(threadId: thread.id, of: conversation)
+        await runProtocolObserver(
+          conversation, thread: thread, coverage: coverage, reconcileOnOpen: reconcileOnOpen)
       }
       protocolConversations[key] = (conversation, task)
     }
@@ -192,12 +180,32 @@ extension SessionService {
     return owner
   }
 
-  /// The observer of `conversation` ended for good, so this Mac no longer knows that the thread's reply grows:
-  /// the live flag goes, and the open clients read the thread again. Another conversation that has taken its
-  /// place answers for the flag itself, and a closing session leaves it to the next start-up.
-  func endLiveReplies(threadId: String, of conversation: ProtocolConversation) async {
-    if closing { return }
-    if let held = protocolConversations[Data(threadId.utf8)], held.owner !== conversation { return }
+  /// The whole work of a conversation's task. One cancelled before it began observes nothing, but it still
+  /// ends like the others: the conversation it replaced left the live flag to it.
+  func runProtocolObserver(
+    _ conversation: ProtocolConversation, thread: ConversationThread, coverage: ProtocolProjectionCoverage,
+    reconcileOnOpen: Bool
+  ) async {
+    if !Task.isCancelled {
+      // Cancelled before the flag is taken back, or a reread still waiting could put it there again.
+      let refresh = Task { await refreshQuietTurns(conversation, thread: thread, coverage: coverage) }
+      defer { refresh.cancel() }
+      try? await observeStagedProtocolThread(
+        connectionId: thread.connectionId, threadId: thread.id, coverage: coverage, via: conversation.link,
+        conversation: conversation, reconcileOnOpen: reconcileOnOpen)
+    }
+    // Gone before anyone hears of the end, so that a client's read then opens an observer of its own.
+    conversation.close()
+    let key = Data(thread.id.utf8)
+    if protocolConversations[key]?.owner === conversation { protocolConversations[key] = nil }
+    await endLiveReplies(threadId: thread.id)
+  }
+
+  /// With no conversation left for the thread, this Mac no longer knows that its reply grows: the live flag
+  /// goes, and the open clients read the thread again. A conversation that is there answers for the flag
+  /// itself, and a closing session leaves it to the next start-up.
+  func endLiveReplies(threadId: String) async {
+    guard !closing, protocolConversations[Data(threadId.utf8)] == nil else { return }
     do {
       guard try db.clearLiveReplies(threadId: threadId) > 0, let thread = try db.thread(id: threadId) else {
         return
@@ -354,8 +362,16 @@ extension SessionService {
     let owner = try await observeProtocolConversation(thread)
     guard let image = owner.image else { throw Self.recoveryRefusal }
     defer { owner.submitted() }
-    let result = try await answerStagedProtocolRequest(
-      image.thread, request: params.requestId, decision: decision, via: owner.link)
+    let result: ProtocolAnswerResult
+    do {
+      result = try await answerStagedProtocolRequest(
+        image.thread, request: params.requestId, decision: decision, via: owner.link)
+    } catch {
+      // The answer reads the thread by itself. An observer that ended during that read has already taken the
+      // live flag back, and the image it brings can hold the flag again.
+      await endLiveReplies(threadId: thread.id)
+      throw error
+    }
     // An accepted batch was published with its receipt. Of an answer that is only kept, or whose receipt
     // was lost, the other surfaces hear here that the prompt takes no other.
     switch result {

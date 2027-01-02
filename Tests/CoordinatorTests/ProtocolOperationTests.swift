@@ -370,6 +370,25 @@ enum ProtocolOperationTests {
       let task = try #require(held?.task)
       return (owner, task)
     }
+
+    /// The task of a conversation that was closed before it began, run from its start to its end.
+    func runClosedObserver() async throws {
+      let peer = self.peer
+      let sessions = self.sessions
+      let thread = self.thread
+      let coverage = try ProtocolPermissionTests.coverage()
+      let closed = ProtocolConversation { _ in peer }
+      let task = Task {
+        while !Task.isCancelled { await Task.yield() }
+        await sessions.runProtocolObserver(closed, thread: thread, coverage: coverage, reconcileOnOpen: true)
+      }
+      task.cancel()
+      await task.value
+    }
+
+    func isObserved() async -> Bool {
+      await sessions.protocolConversations[Data(thread.id.utf8)] != nil
+    }
   }
 
   static func verifyEndedObserver(in scope: AccountScope, runs: Bool) async throws {
@@ -382,9 +401,10 @@ enum ProtocolOperationTests {
 
     // The end of an observer that another has replaced says nothing about the run.
     let peer = h.peer
-    let replaced = ProtocolConversation { _ in peer }
-    await h.sessions.endLiveReplies(threadId: h.thread.id, of: replaced)
+    try await h.runClosedObserver()
     #expect(try h.reply().isLiveReply)
+    let held = await h.sessions.protocolConversations[Data(h.thread.id.utf8)]
+    #expect(held?.owner === first.owner)
 
     // A refusal ends the observer for good.
     let before = await log.sequence
@@ -395,11 +415,17 @@ enum ProtocolOperationTests {
     #expect(left.payload["partial"] == true)
     #expect(left.payload["text"] == "growing")
     #expect(try await h.told(since: before) == [.threadUpdated])
+    #expect(await !h.isObserved())
 
-    // With nothing to take back, nothing is published, so no client reads and reopens for it.
+    // An open client reads the thread again on that event. If its observer is refused at once there is
+    // nothing to take back, so nothing is published and the client does not go round again.
     let quiet = await log.sequence
-    await h.sessions.endLiveReplies(threadId: h.thread.id, of: replaced)
+    let reads = await peer.threadReads
+    await peer.disconnect(refuseRead: .http(status: 403))
+    _ = try await h.sessions.threadRead(.init(threadId: h.thread.id))
+    #expect(await peer.threadReads == reads + 1)
     #expect(try await h.told(since: quiet).isEmpty)
+    #expect(await !h.isObserved())
 
     // The next ordinary read finds the run still going; closing the conversation ends it again.
     let second = try await h.open()
@@ -407,10 +433,22 @@ enum ProtocolOperationTests {
     await h.sessions.closeProtocolConversation(Data(h.thread.id.utf8))
     await second.task.value
     #expect(try !h.reply().isLiveReply)
+
+    // A flag that the replaced conversation left goes even if the one after it was closed before it began.
+    _ = try await h.sessions.recoverStagedProtocolThread(
+      connectionId: h.thread.connectionId, threadId: h.thread.id,
+      coverage: ProtocolPermissionTests.coverage(), via: peer.link)
+    #expect(try h.reply().isLiveReply)
+    let last = await peer.threadReads
+    try await h.runClosedObserver()
+    #expect(try !h.reply().isLiveReply)
+    #expect(await peer.threadReads == last)
   }
 
   static func verifyLiveReplyAtStartUp(in scope: AccountScope) async throws {
     let h = try await LiveReplyHarness(scope, runs: true)
+    // Also when `open` throws: the observer must not outlive the test's database.
+    defer { Task { await h.sessions.shutdown() } }
     let observer = try await h.open()
     await h.sessions.shutdown()
     await observer.task.value
