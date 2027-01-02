@@ -69,10 +69,25 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
   private var toolResult: AgentProtocol.Value?
   func showTool(_ result: AgentProtocol.Value) { toolResult = result }
   func advanceHead() { advanced = true }
-  private var reply: (draft: String?, checkpoint: String, independent: Bool)?
-  func showReply(_ draft: String?, checkpoint: String = "ready", independent: Bool = false) {
-    reply = (draft, checkpoint, independent)
+  private var reply: (draft: String?, checkpoint: String, independent: Bool, state: String, ended: Bool)?
+  /// `state` is the draft record's. The run and its turn go on while there is a draft, unless they `ended`
+  /// and left its record as it was.
+  func showReply(
+    _ draft: String?, checkpoint: String = "ready", independent: Bool = false, state: String = "open",
+    ended: Bool = false
+  ) {
+    reply = (draft, checkpoint, independent, state, ended)
     sequence += 1
+  }
+  private var heldRead: (stream: AsyncStream<Void>, continuation: AsyncStream<Void>.Continuation)?
+  /// The thread moves on, and its next read waits for `releaseRead`.
+  func holdNextRead() {
+    sequence += 1
+    heldRead = AsyncStream<Void>.makeStream()
+  }
+  func releaseRead() {
+    heldRead?.continuation.finish()
+    heldRead = nil
   }
   func rollback() { rolledBack = true; sequence += 1 }
   func repeatGrant(_ value: Bool) { leaking = value }
@@ -94,6 +109,7 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
   func thread(id: UUID) async throws -> AgentProtocol.Thread {
     reads += 1
     guard !denied else { throw AgentProtocolTransportError.http(status: 403) }
+    if let heldRead { for await _ in heldRead.stream {} }
     #expect(id.uuidString.lowercased() == native)
     var source = try fixture("authorized Thread recovery envelope")
     var pending = try fixture("pending")
@@ -143,7 +159,8 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
     }
     if let reply {
       let run = AgentProtocol.Value.string("f6698de1-057b-47be-87e1-6e7ba95706ad")
-      let open = reply.draft != nil
+      let drafted = reply.draft != nil
+      let open = drafted && !reply.ended
       image["pending"] = .array([])
       image["turn"]?["currentRunId"] = run
       image["turn"]?["state"] = .string(open ? "running" : "completed")
@@ -157,9 +174,9 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
       let draft = AgentProtocol.Value.object([
         "id": .string("draft"), "runId": run, "turnId": .string(native),
         "type": .string("message"), "namespace": .array([]),
-        "state": .string(open ? "open" : "completed"), "sourceSeq": .integer(Int64(sequence)),
+        "state": .string(drafted ? reply.state : "completed"), "sourceSeq": .integer(Int64(sequence)),
         "effectsUncertain": .bool(false),
-        "payload": .object(["messageId": .string(open ? "draft" : "checkpoint")]),
+        "payload": .object(["messageId": .string(drafted ? "draft" : "checkpoint")]),
       ])
       var earlier = draft
       earlier["id"] = .string("other")
@@ -323,6 +340,33 @@ enum ProtocolPermissionTests {
     #expect(try warning([]))
   }
 
+  @Test static func anOpenRecordIsLiveOnlyWhileItsOwnTurnGoesOn() async throws {
+    let image = try await RecoveryPeer().fixture("recovery")
+    guard case .array(let records) = image["activity"], let record = records.first,
+      let summary = image["turn"]
+    else { throw SessionService.recoveryRefusal }
+    func live(_ state: String, turn: String?, sameTurn: Bool = true) throws -> Bool {
+      var row = record
+      row["state"] = .string(state)
+      if !sameTurn { row["turnId"] = .string(UUID().uuidString.lowercased()) }
+      let activity = try JSONDecoder().decode(AgentProtocol.Activity.self, from: JSONEncoder().encode(row))
+      guard let turn else { return activity.isLive(in: nil) }
+      var changed = summary
+      changed["state"] = .string(turn)
+      return activity.isLive(
+        in: try JSONDecoder().decode(AgentProtocol.TurnSummary.self, from: JSONEncoder().encode(changed)))
+    }
+    #expect(try live("open", turn: "running"))
+    #expect(try live("open", turn: "waiting"))
+    for ended in ["completed", "stopped", "error", "timeout"] { #expect(try !live("open", turn: ended)) }
+    for state in ["interrupted", "completed", "failed", "cancelled"] {
+      #expect(try !live(state, turn: "running"))
+    }
+    #expect(try !live("open", turn: "running", sameTurn: false))
+    // A page of older history names no turn.
+    #expect(try !live("open", turn: nil))
+  }
+
   static func verifyResumedReply(in scope: AccountScope) async throws {
     let peer = RecoveryPeer()
     let db = scope.database
@@ -375,6 +419,7 @@ enum ProtocolPermissionTests {
       let items = try await replies()
       #expect(items.map { $0.payload["text"]?.stringValue } == [text])
       #expect(items.first?.payload["partial"] == true)
+      #expect(items.first?.payload["live"] == true)
       #expect(try db.turn(id: turn.id)?.status == .running)
     }
     await peer.showReply("ready", independent: true)
@@ -383,10 +428,21 @@ enum ProtocolPermissionTests {
     await peer.showReply("rea", checkpoint: "other")
     #expect(try await replies().map { $0.payload["text"]?.stringValue } == ["rea", "other"])
     #expect(try db.turn(id: turn.id)?.status == .stopping)
+    // An interrupted record really is partial, though its turn goes on.
+    await peer.showReply("rea", checkpoint: "other", state: "interrupted")
+    let interrupted = try #require(try await replies().first { $0.payload["text"] == "rea" })
+    #expect(interrupted.payload["partial"] == true)
+    #expect(interrupted.payload["live"] == nil)
+    // So is one whose turn ended with its record still open.
+    await peer.showReply("rea", checkpoint: "other", ended: true)
+    let left = try #require(try await replies().first { $0.payload["text"] == "rea" })
+    #expect(left.payload["partial"] == true)
+    #expect(left.payload["live"] == nil)
     await peer.showReply(nil)
     let final = try await replies()
     #expect(final.map { $0.payload["text"]?.stringValue } == ["ready"])
     #expect(final.first?.payload["partial"] == nil)
+    #expect(final.first?.payload["live"] == nil)
     #expect(await peer.commands == 1)
   }
 
@@ -469,6 +525,42 @@ enum ProtocolPermissionTests {
     #expect(await peer.commands == 1)
   }
 
+  /// An answer reads the thread by itself. If the observer ends during that read, the image still says that
+  /// the reply grows, and no observer is left to take that back.
+  static func verifyAnswerAfterItsObserver(in scope: AccountScope) async throws {
+    let peer = RecoveryPeer()
+    await peer.holdOpen()
+    let thread = "late"
+    try insertThread(thread, in: scope, peer)
+    var context = await scope.sessions.context
+    context.protocolTransport = { _ in peer }
+    let sessions = SessionService(context: context)
+    defer { Task { await sessions.shutdown() } }
+    _ = try await sessions.threadRead(.init(threadId: thread))
+    let request = try #require(try scope.database.pendingRuntimeRequests(threadId: thread).first)
+    let held = await sessions.protocolConversations[Data(thread.utf8)]
+    let observer = try #require(held?.task)
+
+    let reads = await peer.reads
+    await peer.holdNextRead()
+    let answer = Task { try await sessions.requestRespond(.init(requestId: request.id, decision: .deny)) }
+    let deadline = ContinuousClock.now + .seconds(20)
+    while await peer.reads == reads, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(await peer.reads == reads + 1)
+    await sessions.closeProtocolConversation(Data(thread.utf8))
+    await observer.value
+    await peer.releaseRead()
+    await #expect(throws: WorkspaceError.self) { try await answer.value }
+
+    // The text is from the image that came after the end.
+    let reply = try #require(
+      try scope.database.displayItems(threadId: thread).last { $0.role == .assistant })
+    #expect(reply.payload == ["text": "partial 3", "partial": true])
+    #expect(await peer.commands == 0)
+  }
+
   static func coverage(wide: Bool = false) throws -> ProtocolProjectionCoverage {
     ProtocolProjectionCoverage(
       channels: wide ? ["messages", "input", "custom"] : ["messages", "input"], namespaces: [[]],
@@ -525,6 +617,8 @@ enum ProtocolPermissionTests {
     let reply = try #require(wire.first { $0["table"] == "displayItems" })
     let items = try scope.database.displayItems(threadId: "recover")
     #expect(first.payload == prompt["value"]?["payload"])
+    // No local turn says that this reply goes on: only the image does.
+    #expect(try scope.database.turns(threadId: "recover").isEmpty)
     #expect(items.last { $0.role == .assistant }?.payload == reply["value"]?["payload"])
     let draft = try await scope.sessions.answerStagedProtocolRequest(
       current, request: first.id, decision: .once, via: peer.link)
@@ -543,6 +637,8 @@ enum ProtocolPermissionTests {
     let replies = items.filter { $0.role == .assistant }
     #expect(replies.map { $0.payload["text"]?.stringValue } == ["older", "partial 7"])
     #expect(replies.last?.payload["partial"]?.boolValue == true)
+    // The restart took this back: no observer has said since that the reply still grows.
+    #expect(replies.last?.payload["live"] == nil)
     #expect(replies.last?.payload["effectsUncertain"] == nil)
     #expect(items.filter { $0.role == .system && $0.type == "protocolEffects" }.count == 1)
     let old = try db.pendingRuntimeRequests(threadId: "recover")
