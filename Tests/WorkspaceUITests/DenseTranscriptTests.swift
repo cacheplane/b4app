@@ -149,6 +149,22 @@ extension DenseTranscript.Destination {
     #expect(ids(entries).contains("ch"))
   }
 
+  @Test func revealReadsTheOrderThatIsDrawn() throws {
+    let turns = [
+      turn("t1"), turn("t2", .terminal, .failed, submission: .prepared), turn("t3", .running, nil),
+    ]
+    let items = numbered([
+      user("u1"), user("u2", turn: "t2"), command("c1", turn: nil), user("u3", turn: "t3"),
+    ])
+    let reveal = try #require(DenseTranscript.reveal(itemId: "c1", items: items, turns: turns).row)
+    #expect(reveal.groups == ["t1"])
+    #expect(ids(DenseTranscript.entries(items: items, turns: turns, open: reveal.groups)).contains("c1"))
+    // Nothing draws the message that never left: nothing is opened for it, and the jump says `notDrawn` (D-438).
+    #expect(
+      DenseTranscript.reveal(itemId: "u2", items: items, turns: turns)
+        == .row(DenseTranscript.Reveal(groups: [], rowId: "u2")))
+  }
+
   @Test func revealGrowsTheWindowToAnEarlyRow() throws {
     var items: [DisplayItem] = []
     var turns: [Turn] = []
@@ -189,6 +205,15 @@ extension DenseTranscript.Destination {
     partial.payload = ["text": "Earlier", "partial": true]
     let result = entries([user("u"), partial, message("last")], turns: [turn()])
     #expect(ids(result) == ["u", "protocol.v1.first", "last"])
+  }
+
+  /// True before `isOwnMessage` stopped copying the text, and kept: `Character.isWhitespace` would make a zero-width
+  /// space an answer.
+  @Test(arguments: ["", " \r\n\t", "\u{200B}", "\u{00A0}"]) func aMessageOfOnlySpaceIsNoAnswer(_ text: String)
+  {
+    #expect(!DenseTranscript.isOwnMessage(message("m", text: text)))
+    let result = entries([user("u"), message("a"), message("m", text: text)], turns: [turn()])
+    #expect(ids(result) == ["u", "steps-t1", "a"])
   }
 
   // MARK: message phase
@@ -1315,6 +1340,34 @@ extension DenseTranscript.Destination {
   private func row(_ id: String, in entries: [DenseTranscript.Entry]) -> DenseTranscript.StepRow? {
     rows(entries).first { $0.id == id }
   }
+
+  #if DEBUG
+    @Test func onlyAnOpenedAgentBuildsEvidence() {
+      let thread = "evidence-\(UUID().uuidString)"
+      let input: [String: JSONValue] = ["name": "Read", "input": ["file_path": "a.swift"], "output": "ok"]
+      var agent = input
+      agent["agent"] = true
+      agent["title"] = "look"
+      let items = numbered([
+        user("u"), item("c1", role: .tool, type: "toolUse", status: "completed", payload: input),
+        item("c2", role: .tool, type: "toolUse", status: "failed", payload: input),
+        item("a1", role: .tool, type: "subAgent", status: "completed", payload: agent),
+      ]).map { item in
+        var item = item
+        item.threadId = thread
+        return item
+      }
+      func opened(_ open: Set<String>) -> [DenseTranscript.Entry] {
+        DenseTranscript.entries(items: items, turns: [turn()], open: open)
+      }
+      func evidence() -> Int { RenderWork.counts(of: thread)[.evidence] ?? 0 }
+      let steps = rows(opened(["t1"]))
+      #expect(steps.map(\.id) == ["c1", "c2", "a1"] && steps.allSatisfy(\.opens))
+      #expect(evidence() == 0)
+      #expect(opened(["t1", "a1"]).contains { if case .output = $0 { true } else { false } })
+      #expect(evidence() == 1)
+    }
+  #endif
 
   /// The call, its three children (two tools and the sub-agent's message), and a command of the turn's
   /// own; the sub-agent's message comes last, where a turn's answer stands.

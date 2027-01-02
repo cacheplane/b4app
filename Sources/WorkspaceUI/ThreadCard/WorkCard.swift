@@ -203,9 +203,10 @@ struct WorkCard: Equatable, Sendable, Identifiable {
   }
 
   /// `isSending`: the owner's message is on its way and nobody has answered for it. `open`: the ids of the
-  /// steps, agents and commands that are open.
+  /// steps, agents and commands that are open. `orders` keeps the order of the thread's items between calls.
   static func of(
-    _ detail: ThreadDetail, isSending: Bool = false, open: Set<String> = [], asking: Asking = Asking()
+    _ detail: ThreadDetail, isSending: Bool = false, open: Set<String> = [], asking: Asking = Asking(),
+    orders: ThreadOrderMemo? = nil
   ) -> WorkCard? {
     RenderWork.note(.cards, in: detail.thread.id)
     let held = CardProblem.heldTurn(in: detail, facts: asking.facts)
@@ -216,10 +217,8 @@ struct WorkCard: Equatable, Sendable, Identifiable {
     guard turn != nil || isSending || pending.asked != nil || pending.aside != nil || problem != nil
     else { return nil }
 
-    let ordered = DenseTranscript.drawn(detail.items).enumerated().sorted {
-      ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset)
-    }.map(\.element)
-    let tree = DenseTranscript.Tree(ordered)
+    let order = orders.order(items: detail.items, turns: detail.turns)
+    let (ordered, tree) = (order.ordered, order.tree)
     func asked(_ request: RuntimeRequest, of all: [RuntimeRequest]) -> Asked {
       let native = CardRequest.nativeItemId(of: request)
       let item = native.flatMap { id in ordered.first { $0.nativeItemId == id } }
@@ -235,8 +234,7 @@ struct WorkCard: Equatable, Sendable, Identifiable {
     var card: WorkCard
     var isPlaced = false
     if let turn, turn.status != .submitting {
-      let topLevel = ordered.filter { !tree.isChild($0) }
-      let keys = DenseTranscript.groupKeys(topLevel)
+      let (topLevel, keys) = (order.topLevel, order.groupKeys)
       let start = keys.firstIndex(of: turn.id) ?? topLevel.count
       let items = zip(topLevel, keys).filter { $0.1 == turn.id && $0.0.role != .user && $0.0.role != .system }
         .map { DenseTranscript.settled($0.0, in: turn) }
@@ -271,14 +269,14 @@ struct WorkCard: Equatable, Sendable, Identifiable {
   /// What must be open for the card to draw the row of `itemId`, which has run; nil when it is not the card's
   /// to show.
   static func holders(
-    of itemId: String, in detail: ThreadDetail, asking: Asking = Asking()
+    of itemId: String, in detail: ThreadDetail, asking: Asking = Asking(), orders: ThreadOrderMemo? = nil
   ) -> Set<String>? {
-    let ordered = DenseTranscript.drawn(detail.items).sorted { $0.sequence < $1.sequence }
-    let tree = DenseTranscript.Tree(ordered)
-    let agents = Set(DenseTranscript.ancestors(of: itemId, in: ordered, tree: tree).map(\.id))
-    for case .step(let step) in of(detail, asking: asking)?.rows ?? [] {
+    let order = orders.order(items: detail.items, turns: detail.turns)
+    let agents = Set(
+      DenseTranscript.ancestors(of: itemId, in: order.ordered, tree: order.tree).map(\.id))
+    for case .step(let step) in of(detail, asking: asking, orders: orders)?.rows ?? [] {
       let open = agents.union([step.id, DenseTranscript.earlierId(step.id)])
-      let rows = of(detail, open: open, asking: asking)?.rows ?? []
+      let rows = of(detail, open: open, asking: asking, orders: orders)?.rows ?? []
       if rows.contains(where: { if case .work(let entry) = $0 { entry.id == itemId } else { false } }) {
         return open
       }

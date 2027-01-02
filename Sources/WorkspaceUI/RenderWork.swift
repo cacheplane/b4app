@@ -7,6 +7,8 @@ enum RenderWork {
     case projections
     /// Groups and turns without items that those calls went through.
     case turnsLaidOut
+    /// Orders of a thread's items made (`ThreadOrder`).
+    case orders
     /// Calls of `WorkCard.of`, those that make no card included.
     case cards
     /// Payloads read for what a step shows.

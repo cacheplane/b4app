@@ -80,6 +80,7 @@ struct ThreadDetailView: View {
     private var connection: Connection? { model.connection(id: thread.connectionId) }
   #else
     @State private var cardRoom = CardRoom()
+    @State private var threadOrders = ThreadOrderMemo()
   #endif
 
   var body: some View {
@@ -118,6 +119,8 @@ struct ThreadDetailView: View {
               ThreadDock(model: model, detail: detail).background(LLA.Color.bg)
                 .environment(\.cardRoom, cardRoom)
             }
+            // Outside the inset, so the transcript and the card read one order.
+            .environment(\.threadOrders, threadOrders)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { cardRoom.measured(column: $0) }
         #endif
       } else if model.detailLoading {

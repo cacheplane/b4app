@@ -20,8 +20,9 @@ import WorkspaceProtocol
 struct TranscriptGrowthTimingTests {
   enum Rule: String, CaseIterable { case line, card, workCard }
   static let itemLimit = 64.0
-  /// Text that is not drawn is still read. The ratios are already near 2, so catching that text takes a longer
-  /// n or a count of `.evidence`, not a lower limit.
+  /// Catches only strongly super-linear growth: the ratios were near 2 at first. That a closed row builds no
+  /// evidence text is held by the count of `.evidence` (`DenseTranscriptTests.onlyAnOpenedAgentBuildsEvidence`),
+  /// not by this limit.
   static let textLimit = 64.0
 
   @Test(arguments: Rule.allCases) func itemsGrow(_ rule: Rule) throws {

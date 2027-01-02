@@ -100,4 +100,53 @@ import WorkspaceProtocol
     #expect(detail.rawCut)
     #expect(!ToolEvidence.detail(of: tool("plan_update", ["event": "plan_update"])).rawCut)
   }
+
+  /// What `DenseTranscript` asked of a detail before `hasDetail`: the oracle.
+  static func shows(_ detail: ToolEvidence.Detail) -> Bool {
+    detail.input != nil || detail.output != .none || detail.exitCode != nil || !detail.changes.isEmpty
+      || detail.raw != nil
+  }
+
+  @Test func hasDetailIsWhatTheDetailShows() {
+    let keys = ["input", "arguments", "aggregatedOutput", "output", "exitCode", "changes"]
+    let values: [JSONValue?] = [nil, .null, "", " \n", ["k": 1], [], [["path": "a"]], 7, true]
+    let directories: [JSONValue?] = [nil, "/repo", "", .null, 7]
+    // Gathered, since a wrong rule would be wrong for hundreds of them.
+    var wrong: [JSONValue] = []
+    func check(_ payload: JSONValue) {
+      var item = tool("toolCall", [:])
+      item.payload = payload
+      let shown = Self.shows(ToolEvidence.detail(of: item))
+      if ToolEvidence.hasDetail(of: item) != shown { wrong.append(payload) }
+    }
+    // Every key alone, and every two together: one hides the other where both name the same thing.
+    for (index, first) in keys.enumerated() {
+      for second in keys[(index + 1)...] {
+        for a in values {
+          for b in values {
+            for cwd in directories {
+              var payload: [String: JSONValue] = [:]
+              payload[first] = a
+              payload[second] = b
+              payload["cwd"] = cwd
+              check(.object(payload))
+            }
+          }
+        }
+      }
+    }
+    let others: [JSONValue] = [.null, "text", [], 7]
+    for payload in others { check(payload) }
+    #expect(wrong.isEmpty, "\(wrong.count) payloads, the first: \(Array(wrong.prefix(5)))")
+  }
+
+  @Test func aDirectoryAloneOpensNothingAndANullInputHidesTheArguments() {
+    func has(_ payload: [String: JSONValue]) -> Bool {
+      ToolEvidence.hasDetail(of: tool("toolCall", payload))
+    }
+    #expect(!has(["cwd": "/repo", "status": "inProgress"]))
+    #expect(!has(["cwd": "/repo", "input": .null, "arguments": ["q": 1]]))
+    #expect(has(["cwd": "/repo", "output": .null]))
+    #expect(has(["name": "t"]))
+  }
 }

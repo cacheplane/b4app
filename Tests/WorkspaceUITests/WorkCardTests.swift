@@ -180,6 +180,24 @@ import WorkspaceProtocol
     #expect(F.ids(F.entries(turns, items)) == ["u", "reply", "u2", "note-t2"])
   }
 
+  /// Two sends that never left: the first is not drawn, so a command after it is the turn's before it.
+  @Test func theCardReadsTheTranscriptsOrder() {
+    let turns = [
+      F.ended(openWork: 1), F.ended(.failed, "t2", submission: .prepared),
+      F.ended(.failed, "t3", submission: .prepared),
+    ]
+    let items = [
+      F.user(), F.agent("a1"), F.user("u2", turn: "t2"), F.runs("c1", turn: nil), F.user("u3", turn: "t3"),
+    ]
+    // The transcript leaves the command to the card.
+    #expect(F.ids(F.entries(turns, items)) == ["u", "u3", "note-t3"])
+    #expect(drawn(made(turns, items)) == ["✓ 1 step", "* Agent: check the hub's query", "  Working"])
+    // So a jump to it goes to the card, which opens what holds it.
+    #expect(
+      DenseTranscript.reveal(itemId: "c1", items: F.numbered(items), turns: turns, form: .card) == .card)
+    #expect(WorkCard.holders(of: "c1", in: F.detail(turns, items))?.contains(WorkCard.soleId) == true)
+  }
+
   @Test func theStepThatNeedsTheOwnerSaysSo() {
     let turn = F.turn("t1", .waitingForUser)
     let approval = made(

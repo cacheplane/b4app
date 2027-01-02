@@ -41,8 +41,8 @@ enum ToolEvidence {
       Change(path: $0["path"]?.stringValue ?? "", diff: $0["diff"]?.stringValue)
     }
     var detail = Detail(
-      cwd: payload["cwd"]?.stringValue, input: text(payload["input"] ?? payload["arguments"]),
-      output: output(payload["aggregatedOutput"] ?? payload["output"]),
+      cwd: payload["cwd"]?.stringValue, input: text(inputValue(payload)),
+      output: output(outputValue(payload)),
       exitCode: payload["exitCode"]?.numberValue.map { Int($0) }, changes: changes, raw: nil)
     if detail.cwd == nil, detail.input == nil, detail.output == .none, detail.exitCode == nil, changes.isEmpty
     {
@@ -55,6 +55,32 @@ enum ToolEvidence {
       detail.rawCut = whole.count > rawLimit
     }
     return detail
+  }
+
+  /// Whether `detail(of:)` has something to draw beside the directory: an input, an output, an exit code, changes,
+  /// or the payload itself. Read from the payload's shape alone, so a closed row builds no text. The payload stands
+  /// in only where nothing else was found, the directory included.
+  static func hasDetail(of item: DisplayItem) -> Bool {
+    let payload = item.payload
+    if payload["cwd"]?.stringValue == nil { return true }
+    if let input = inputValue(payload), !input.isNull { return true }
+    return outputValue(payload) != nil || payload["exitCode"]?.numberValue != nil
+      || payload["changes"]?.arrayValue?.isEmpty == false
+  }
+
+  /// The detail's output alone.
+  static func output(of item: DisplayItem) -> Output {
+    RenderWork.note(.evidence, in: item.threadId)
+    return output(outputValue(item.payload))
+  }
+
+  /// A null `input` still hides the `arguments`.
+  private static func inputValue(_ payload: JSONValue) -> JSONValue? {
+    payload["input"] ?? payload["arguments"]
+  }
+
+  private static func outputValue(_ payload: JSONValue) -> JSONValue? {
+    payload["aggregatedOutput"] ?? payload["output"]
   }
 
   private static func output(_ value: JSONValue?) -> Output {
