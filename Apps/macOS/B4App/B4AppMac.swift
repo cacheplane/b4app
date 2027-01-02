@@ -116,7 +116,7 @@ private struct ViewMenuCommands: Commands {
 final class AppDelegate: NSObject, NSApplicationDelegate {
   private var quitDecided = false
   private var wakeObserver: (any NSObjectProtocol)?
-  private var seenObserver: (any NSObjectProtocol)?
+  private var visibility: AppVisibility?
   private var sleepObserver: (any NSObjectProtocol)?
   private var projectMonitor: Task<Void, Never>?
 
@@ -151,15 +151,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ) { _ in
       Task { @MainActor in await sharedModel.reconcileAfter("wake") }
     }
-    // The numbers from use are taken only while a window of the app can be seen. Both blocks act at
-    // once: a task made as the Mac falls asleep can run after it wakes.
-    sharedModel.inUse.isSeen = NSApp.occlusionState.contains(.visible)
+    // The numbers from use are taken only while a window of the app can be seen, which its item in the
+    // menu bar does not count as (`AppVisibility`). At launch there may be none yet: the meter then starts
+    // with the first.
+    visibility = AppVisibility { sharedModel.inUse.isSeen = $0 }
     sharedModel.startStallMeter()
-    seenObserver = NotificationCenter.default.addObserver(
-      forName: NSApplication.didChangeOcclusionStateNotification, object: nil, queue: .main
-    ) { _ in
-      MainActor.assumeIsolated { sharedModel.inUse.isSeen = NSApp.occlusionState.contains(.visible) }
-    }
+    // At once: a task made as the Mac falls asleep can run after it wakes.
     sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
     ) { _ in
