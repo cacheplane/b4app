@@ -89,14 +89,14 @@ extension ProjectSourceRoot.Snapshot {
       issues.append("Set private to true in package.json before requesting a preview.")
     }
     let runtime = ["@b4run/cli", "@b4run/sdk", "@b4run/langchain", "@langchain/langgraph-sdk"]
-    if !["0.15.18", "0.15.19"].contains(declared["@b4run/cli"]?.stringValue ?? "")
+    if !["0.15.18", "0.15.19", "0.15.20"].contains(declared["@b4run/cli"]?.stringValue ?? "")
       || runtime.contains(where: {
         declared[$0]?.stringValue == nil
           || declared[$0]?.stringValue != packages?["node_modules/" + $0]?["version"]?.stringValue
       }) || packages?.objectValue?.values.contains(where: { $0["inBundle"] == true }) == true
     {
       issues.append(
-        "Pin the four runtime dependencies to their locked versions. Use @b4run/cli 0.15.18 or 0.15.19 and unbundled packages."
+        "Pin the four runtime dependencies to their locked versions. Use @b4run/cli 0.15.18, 0.15.19 or 0.15.20 and unbundled packages."
       )
     }
     if inventory["src/auth.ts"] != "44edec0c406fa28e2ee215e2ac01f742586e3b3786b0091623e68e6c49ca9d2f"

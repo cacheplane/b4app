@@ -51,7 +51,7 @@ struct ProjectLibraryTests {
     #expect(starter.canSync && !starter.canPreview)
     #expect(starter.tools == ["src/app/hello/tools/greet.ts"])
     #expect(starter.dependencies.contains("@b4run/cli@0.15.16"))
-    try f.upgrade()
+    try f.upgrade(version: "0.15.20")
     let report = try await watcher.inspect(.init(project: path))
     #expect(report.canSync && report.canPreview && report.previewPolicy == nil)
     #expect(report.agents == ["/docs/weekly#agent", "/hello#agent"])
@@ -76,11 +76,11 @@ struct ProjectLibraryTests {
 
 extension SourceFixture {
   /// Synthetic lock data. Nothing in this tree is installed or executed.
-  fileprivate func upgrade() throws {
+  fileprivate func upgrade(version: String = "0.15.19") throws {
     for name in ["package.json", "package-lock.json"] {
       let url = project.appending(path: name)
       let before = try String(contentsOf: url, encoding: .utf8)
-      try Data(before.replacingOccurrences(of: "0.15.16", with: "0.15.19").utf8).write(to: url)
+      try Data(before.replacingOccurrences(of: "0.15.16", with: version).utf8).write(to: url)
     }
     let folder = project.appending(path: "src/app/(group)/docs/weekly")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

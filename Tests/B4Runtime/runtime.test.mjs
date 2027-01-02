@@ -67,6 +67,12 @@ test('real B4 executes a tool and sends its actual result to the next model roun
   assert.equal(text(events), 'The real fixture lookup returned fixture-value.');
   const requests = fixture.assertProviderRequests();
   assert.equal(requests.length, 2);
+  for (const name of ['fixture_lookup', 'fixture_guarded']) {
+    const schema = requests[0].body.tools.find((tool) => tool.function.name === name)?.function.parameters;
+    assert.deepEqual(schema?.required, ['query'], name);
+    assert.equal(schema.properties.query.type, 'string');
+    assert.equal(schema.additionalProperties, false);
+  }
   const returned = requests[1].body.messages.find((m) => m.role === 'tool');
   assert.ok(returned, 'the runtime must return the tool result to the provider');
   assert.equal(returned.tool_call_id, result.toolCallId);
