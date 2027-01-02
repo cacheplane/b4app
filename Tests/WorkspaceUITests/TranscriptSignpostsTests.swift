@@ -277,6 +277,18 @@
       #expect(ends("reveal", in: probe) == [[20]])  // ten characters of two bytes
     }
 
+    /// A tick that comes late is one reveal, so one mark, with all the bytes it caught up on.
+    @Test func aLateTickIsOneMark() {
+      let ticker = ManualTicker()
+      let stream = MessageStream(pacing: .paced, ticker: ticker)
+      let probe = TranscriptSignposts.Probe()
+      TranscriptSignposts.$probe.withValue(probe) {
+        stream.append(String(repeating: "a", count: 120))
+        ticker.fire(beats: 3)
+      }
+      #expect(ends("reveal", in: probe) == [[29]])
+    }
+
     // The hosted tests read the first mark, made as their own screen is first laid out: a later turn of the run
     // loop could draw another suite's window under the same probe.
 

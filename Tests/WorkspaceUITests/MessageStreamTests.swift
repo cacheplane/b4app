@@ -23,6 +23,63 @@ import Testing
     #expect(stream.shown.count == 20)  // 10 + ceil(110 / 12)
   }
 
+  /// A slow frame does not slow the text: a tick that comes three beats late shows what three ticks do.
+  @Test func aLateTickCatchesUpInOneReveal() {
+    let ticker = ManualTicker()
+    let stream = MessageStream(pacing: .paced, ticker: ticker)
+    var reveals = 0
+    stream.onReveal = { reveals += 1 }
+    stream.append(String(repeating: "a", count: 120))
+    ticker.fire(beats: 3)
+    #expect(stream.shown.count == 29)  // 10 + 10 + 9
+    #expect(reveals == 1)
+  }
+
+  @Test func twoHalfBeatsAreOne() {
+    let ticker = ManualTicker()
+    let stream = MessageStream(pacing: .paced, ticker: ticker)
+    var reveals = 0
+    stream.onReveal = { reveals += 1 }
+    stream.append(String(repeating: "a", count: 120))
+    ticker.onTick?(RevealPace.beat / 2)
+    #expect(reveals == 0 && ticker.running)  // nothing to show yet: nothing is parsed
+    ticker.onTick?(RevealPace.beat / 2)
+    #expect(stream.shown.count == 10 && reveals == 1)
+  }
+
+  @Test(arguments: [[9], [4, 5], [1, 8], [2, 2, 2, 2, 1]])
+  func completionDrainsWithinNineBeatsHoweverGrouped(_ groups: [Int]) {
+    let ticker = ManualTicker()
+    let stream = MessageStream(pacing: .paced, ticker: ticker)
+    stream.append(String(repeating: "a", count: 900) + " **bo")
+    stream.complete(finalText: stream.received)
+    for beats in groups { ticker.fire(beats: beats) }
+    #expect(stream.shown == stream.received && stream.phase == .complete && !ticker.running)
+  }
+
+  /// The time left over when the text ran out is not credited to text that comes later.
+  @Test func aDrainedStreamOwesNothing() {
+    let ticker = ManualTicker()
+    let stream = MessageStream(pacing: .paced, ticker: ticker)
+    stream.append("a")
+    ticker.onTick?(RevealPace.beat * 3 / 2)
+    #expect(stream.shown == "a" && !ticker.running)
+    stream.append("bcd")
+    ticker.onTick?(RevealPace.beat / 2)
+    #expect(stream.shown == "a")
+  }
+
+  /// A Mac that slept through the reply shows it whole on waking.
+  @Test func aVeryLateTickShowsEverythingOnce() {
+    let ticker = ManualTicker()
+    let stream = MessageStream(pacing: .paced, ticker: ticker)
+    var reveals = 0
+    stream.onReveal = { reveals += 1 }
+    stream.append(String(repeating: "a", count: 10_000))
+    ticker.onTick?(.seconds(8 * 3600))
+    #expect(stream.shown.count == 10_000 && reveals == 1 && !ticker.running)
+  }
+
   @Test func aSmallBacklogTricklesOneCharacterPerTickAndTheTickerStopsWhenEmpty() {
     let ticker = ManualTicker()
     let stream = MessageStream(pacing: .paced, ticker: ticker)
@@ -185,7 +242,7 @@ import Testing
     let frames = ManualFrames()
     let ticker = DisplayTicker(frame: { try await frames.wait() })
     var ticks = 0
-    ticker.onTick = { ticks += 1 }
+    ticker.onTick = { _ in ticks += 1 }
     ticker.start()
     await frames.requested()
     frames.release()
@@ -204,7 +261,7 @@ import Testing
     let frames = ManualFrames()
     let ticker = DisplayTicker(frame: { try await frames.wait() })
     var ticks = 0
-    ticker.onTick = { ticks += 1 }
+    ticker.onTick = { _ in ticks += 1 }
     for _ in 0..<5 {
       ticker.start()
       ticker.stop()
@@ -218,6 +275,31 @@ import Testing
       #expect(ticks == frame)
     }
     ticker.stop()
+  }
+
+  /// The ticker measures from the start that began its loop: neither a second `start()` nor idle time counts.
+  @Test func aDisplayTickerReportsTheTimeSinceTheLastTick() async {
+    let frames = ManualFrames()
+    var time = ContinuousClock.now
+    var elapsed: [Duration] = []
+    let ticker = DisplayTicker(frame: { try await frames.wait() }, now: { time })
+    ticker.onTick = { elapsed.append($0) }
+    func frame(after wait: Duration) async {
+      await frames.requested()
+      time += wait
+      frames.release()
+      await frames.requested()
+    }
+    ticker.start()
+    await frame(after: .milliseconds(40))
+    ticker.start()
+    await frame(after: .milliseconds(10))
+    ticker.stop()
+    time += .seconds(5)
+    ticker.start()
+    await frame(after: .milliseconds(16))
+    ticker.stop()
+    #expect(elapsed == [.milliseconds(40), .milliseconds(10), .milliseconds(16)])
   }
 }
 

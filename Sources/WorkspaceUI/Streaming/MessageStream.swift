@@ -33,8 +33,9 @@ public enum RevealPacing: Sendable { case paced, immediate }
   /// How much of `received` is shown, in UTF-8 bytes (always on a scalar boundary).
   @ObservationIgnored private var revealed = 0
   @ObservationIgnored private var revealedPrefix: String?
-  /// The least step a tick takes, raised when `complete` is called so the backlog drains in time.
+  /// The least step a beat takes, raised when `complete` is called so the backlog drains in time.
   @ObservationIgnored private var minimumStep = 1
+  @ObservationIgnored private var pace = RevealPace()
   @ObservationIgnored private var completing = false
   /// The Characters not yet shown, counted when text arrives and reduced by each tick, so a tick
   /// does not walk the backlog.
@@ -44,7 +45,7 @@ public enum RevealPacing: Sendable { case paced, immediate }
     self.pacing = pacing
     self.ticker = ticker
     self.revealedPrefix = revealedPrefix.isEmpty ? nil : revealedPrefix
-    ticker.onTick = { [weak self] in self?.tick() }
+    ticker.onTick = { [weak self] elapsed in self?.tick(elapsed) }
   }
 
   /// False once `complete` was called, while the backlog may still be draining: `append` then does
@@ -102,13 +103,16 @@ public enum RevealPacing: Sendable { case paced, immediate }
     reveal(upTo: replayedLength(of: prefix))
   }
 
-  private func tick() {
+  /// Shows what `elapsed` and the time left over before it are worth, in one reveal. Less than a whole
+  /// beat shows nothing, so nothing is parsed.
+  private func tick(_ elapsed: Duration) {
     guard revealed < received.utf8.count else {
       settle()
       return
     }
     if backlogChars == 0 { recount() }
-    let step = min(backlogChars, max(minimumStep, (backlogChars + 11) / 12))
+    let step = pace.advance(by: elapsed, backlog: backlogChars, minimumStep: minimumStep)
+    guard step > 0 else { return }
     let start = backlogStart
     let end = received.index(start, offsetBy: step, limitedBy: received.endIndex) ?? received.endIndex
     reveal(upTo: received.utf8.distance(from: received.utf8.startIndex, to: end))
@@ -147,13 +151,14 @@ public enum RevealPacing: Sendable { case paced, immediate }
   }
 
   /// The ticker runs while there is something to reveal; once a completed stream has nothing left
-  /// the parser is finished, once.
+  /// the parser is finished, once. The time left over then is not credited to text that comes later.
   private func settle() {
     if revealed < received.utf8.count {
       if pacing == .paced { ticker.start() } else { ticker.stop() }
       return
     }
     ticker.stop()
+    pace.clear()
     if completing && phase == .streaming {
       parser.finish()
       document = parser.document
