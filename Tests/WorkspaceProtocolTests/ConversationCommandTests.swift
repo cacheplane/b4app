@@ -45,6 +45,16 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
     #expect(try peek.decode(ThreadRead.Params.self) == ThreadRead.Params(threadId: "t", peek: true))
   }
 
+  @Test func aReadCarriesItsPlaceOnlyWhenItHasOne() throws {
+    let thread = ConversationThread(id: "th", connectionId: "c", nativeThreadId: "n")
+    var read = ThreadRead.Result(thread: thread, turns: [], items: [], requests: [])
+    #expect(try JSONValue(encoding: read)["position"] == nil)
+    #expect(try JSONValue(encoding: read).decode(ThreadRead.Result.self).position == nil)
+    read.position = EventPosition(epoch: "e", sequence: 7)
+    #expect(try JSONValue(encoding: read)["position"] == ["epoch": "e", "sequence": 7])
+    #expect(try JSONValue(encoding: read).decode(ThreadRead.Result.self) == read)
+  }
+
   @Test func backgroundTaskStopIsAMutationNamedAsTheSheetSays() {
     #expect(WorkspaceProtocol.Method.backgroundTaskStop.rawValue == "backgroundTask.stop")
     #expect(WorkspaceProtocol.Method.backgroundTaskStop.isMutation)

@@ -404,6 +404,71 @@ actor EventCollector {
     await h.stop()
   }
 
+  /// The contract for tools, whose rows are written twice: a read holds at least everything that events up to
+  /// its position said. `aReadHoldsWhatTheEventsUpToItsPositionSaid` has it for messages.
+  /// Not known: whether this notices the order in which the position and the rows are taken (no run moved
+  /// the line).
+  @Test func aReadHoldsWhatItsPositionCovers() async throws {
+    let (injected, deliver) = AsyncStream<AdapterEvent>.makeStream()
+    let h = try await Harness.start(adapterFactory: { connection, environment, version, secrets in
+      InjectingAdapter(
+        inner: try SessionService.defaultAdapterFactory(connection, environment, version, secrets),
+        injected: injected)
+    })
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection)
+    let turn = try await h.send(thread, "hello there")
+    func tool(_ kind: EventKind, _ id: Int, _ status: String) -> AdapterEvent {
+      AdapterEvent(
+        kind: kind, connectionId: connection.id,
+        nativeIds: ["threadId": thread.nativeThreadId, "itemId": "call-\(id)"],
+        payload: [
+          "type": "commandExecution", "role": "tool", "item": ["command": "ls", "status": .string(status)],
+        ])
+    }
+    for id in 0..<40 {
+      deliver.yield(tool(.toolStarted, id, "inProgress"))
+      deliver.yield(tool(.toolCompleted, id, "completed"))
+    }
+    let ends: @Sendable ([AdapterEvent]) -> Bool = {
+      $0.filter { $0.kind == .toolCompleted }.count >= 40
+        && $0.contains { $0.kind == .turnFinished && $0.turnId == turn.id }
+    }
+    var reads: [ThreadRead.Result] = []
+    while !ends(await h.events.events.map(\.event)), reads.count < 500 {
+      reads.append(try await h.read(thread))
+    }
+    let settled = await h.events.until(ends)
+    try #require(settled != nil)
+    reads.append(try await h.read(thread))
+    reads.append(
+      try await h.client.request(
+        ThreadReconcile.self, ThreadReconcile.Params(threadId: thread.id),
+        options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30))))
+
+    let events = await h.events.events
+    for read in reads {
+      let position = try #require(read.position)
+      #expect(position.epoch == h.coordinator.epoch)
+      for envelope in events where envelope.sequence <= position.sequence {
+        if envelope.event.kind == .toolCompleted {
+          let said = try #require(envelope.event.payload["displayItem"]).decode(DisplayItem.self)
+          #expect(read.items.first { $0.id == said.id }?.payload["endedAt"] != nil)
+        }
+        if envelope.event.kind == .turnFinished {
+          #expect(read.turns.first { $0.id == envelope.event.turnId }?.status == .terminal)
+        }
+      }
+    }
+    // The last two were read after every end, so their positions reach all of them: one stuck at 0 covers
+    // nothing, and would pass all the above.
+    let lastTool = try #require(events.filter { $0.event.kind == .toolCompleted }.map(\.sequence).max())
+    let turnEnd = try #require(
+      events.first { $0.event.kind == .turnFinished && $0.event.turnId == turn.id }?.sequence)
+    #expect(reads.suffix(2).allSatisfy { ($0.position?.sequence ?? 0) >= max(lastTool, turnEnd) })
+    await h.stop()
+  }
+
   @Test func aSecondSendWhileOneIsActiveSteersAndRetriesDeduplicate() async throws {
     let h = try await Harness.start()
     let connection = try await h.addCodex()

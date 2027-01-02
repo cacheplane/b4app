@@ -267,6 +267,45 @@ private func delta(_ itemId: String) -> AdapterEvent {
     await model.disconnect()
   }
 
+  /// The end of a reply that the repair held, which its snapshot and a read of the thread both count. The row
+  /// is the read's, but neither says anything of the live text, which still ends.
+  @Test func aHeldEndStillEndsTheReplysText() async throws {
+    let transport = ScriptedTransport()
+    let model = try await reading(transport)
+    transport.emit(delta("i1"))  // 1
+    try await waitUntil("the text") { model.streams.isStreaming("i1") }
+    transport.script(.eventsSnapshot, [.hold])
+    transport.lose()  // 2
+    transport.emit(try .threadUpdated(thread("t1", "one")))  // 3
+    try await waitUntil("the repair asks") { transport.heldCount(.eventsSnapshot) == 1 }
+    let reply = DisplayItem(
+      id: "reply", threadId: "t2", turnId: "u2", nativeItemId: "i1", role: .assistant, type: "agentMessage",
+      payload: ["text": "xyz"], sequence: 1, provenance: .live, createdAt: "2026-12-31T10:00:00Z")
+    transport.emit(
+      AdapterEvent(
+        kind: .messageCompleted, connectionId: "c1", threadId: "t2", turnId: "u2",
+        nativeIds: ["itemId": "i1"], payload: ["displayItem": try JSONValue(encoding: reply)]))  // 4
+    let read = ThreadRead.Result(
+      thread: thread("t2", "open"), turns: [turn(.running, "u2", of: "t2")], items: [reply], requests: [],
+      position: transport.position)
+    // The repair's own read, which comes only after the held events.
+    transport.setRead(read)
+    // One that lands before them, as only a read asked for during the repair can.
+    transport.script(.threadReconcile, [.result(try JSONValue(encoding: read))])
+    await model.reconcileThread(id: "t2")
+    #expect(model.detail?.items == [reply])
+    #expect(model.streams.isStreaming("i1"))
+    transport.release(
+      .eventsSnapshot,
+      with: try snapshot(
+        at: 4, [thread("t1", "one"), thread("t2", "open")], active: [turn(.running, "u2", of: "t2")]))
+    try await waitUntil("the text ends") { !model.streams.isStreaming("i1") }
+    #expect(model.detail?.items == [reply])
+    // The turn still runs, so it is the reply's own end that ended the text.
+    #expect(model.detail?.activeTurn?.id == "u2")
+    await model.disconnect()
+  }
+
   /// A turn runs, its end is lost, and nothing comes after it: only the repair's snapshot says that the turn
   /// ended. What the repair held of the turn is older, and no later event would mend it.
   @Test func aHeldEventDoesNotUndoTheSnapshot() async throws {

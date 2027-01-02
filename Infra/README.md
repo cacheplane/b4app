@@ -879,7 +879,7 @@ b4hub usage show --org <slug> --user <username>
 4. `elapsed_ms` on the `POST /v1/changes` lines in the hub log, before and after the deploy.
 5. How long one `b4hub usage recount --org <slug>` takes on the largest organisation.
 
-**Required before defaults are set or accounts grow:** the recount must skip organisations recounted recently. Today every instance recounts every organisation when it starts, holding each one's push lock while it does, so every deploy makes every organisation's pushes wait once per instance. The recompute of the recent window follows each recount on the same terms, and the skip must cover it too.
+**The hub's own pass leaves alone an organisation recounted in the last 12 hours** ([D-443](../docs/decisions/D-443-a-pass-spares-what-was-recounted-lately.md)), and likewise one whose recent window was recomputed in that time. Before this, every instance recounted every organisation when it started, holding each one's push lock while it did, so every deploy made every organisation's pushes wait once per instance. It has not been seen on a hosted hub with more than one instance.
 
 **Set the defaults.** They apply to every account with no assignment of its own or its org's: `storage.retainedBytes`, `projects.count` and `projects.retainedBytes` from its next request, the two history keys when its window is next decided ([below](#the-recent-window)). Choose the storage and history limits from `usage top` on that hub (it does not list projects; `accounts show` prints one account's), on test first, then on production once the owner approves. The numbers in the design (30 days, 1 GiB served, 25 GiB retained) are placeholders; do not set them unmeasured.
 
@@ -928,7 +928,7 @@ fields @timestamp, org, user, device, stored_bytes, ceiling
 
 A Mac build that predates this does not know the error and retries every 30 seconds and after each local write. That is expected, and is why the hub refuses before reading the body.
 
-**Recount.** Every instance recounts every organisation when it starts, so on every deploy, and then every 24 hours. To do it now:
+**Recount.** Every instance passes over every organisation when it starts, so on every deploy, and then every 24 hours, and recounts those not recounted in the last 12 hours, by it, by another instance or by an operator. So a deploy within 12 hours of the last recount recounts nothing. To do it now, whatever the age:
 
 ```sh
 b4hub usage recount --org <slug>             # every org without --org
@@ -967,7 +967,7 @@ b4hub window recompute --org <slug>          # every org without --org
 
 - It recomputes each thread's numbers from the rows, decides again and prints `corrected <org> <username> <thread id> from <recorded> to <actual>` for each wrong transcript size, `changed <org> <username>: <n> now served, <n> now withheld` for each user with a change, then `<n> changed, <n> corrected`. An org that fails prints `failed <org>: <error>`, the others still run, and the command exits 1.
 - It holds the organisation's push lock while it reads every transcript, as the recount does. The time on a large one has not been measured, so prefer `--org` and a quiet moment.
-- The daily pass does the same after the recount, for every organisation on every instance, also when an instance starts, so on every deploy. It is how a thread leaves the window by age, so one can be served for up to a day past its limit. It logs `corrected a thread's transcript bytes` at `WARN`, with `org` (the slug), `user`, `thread`, `recorded` and `actual`, and `recomputing the recent window failed` at `ERROR`. It does not log which threads changed.
+- The daily pass does the same after the recount, for every organisation on every instance, also when an instance starts, unless the organisation was recomputed in the last 12 hours. It is how a thread leaves the window by age, so one can be served for up to a day and a half past its limit: a pass that finds the last recompute under 12 hours old leaves it for its next one, a day later. It logs `corrected a thread's transcript bytes` at `WARN`, with `org` (the slug), `user`, `thread`, `recorded` and `actual`, and `recomputing the recent window failed` at `ERROR`. It does not log which threads changed.
 - Neither wakes a device's open long-poll. A device that is polling sees the change at its next poll, 25 seconds later at most.
 
 **See what an account is served.**
@@ -977,12 +977,12 @@ b4hub window show --org <slug> --user <username>
 b4hub window show --org <slug> --user <username> --thread <thread id>
 ```
 
-Without `--thread` it prints the two limits as `<key> <value> <source>`, then `threads served <n>`, `threads withheld <n>` (deleted threads included) and `bytes served <n> of <limit>`. With `--thread` it prints one of:
+Without `--thread` it prints the two limits as `<key> <value> <source>`, then `threads served <n>`, `threads withheld <n>` (deleted threads included, also with no limit set, when the hub records them as served like every other thread) and `bytes served <n> of <limit>`. With `--thread` it prints one of:
 
 | Answer | Meaning |
 | --- | --- |
 | `served` | Devices get its transcript. |
-| `withheld: deleted` | The thread is deleted. |
+| `withheld: deleted` | The thread is deleted. With no limit set this is all that is printed: the hub records the thread as served, and no push or recompute will change that. |
 | `withheld: outside the days` | It is not pinned and was last active before `history.servedDays`. |
 | `withheld: does not fit the size` | What the threads before it left of `history.servedBytes` is too small for it. |
 | `withheld` | It is withheld, but the rule would serve it now, so there is no reason to give. The second line below always follows. |

@@ -49,6 +49,12 @@ const RELEASE_RESERVE_MAX: Duration = Duration::from_secs(1);
 /// its recent windows.
 pub const PRUNE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// How recent an org's last recount, or its last recompute, makes a pass leave it alone. Both hold
+/// the org's push lock while they read all of it, and every instance passes over every org when it
+/// starts, so without this every deploy made every org's pushes wait once per instance. Half the
+/// interval, so an instance's own daily pass is never skipped for its own last one.
+pub const RECOUNT_FRESH_FOR: Duration = Duration::from_secs(12 * 60 * 60);
+
 /// Everything a handler needs. Cheap to clone.
 #[derive(Clone)]
 pub struct AppState {
@@ -369,9 +375,11 @@ pub(crate) fn unix_seconds() -> i64 {
 /// back), so the task never holds up the drain.
 ///
 /// After its prune, failed or not, each org's stored bytes are recounted from the rows
-/// (`b4hub_db::usage::recount`) on the same terms, and every number that had drifted is logged.
-/// Its threads' windows are then recomputed and decided again (`b4hub_db::window::recompute`), on
-/// the same terms.
+/// (`b4hub_db::usage::recount_if_stale`) on the same terms, and every number that had drifted is
+/// logged. Its threads' windows are then recomputed and decided again
+/// (`b4hub_db::window::recompute_if_stale`), on the same terms. An org recounted, or recomputed,
+/// within `fresh_for` is left alone, whoever did it: another instance, an earlier start of this
+/// one, or an operator.
 ///
 /// Each pass also deletes expired sign-in ceremonies and handoffs, and prunes dead instances and the claims no live instance holds
 /// (`b4hub_db::instances::prune`, with the instances' liveness window `alive_within`).
@@ -380,6 +388,7 @@ pub async fn prune_loop(
     retention: Duration,
     alive_within: Duration,
     interval: Duration,
+    fresh_for: Duration,
     shutdown: Shutdown,
 ) {
     let mut stopping = shutdown.subscribe();
@@ -406,12 +415,12 @@ pub async fn prune_loop(
                         tracing::error!(org = %slug, %error, "pruning the change log failed");
                     }
                     let recounted = tokio::select! {
-                        recounted = b4hub_db::usage::recount(&db, org_id) => recounted,
+                        recounted = b4hub_db::usage::recount_if_stale(&db, org_id, fresh_for) => recounted,
                         _ = stopping.wait_for(|down| *down) => return,
                     };
                     match recounted {
                         Ok(drifts) => {
-                            for drift in drifts {
+                            for drift in drifts.unwrap_or_default() {
                                 tracing::warn!(
                                     org = %slug,
                                     user = %drift.user_id,
@@ -427,12 +436,12 @@ pub async fn prune_loop(
                         }
                     }
                     let recomputed = tokio::select! {
-                        recomputed = b4hub_db::window::recompute(&db, org_id, unix_seconds()) => recomputed,
+                        recomputed = b4hub_db::window::recompute_if_stale(&db, org_id, unix_seconds(), fresh_for) => recomputed,
                         _ = stopping.wait_for(|down| *down) => return,
                     };
                     match recomputed {
                         Ok(recomputed) => {
-                            for drift in recomputed.drift {
+                            for drift in recomputed.map(|r| r.drift).unwrap_or_default() {
                                 tracing::warn!(
                                     org = %slug,
                                     user = %drift.user_id,

@@ -208,10 +208,19 @@ async fn show_says_when_the_stored_state_is_out_of_date(pool: PgPool) {
     };
     let back = "withheld\nout of date: now served; the next push or recompute will change it";
 
-    // With no limit at all every thread is served, deleted ones too.
+    // With no limit at all every thread is served. A deleted one is recorded so too, and is
+    // reported as withheld, with nothing said to be out of date: no recompute will change it.
     let before = stored(&admin).await;
     assert_eq!(show("old").await, "served");
-    assert_eq!(show("deleted").await, "served");
+    assert_eq!(show("deleted").await, "withheld: deleted");
+    assert_eq!(
+        text(&admin, SHOW).await.unwrap(),
+        "history.servedDays unlimited fallback\n\
+         history.servedBytes unlimited fallback\n\
+         threads served 1\n\
+         threads withheld 2\n\
+         bytes served 1 of unlimited"
+    );
     assert_eq!(show("back").await, back);
 
     allow(&admin, &ada, HISTORY_SERVED_DAYS, 30).await;

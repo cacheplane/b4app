@@ -269,6 +269,51 @@ async fn recount_corrects_and_reports_drift(pool: PgPool) {
     assert_eq!((untouched.stored_bytes, untouched.recounted_at), (8, None));
 }
 
+/// The hub's own pass: an org recounted within the time given is left alone, drift and all, and one
+/// recounted longer ago, or never, is counted.
+#[sqlx::test(migrations = false)]
+async fn a_recount_if_stale_leaves_a_fresh_org_alone(pool: PgPool) {
+    let (admin, app) = migrated(&pool).await;
+    let d = enrolled(&admin, &app, "ada").await;
+    changes::push(&app, &d, &common::fixture()).await.unwrap();
+    let actual = sum_row_bytes(&admin, &d).await;
+    let hour = Duration::from_secs(3600);
+
+    // Never recounted: counted, with nothing to correct.
+    let first = usage::recount_if_stale(&app, d.org_id, hour).await.unwrap();
+    assert_eq!(first.map(|drift| drift.len()), Some(0));
+    let stamped = usage::usage(&app, d.org_id, d.user_id).await.unwrap();
+
+    // Fresh: not counted, so the drift and the time stay.
+    common::set_stored_bytes(&app, &d, 7).await;
+    assert!(usage::recount_if_stale(&app, d.org_id, hour)
+        .await
+        .unwrap()
+        .is_none());
+    let left = usage::usage(&app, d.org_id, d.user_id).await.unwrap();
+    assert_eq!(
+        (left.stored_bytes, &left.recounted_at),
+        (7, &stamped.recounted_at)
+    );
+
+    // Two hours on it is stale.
+    sqlx::query("UPDATE user_usage SET recounted_at = now() - interval '2 hours'")
+        .execute(&admin.pool)
+        .await
+        .unwrap();
+    let drift = usage::recount_if_stale(&app, d.org_id, hour)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (drift.len(), drift[0].recorded, drift[0].actual),
+        (1, 7, actual)
+    );
+    // An operator's recount counts whatever the age.
+    common::set_stored_bytes(&app, &d, 9).await;
+    assert_eq!(usage::recount(&app, d.org_id).await.unwrap().len(), 1);
+}
+
 #[sqlx::test(migrations = false)]
 async fn recount_creates_a_missing_row_and_zeroes_an_empty_user(pool: PgPool) {
     let (admin, app) = migrated(&pool).await;

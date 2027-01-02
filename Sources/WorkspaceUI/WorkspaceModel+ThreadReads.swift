@@ -1,21 +1,26 @@
 import WorkspaceProtocol
 
 /// Reads of a thread that are out. An answer and the live events reach the model by separate tasks, and two
-/// reads can be out at once, so an answer can land after something newer was shown. Each read therefore keeps
-/// what is said of its thread while it is out, and where that is newer than its answer it stands: a turn that
-/// ended does not run again, and a message that completed does not go, until the next read. A turn says itself
-/// how new it is (`updatedAt`); a message does not, so the answer says where the event stream was when it was
-/// taken (`ThreadRead.Result.position`), and what came after that is newer. A snapshot is held to the same.
+/// reads can be out at once, so an answer can land after something newer was shown, or before the events it
+/// already counts. What is newer stands: a turn that ended does not run again, and a message that completed
+/// does not go, until the next read. A turn says itself how new it is (`updatedAt`), so each read keeps the
+/// turns said of its thread while it is out. An item does not, so the answer says where the event stream was
+/// when it was taken (`ThreadRead.Result.position`), and `LiveRows`, which keeps the selected thread's items
+/// by when they were heard, judges them. A snapshot is held to the same.
 extension WorkspaceModel {
   struct ThreadReadOut {
     let threadId: String
+    /// The last event applied when the read was asked for: its answer holds at least everything said until
+    /// then.
+    let askedAt: Int
     /// The newest word on each turn since the read was asked for, by the turn's id.
     var turns: [String: Turn] = [:]
-    /// The last word on each item since then, by the item's id, and where the event stream was at it.
-    var items: [String: (item: DisplayItem, sequence: Int)] = [:]
     /// Of the answers of other reads shown since then, the one taken last.
     var shown: ThreadRead.Result?
   }
+
+  /// The item an event carries. `isCovered`: a read already taken counts it, and its row is the read's.
+  typealias HeardItem = (item: DisplayItem, isCovered: Bool)
 
   /// What was said, while a snapshot was out, of a connection, or of a thread that need not be the open one.
   enum HeardWord {
@@ -28,7 +33,7 @@ extension WorkspaceModel {
   /// A read of the thread is asked for. `endThreadRead` must follow, whatever becomes of it.
   func beginThreadRead(of threadId: String) -> Int {
     threadReadCount += 1
-    threadReadsOut[threadReadCount] = ThreadReadOut(threadId: threadId)
+    threadReadsOut[threadReadCount] = ThreadReadOut(threadId: threadId, askedAt: appliedSequence)
     return threadReadCount
   }
 
@@ -44,17 +49,24 @@ extension WorkspaceModel {
     }
   }
 
-  /// An event began, changed or completed an item of its thread, which need not be the open one yet.
-  func noteItem(of event: AdapterEvent, at sequence: Int) {
+  /// Hears an event's item: of the selected thread, whether or not its detail shows yet. A detail still shown
+  /// while another thread is being opened takes its items as they come, and no other thread's are read.
+  func hearItem(of event: AdapterEvent, at sequence: Int) -> HeardItem? {
+    let end: LiveRows.End
     switch event.kind {
-    case .messageStarted, .messageCompleted, .toolStarted, .toolCompleted: break
-    default: return
+    case .messageStarted, .toolStarted: end = .open
+    case .messageCompleted, .toolCompleted:
+      end = event.payload["unfinished"]?.boolValue == true ? .unfinished : .ended
+    default: return nil
     }
-    let tickets = threadReadsOut.filter { $0.value.threadId == event.threadId }.keys
-    guard !tickets.isEmpty, let item = try? event.payload["displayItem"]?.decode(DisplayItem.self) else {
-      return
-    }
-    for ticket in tickets { threadReadsOut[ticket]?.items[item.id] = (item, sequence) }
+    guard let threadId = event.threadId, threadId == selectedThreadId || threadId == detail?.thread.id,
+      let item = try? event.payload["displayItem"]?.decode(DisplayItem.self)
+    else { return nil }
+    guard threadId == selectedThreadId else { return (item, false) }
+    // `.max` is no place: kept, it would stand over every later read.
+    let unplaced = sequence == .max
+    let isNew = liveRows.hear(item, at: unplaced ? appliedSequence : sequence, end, unplaced: unplaced)
+    return (item, !isNew)
   }
 
   /// What an event says of a turn, or the turn as the open thread shows it where that is newer: on the phone
@@ -66,31 +78,31 @@ extension WorkspaceModel {
     return shown
   }
 
-  /// The answer as it is to be shown: its items and turns, and what its row says of them, with what was said
-  /// while it was out, unless the answer is newer. An answer taken before one that was shown since gives way
-  /// to that one. Called as the answer is shown, with no wait between, since an event
-  /// could come in it.
+  /// A read's own place in this stream: nil when it does not say, or says another stream's.
+  private func position(of read: ThreadRead.Result) -> Int? {
+    guard let position = read.position, position.epoch == streamEpoch else { return nil }
+    return position.sequence
+  }
+
+  /// The answer as it is to be shown: its turns, and what its row says of them, with what was said while it
+  /// was out, unless the answer is newer, and the selected thread's items as `LiveRows` judges them, with
+  /// the pages read from its Mac. An answer taken before one that was shown since gives way to that one.
+  /// Called as the answer is shown, with no wait between, since an event could come in it.
   func upToDate(_ answer: ThreadRead.Result, asked ticket: Int) -> ThreadRead.Result {
     let out = threadReadsOut[ticket]
     var read = answer
-    if let taken = answer.position?.sequence, let shown = out?.shown,
-      let later = shown.position?.sequence, later > taken
+    // Whether something newer stood over the answer, for the count of stale reads.
+    var refused = false
+    if let taken = position(of: answer), let shown = out?.shown, let later = position(of: shown),
+      later > taken
     {
       read = shown
-    }
-    if let taken = read.position?.sequence {
-      for heard in (out?.items ?? [:]).values where heard.sequence > taken {
-        if let index = read.items.firstIndex(where: { $0.id == heard.item.id }) {
-          read.items[index] = heard.item
-        } else {
-          read.items.append(heard.item)
-        }
-      }
-      read.items.sort { $0.sequence < $1.sequence }
+      refused = true
     }
     for heard in (out?.turns ?? [:]).values {
       let index = read.turns.firstIndex { $0.id == heard.id }
       if let index, read.turns[index].updatedAt > heard.updatedAt { continue }
+      if index.map({ read.turns[$0] }) != heard { refused = true }
       read.thread.activity?.openWork += heard.openWork - (index.map { read.turns[$0].openWork } ?? 0)
       if let index {
         read.turns[index] = heard
@@ -104,12 +116,26 @@ extension WorkspaceModel {
     }
     endThreadRead(ticket)
     noteTurns(read.turns, of: read.thread.id, answering: ticket)
-    if let taken = read.position?.sequence {
+    // Before any page is merged in: a read that gives way to this one is judged again with its own items.
+    if let taken = position(of: read) {
       for (other, out) in threadReadsOut
-      where out.threadId == read.thread.id && (out.shown?.position?.sequence ?? -1) < taken {
+      where out.threadId == read.thread.id && (out.shown.flatMap { position(of: $0) } ?? -1) < taken {
         threadReadsOut[other]?.shown = read
       }
     }
+    guard read.thread.id == selectedThreadId else { return read }
+    // One that does not say where it was taken holds at least what was applied when it was asked for. The
+    // numbers only rise within a stream: the lesser is only a guard, since a replaced client's reads are dropped before this.
+    let place = position(of: read) ?? min(out?.askedAt ?? 0, appliedSequence)
+    if let adopted = liveRows.adopt(read, at: place, over: loadedHistory?.items ?? []) {
+      read.items = adopted.items
+      if adopted.keptNewer { refused = true }
+    } else {
+      refused = true
+      // Never its own items: the detail may not be on screen yet, and would open with them.
+      read.items = liveRows.over(loadedHistory?.items ?? [])
+    }
+    inUse.readMerged(refused: refused)
     return read
   }
 

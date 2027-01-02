@@ -180,8 +180,8 @@ public final class WorkspaceModel {
   @ObservationIgnored var historyMacOnline = false
   /// The newest page is to be read again: messages may have ended on the Mac unheard since it was read.
   @ObservationIgnored var newestHistoryOwed = false
-  /// The open thread's items whose start was heard live and whose end was not.
-  @ObservationIgnored var unfinishedItems: Set<String> = []
+  /// The selected thread's items as its events said them, for its reads and pages (`LiveRows`).
+  @ObservationIgnored var liveRows = LiveRows()
   /// The turn of the open thread that has just ended, while its card stands still before it closes
   /// (`CardMotion.settles`).
   private(set) var settling: String?
@@ -427,7 +427,7 @@ public final class WorkspaceModel {
       if selectedThreadId != oldValue {
         navigationGeneration += 1
         forgetRemoteHistory()
-        unfinishedItems = []
+        liveRows = LiveRows()
         isLeavingForList = false
         if backgroundPage != nil { backgroundPage = nil }
         if let oldValue, hiddenQuestions[oldValue] != nil { hiddenQuestions[oldValue] = nil }
@@ -796,6 +796,10 @@ public final class WorkspaceModel {
   /// The reads of a thread that are out, by the order they were asked for (`WorkspaceModel+ThreadReads.swift`).
   @ObservationIgnored var threadReadsOut: [Int: ThreadReadOut] = [:]
   @ObservationIgnored var threadReadCount = 0
+  /// Where this model is in the client's event stream: the last event `observe` took, or the hello's place
+  /// before the first, and the epoch those numbers belong to. 0 and nil before the client's hello.
+  @ObservationIgnored private(set) var appliedSequence = 0
+  @ObservationIgnored private(set) var streamEpoch: String?
   /// How many snapshots are out, and what was said meanwhile, for them.
   @ObservationIgnored var snapshotsOut = 0
   @ObservationIgnored var heardForSnapshots: [(word: HeardWord, sequence: Int)] = []
@@ -974,10 +978,21 @@ public final class WorkspaceModel {
         }
         let client = WorkspaceClient(transport: transport)
         self.client = client
-        // Numbers of the old stream say nothing of the new one.
+        // Numbers of the old stream say nothing of the new one. Forgotten here and not at the hello: a read or
+        // a page can be asked for through this client before its hello, and is then placed before all of it.
         heardForSnapshots = []
+        streamEpoch = nil
+        appliedSequence = 0
+        liveRows = LiveRows()
+        forgetPagePlaces()
         inUse.watch(client)
         let hello = try await client.ready()
+        // From the hello, not from `covered`: a reconnect reads the open thread before `observe` begins.
+        // A connect replaced while it waited must not renumber the newer one.
+        if self.client === client {
+          streamEpoch = hello.epoch
+          appliedSequence = hello.sequence
+        }
         // Subscribed before the first snapshot, so nothing emitted after it is lost (presence
         // included); the events the snapshot already covers are skipped in `observe`.
         let events = await client.events()
@@ -1737,7 +1752,7 @@ public final class WorkspaceModel {
       let requests = projectRequests(read, revision: requestRevision)
       let thread = mergingReadMarker(read.thread, markerAtStart: markerAtStart)
       let next = ThreadDetail(
-        thread: thread, turns: read.turns, items: transcriptItems(of: read), requests: requests,
+        thread: thread, turns: read.turns, items: read.items, requests: requests,
         backgroundTasks: readBackgroundTasks(read.backgroundTasks, threadId: id), history: read.history)
       // A reload of the open thread mid-reply keeps the text streamed so far: the next delta appends
       // to it, and only a completion or the turn's end ends it, as without the reload.
@@ -1839,6 +1854,7 @@ public final class WorkspaceModel {
 
   /// Deliberate reconciliation of one thread: unresolved turn, native history, continuity.
   public func reconcileThread(id: String) async {
+    let client = self.client
     let generation = accountGeneration
     requestTargetRevisions[id, default: 0] += 1
     let requestRevision = requestTargetRevisions[id, default: 0]
@@ -1850,7 +1866,7 @@ public final class WorkspaceModel {
         ThreadReconcile.self, ThreadReconcile.Params(threadId: id),
         options: Self.mutation(timeout: .seconds(60)))
     }
-    guard var read, !Task.isCancelled, generation == accountGeneration,
+    guard var read, !Task.isCancelled, generation == accountGeneration, self.client === client,
       !deletedThreadIds.contains(id), read.thread.id == id, read.thread.userDeletedAt == nil,
       actionThread(id: id) != nil
     else { return }
@@ -1861,7 +1877,7 @@ public final class WorkspaceModel {
     noteThreadList()
     if detail?.thread.id == id {
       let next = ThreadDetail(
-        thread: read.thread, turns: read.turns, items: transcriptItems(of: read), requests: requests,
+        thread: read.thread, turns: read.turns, items: read.items, requests: requests,
         backgroundTasks: readBackgroundTasks(read.backgroundTasks, threadId: id), history: read.history)
       keepStreams(from: detail, to: next)
       inUse.readLanded(mark)
@@ -2308,7 +2324,7 @@ public final class WorkspaceModel {
     if !peek, var current = detail, current.thread.id == threadId, selectedThreadId == threadId {
       let before = current.turns
       current.turns = read.turns
-      current.items = transcriptItems(of: read)
+      current.items = read.items
       current.history = read.history
       current.requests = requests
       current.backgroundTasks = readBackgroundTasks(read.backgroundTasks, threadId: threadId)
@@ -2699,6 +2715,7 @@ public final class WorkspaceModel {
       await hold.wait()
       // No `await` from here to `apply`. A client replaced meanwhile has nothing more to say.
       if Task.isCancelled || self.client !== client { break }
+      appliedSequence = envelope.sequence
       if envelope.epoch == covered.epoch, envelope.sequence <= covered.sequence { continue }
       apply(envelope.event, at: envelope.sequence, inSnapshot: isInSnapshot(envelope))
     }
@@ -2759,13 +2776,16 @@ public final class WorkspaceModel {
     }
   }
 
-  /// `sequence` is the event's position; without one it is newer than every answer. With `inSnapshot` the
+  /// `sequence` is the event's position. Without one it is newer than every snapshot's rows, but an item is
+  /// heard at `appliedSequence`: its row is always written, and the next read decides. With `inSnapshot` the
   /// shown snapshot already counts the event (`isInSnapshot`), which then changes no row, connection or
-  /// running turn of the lists, and does everything else it does.
+  /// running turn of the lists, and does everything else it does. A snapshot lists no items, so an item is
+  /// heard as any other.
   func apply(_ event: AdapterEvent, at sequence: Int = .max, inSnapshot: Bool = false) {
     if let threadId = event.threadId, deletedThreadIds.contains(threadId) { return }
     inUse.heard(event)
-    noteItem(of: event, at: sequence)
+    // Before `applyToDetail`, which gives up while the thread is still opening.
+    let item = hearItem(of: event, at: sequence)
     switch event.kind {
     case .threadUpdated:
       if let thread = try? event.payload["thread"]?.decode(ConversationThread.self) {
@@ -2849,12 +2869,13 @@ public final class WorkspaceModel {
       }
       if let threadId = event.threadId { scheduleRefetch(threadId: threadId) }
     default:
-      applyToDetail(event)
+      applyToDetail(event, item: item)
     }
   }
 
   /// The revision decision and request projection happen together after every await in the read.
-  /// Stale reads may still supply thread/turn/item data, but cannot restore settled request cards.
+  /// The read's turns and items are already settled (`upToDate(_:asked:)`); what a stale one must not do is
+  /// restore settled request cards.
   private func projectRequests(_ read: ThreadRead.Result, revision: Int) -> [RuntimeRequest] {
     let id = read.thread.id
     guard requestTargetRevisions[id, default: 0] == revision else {
@@ -2934,7 +2955,8 @@ public final class WorkspaceModel {
     return true
   }
 
-  private func applyToDetail(_ event: AdapterEvent) {
+  /// `item` is what an item event carries (`hearItem`).
+  private func applyToDetail(_ event: AdapterEvent, item heard: HeardItem? = nil) {
     if !relaysThroughHub, noteRetry(event) { return }
     guard var current = detail, event.threadId == current.thread.id else { return }
     if let spoken = Announcement.of(event), announced.insert(spoken.key).inserted { announce(spoken.text) }
@@ -2948,9 +2970,9 @@ public final class WorkspaceModel {
       // the transcript (no test can see this return go).
       return
     case .messageStarted, .messageCompleted, .toolStarted, .toolCompleted:
-      if let item = try? event.payload["displayItem"]?.decode(DisplayItem.self) {
-        current.upsert(item)
-        noteUnfinished(item, event)
+      if let (item, isCovered) = heard {
+        // Only the row is the read's: the read says nothing of the live text, which still ends here.
+        if !isCovered { current.upsert(item) }
         if event.kind == .messageCompleted, event.payload["unfinished"]?.boolValue == true {
           inUse.liveTextCut()
         }

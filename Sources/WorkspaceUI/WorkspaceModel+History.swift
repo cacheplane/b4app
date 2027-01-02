@@ -21,9 +21,9 @@ extension WorkspaceModel {
     case unavailable(String)
   }
 
-  /// The pages read so far.
+  /// The pages read so far, each item with the last event applied when its page was asked for.
   struct LoadedHistory {
-    var items: [DisplayItem]
+    var items: [LiveRows.Page]
     /// The `before` of the next older page; nil at the start of the thread.
     var next: Int?
   }
@@ -42,33 +42,6 @@ extension WorkspaceModel {
     if waited, case .unavailable = remoteHistory { return }
     startHistory()
     await historyTask?.value
-  }
-
-  /// A read's items with the pages held for the open thread. A live item is newer than a page's.
-  func transcriptItems(of read: ThreadRead.Result) -> [DisplayItem] {
-    guard read.history != .local, read.thread.id == selectedThreadId, let loadedHistory else {
-      return read.items
-    }
-    return shown(loadedHistory.items, under: read.items)
-  }
-
-  /// The pages with the live items over them. An item heard only to begin may have gone on unheard, so the
-  /// Mac's copy of it is the newer one.
-  private func shown(_ pages: [DisplayItem], under live: [DisplayItem]) -> [DisplayItem] {
-    let read = Set(pages.map(\.id))
-    return Self.merged(
-      pages, under: live.filter { !unfinishedItems.contains($0.id) || !read.contains($0.id) })
-  }
-
-  /// Follows whether the end of a live item was heard.
-  func noteUnfinished(_ item: DisplayItem, _ event: AdapterEvent) {
-    guard item.threadId == selectedThreadId else { return }
-    let ended = event.kind == .messageCompleted || event.kind == .toolCompleted
-    if ended, event.payload["unfinished"]?.boolValue != true {
-      unfinishedItems.remove(item.id)
-    } else {
-      unfinishedItems.insert(item.id)
-    }
   }
 
   /// Follows what a read of the open thread, already shown, says about its history. `retrying` also reads
@@ -93,6 +66,13 @@ extension WorkspaceModel {
     loadedHistory = nil
     newestHistoryOwed = false
     if remoteHistory != .none { remoteHistory = .none }
+  }
+
+  /// The event stream begins again: the pages held were asked for before all of it.
+  func forgetPagePlaces() {
+    guard let held = loadedHistory else { return }
+    loadedHistory = LoadedHistory(
+      items: held.items.map { LiveRows.Page(item: $0.item, askedAt: 0) }, next: held.next)
   }
 
   /// Presence changed: once the open thread's Mac can be reached again, by its own return or that of the
@@ -172,8 +152,10 @@ extension WorkspaceModel {
     // Pages that are shown stay as they are while the newest is read again.
     if case .loaded = remoteHistory, again {} else { remoteHistory = .loading }
     let thread = detail.thread
-    let newestHeld = again ? loadedHistory?.items.map(\.sequence).max() : nil
+    let newestHeld = again ? loadedHistory?.items.map(\.item.sequence).max() : nil
     historyMacOnline = hostPhase(for: thread) == .connected
+    // The Mac's page has no place in this stream but that of its asking, for all the pages of one read.
+    let askedAt = appliedSequence
     historyTask = Task { [weak self] in
       let result: Result<ThreadHistoryPage, any Error>
       do {
@@ -188,7 +170,9 @@ extension WorkspaceModel {
       let owedMeanwhile = self.newestHistoryOwed && self.hostPhase(for: thread) == .connected
       switch result {
       case .success(let page):
-        self.hold(page, asNewest: before == nil, of: thread.id)
+        // A replaced client's page was asked for before all that the new one's stream says.
+        let place = self.client === client ? askedAt : 0
+        self.hold(page, asNewest: before == nil, askedAt: place, of: thread.id)
         self.remoteHistory = .loaded(more: self.loadedHistory?.next != nil)
         if owedMeanwhile { self.startHistory() }
       case .failure(let error):
@@ -224,19 +208,18 @@ extension WorkspaceModel {
 
   /// Takes a page in and shows it. The newest one says all there is from its first item on; what is held
   /// before that stays.
-  private func hold(_ page: ThreadHistoryPage, asNewest: Bool, of threadId: String) {
+  private func hold(_ page: ThreadHistoryPage, asNewest: Bool, askedAt: Int, of threadId: String) {
     let held = loadedHistory?.items ?? []
-    var items = Self.merged(page.items, under: held)
+    let read = page.items.map { LiveRows.Page(item: $0, askedAt: askedAt) }
+    var items = Self.merged(read, under: held)
     var next = page.next
     if asNewest, !held.isEmpty {
-      let older = page.next.map { first in held.filter { $0.sequence < first } } ?? []
-      items = Self.merged(older, under: page.items)
+      let older = page.next.map { first in held.filter { $0.item.sequence < first } } ?? []
+      items = Self.merged(older, under: read)
       if !older.isEmpty { next = loadedHistory?.next }
     }
     loadedHistory = LoadedHistory(items: items, next: next)
-    // What is shown and is not a page's own copy was heard live.
-    let copies = Dictionary(held.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-    patchItems(of: threadId) { shown(items, under: $0.filter { copies[$0.id] != $0 }) }
+    patchItems(of: threadId) { _ in liveRows.over(items) }
   }
 
   /// Only a Mac that was not reached is waited for. One that refused, or whose answer could not be read,
@@ -254,9 +237,9 @@ extension WorkspaceModel {
   }
 
   /// `older` and `newer` in the thread's order; `newer`'s row wins where both hold an item.
-  private static func merged(_ older: [DisplayItem], under newer: [DisplayItem]) -> [DisplayItem] {
-    let held = Set(newer.map(\.id))
-    return (older.filter { !held.contains($0.id) } + newer)
-      .sorted { ($0.sequence, $0.id) < ($1.sequence, $1.id) }
+  private static func merged(_ older: [LiveRows.Page], under newer: [LiveRows.Page]) -> [LiveRows.Page] {
+    let held = Set(newer.map(\.item.id))
+    return (older.filter { !held.contains($0.item.id) } + newer)
+      .sorted { ($0.item.sequence, $0.item.id) < ($1.item.sequence, $1.item.id) }
   }
 }
