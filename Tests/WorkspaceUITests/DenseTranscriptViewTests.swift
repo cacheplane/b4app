@@ -775,6 +775,13 @@
           name: NSWindow.didChangeOcclusionStateNotification, object: background)
       }
 
+      /// One turn of the main queue and no layout pass: what the notification set going has arrived.
+      func heard() async {
+        await withCheckedContinuation { (turn: CheckedContinuation<Void, Never>) in
+          DispatchQueue.main.async { turn.resume() }
+        }
+      }
+
       var origin: CGFloat { scroll.contentView.bounds.origin.y }
       var documentHeight: CGFloat { scroll.documentView?.frame.height ?? 0 }
       var viewportHeight: CGFloat { scroll.contentView.bounds.height }
@@ -1766,8 +1773,8 @@
       try await view.until("the reveal is paced") { view.host.streams.pacing == .paced }
     }
 
-    /// Nobody reads a covered window: its reply is shown whole and its timer stops. Seen again, only what
-    /// comes after is paced.
+    /// Nobody reads a covered window: its reply is shown whole and its timer stops, with no layout pass, which
+    /// a covered window may not get. Seen again, only what comes after is paced.
     @Test func aCoveredWindowIsNotPaced() async throws {
       let ticker = ManualTicker()
       let view = try Hosted(twelveAndARunningTurn(), ticker: ticker)
@@ -1777,8 +1784,8 @@
       view.host.streams.append(first, to: "n13")
       #expect(ticker.running)
       view.cover(true)
-      try await view.until("the whole reply") { view.host.streams.stream(for: "n13")?.shown == first }
-      #expect(!ticker.running)
+      await view.heard()
+      #expect(view.host.streams.stream(for: "n13")?.shown == first && !ticker.running)
       view.cover(false)
       try await paced(view)
       view.host.streams.append("\n\nAnd more.", to: "n13")

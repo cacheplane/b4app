@@ -485,6 +485,16 @@ private struct StreamFollower: View {
   #if os(macOS)
     /// Seen until its window says otherwise.
     @State private var visible = true
+    /// The window's word goes to the store at once, and not only by `onChange`: SwiftUI may put off the
+    /// update of a window nobody sees, and the reveal's timer would run until it came.
+    private var windowVisible: Binding<Bool> {
+      Binding(
+        get: { visible },
+        set: { seen in
+          visible = seen
+          streams.transcriptChanged(id, to: StreamViewer(isSeen: seen, reduceMotion: reduceMotion))
+        })
+    }
   #else
     @Environment(\.scenePhase) private var scenePhase
   #endif
@@ -511,7 +521,7 @@ private struct StreamFollower: View {
       .onDisappear { streams.transcriptDisappeared(id) }
       #if os(macOS)
         .background {
-          WindowVisibility(visible: $visible).frame(width: 0, height: 0).accessibilityHidden(true)
+          WindowVisibility(visible: windowVisible).frame(width: 0, height: 0).accessibilityHidden(true)
         }
       #endif
   }
