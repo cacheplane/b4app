@@ -1687,6 +1687,8 @@ public final class WorkspaceModel {
     id: String, whilePresented: (() -> Bool)? = nil, prepared: PreparedThread? = nil
   ) async -> Bool {
     guard let client else { return true }
+    let openInterval = TranscriptSignposts.begin("open")
+    defer { openInterval.end() }
     detailLoading = true
     defer { detailLoading = false }
     let generation = accountGeneration
@@ -1708,8 +1710,11 @@ public final class WorkspaceModel {
       if let ready {
         read = ready.read
       } else {
+        let readInterval = TranscriptSignposts.begin("read")
+        defer { readInterval.end() }
         read = try await client.request(
           ThreadRead.self, ThreadRead.Params(threadId: id), options: RequestOptions(timeout: .seconds(60)))
+        readInterval.end(read.items.count)
       }
       guard currentRead() else { return true }
       // Deleted while this read was out (a refresh can start just before a delete): stay closed.
@@ -1763,6 +1768,7 @@ public final class WorkspaceModel {
       // After the last `await`, so what arrived while the draft was read counts too.
       inUse.readLanded(mark)
       detail = next
+      openInterval.end(next.items.count)
       followHistory(read.history, retrying: true)
       if let before { readHistoryIfATurnEnded(since: before) }
       if draftReadsOwed.contains(id) { reloadRemoteDraftIfIdle(threadId: id) }
@@ -2298,8 +2304,11 @@ public final class WorkspaceModel {
           itemLimit: preview ? Self.previewItemLimit : 0, pendingOperationId: pendingSends[threadId]?.id)
         read = try await client.peekThread(id: threadId, scope: scope)
       } else {
+        let readInterval = TranscriptSignposts.begin("read")
+        defer { readInterval.end() }
         read = try await client.request(
           ThreadRead.self, .init(threadId: threadId), options: RequestOptions(timeout: .seconds(60)))
+        readInterval.end(read.items.count)
       }
     } catch { return }
     guard !Task.isCancelled, generation == accountGeneration, self.client === client,
@@ -2964,6 +2973,9 @@ public final class WorkspaceModel {
   private func applyToDetail(_ event: AdapterEvent, item heard: HeardItem? = nil) {
     if !relaysThroughHub, noteRetry(event) { return }
     guard var current = detail, event.threadId == current.thread.id else { return }
+    // Not for each token of a reply, which would flood a recording.
+    let applyInterval = event.kind == .messageDelta ? nil : TranscriptSignposts.begin("apply", event.kind)
+    defer { applyInterval?.end() }
     if let spoken = Announcement.of(event), announced.insert(spoken.key).inserted { announce(spoken.text) }
     switch event.kind {
     case .messageDelta:
@@ -2994,6 +3006,7 @@ public final class WorkspaceModel {
       if (event.kind == .turnFinished && current.activeTurn == nil)
         || (current.activeTurn == nil && !predatesRunningTurn(current.thread.id, turns: current.turns))
       {
+        if event.kind == .turnFinished { TranscriptSignposts.event("turn-ended") }
         streams.turnFinished()
       }
     case .runtimeRequestOpened:
