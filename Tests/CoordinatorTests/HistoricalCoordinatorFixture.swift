@@ -164,8 +164,13 @@ struct CurrentCoordinatorFixtureAdapter: AgentAdapter {
   let state: CurrentCoordinatorFixtureState
   var stream: AsyncStream<AdapterEvent> = AsyncStream { $0.finish() }
   var onDispose: @Sendable () async -> Void = {}
+  /// What a check answers, nil for the state's own answer.
+  var onInspect: @Sendable () async throws -> ConnectionInspection? = { nil }
   var kind: ConnectionKind { .codex }
-  func inspectConnection() async throws -> ConnectionInspection { await state.inspect() }
+  func inspectConnection() async throws -> ConnectionInspection {
+    if let answer = try await onInspect() { return answer }
+    return await state.inspect()
+  }
   func createSession(_ input: NewSessionInput) async throws -> NativeSessionRef {
     NativeSessionRef(nativeSessionId: "controlled-thread", nativeScope: "fixture-current")
   }

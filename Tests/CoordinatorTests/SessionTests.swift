@@ -2578,6 +2578,50 @@ actor EventCollector {
 }
 
 @Suite struct CodexAuthenticationBoundaryTests {
+  /// A sign-in belongs to the coordinator that started it: one still open when that stopped can never report
+  /// back, so the next one asks the runtime how it stands.
+  @Test(arguments: [ConnectionKind.codex, .claude])
+  func aSignInLeftOpenIsCheckedAtTheNextStart(_ kind: ConnectionKind) async throws {
+    let paths = try temporaryPaths()
+    let first = try await Harness.start(paths: paths)
+    let connection = try await kind == .codex ? first.addCodex() : first.addClaude()
+    #expect(connection.commands != nil, "a connection without its commands is checked at every start")
+    if kind == .codex {
+      // The fake never completes it.
+      _ = try await first.client.request(
+        ConnectionLogin.self, .init(connectionId: connection.id),
+        options: .init(operationId: UUID().uuidString))
+    } else {
+      _ = try first.coordinator.database.updateConnection(id: connection.id) {
+        $0.authStatus = .authenticating
+      }
+    }
+    #expect(try first.coordinator.database.connection(id: connection.id)?.authStatus == .authenticating)
+    await first.stop()
+
+    // The check waits, so what is said until it answers can be read.
+    let (gate, opened) = AsyncStream<Void>.makeStream()
+    let back = try await Harness.start(
+      paths: paths,
+      adapterFactory: { _, _, _, _ in
+        var adapter = CurrentCoordinatorFixtureAdapter(state: CurrentCoordinatorFixtureState())
+        adapter.onInspect = {
+          for await _ in gate { break }
+          return ConnectionInspection(status: .ready, authStatus: .required)
+        }
+        return adapter
+      })
+    let db = back.coordinator.database
+    #expect(try db.connection(id: connection.id)?.authStatus == .unknown)
+    opened.finish()
+    try await back.events.waitFor {
+      $0.kind == .connectionChanged && $0.connectionId == connection.id
+        && $0.payload["connection"]?["authStatus"]?.stringValue == "required"
+    }
+    #expect(try db.connection(id: connection.id)?.authStatus == .required)
+    await back.stop()
+  }
+
   @Test(arguments: Flavor.allCases)
   func codexLoginAndExistingSessionsWorkWithEveryHub(_ flavor: Flavor) async throws {
     let paths = try temporaryPaths()

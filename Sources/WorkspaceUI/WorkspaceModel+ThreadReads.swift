@@ -201,8 +201,8 @@ extension WorkspaceModel {
         noteCheck(event)
         if let heard = try? event.payload["connection"]?.decode(Connection.self) {
           if let index = snapshot.connections.firstIndex(where: { $0.id == heard.id }) {
-            // The snapshot's row can be the newer one: it was read after the snapshot's position was. So it
-            // is at the same `updatedAt` too, which a change of the row's environment does not move.
+            // The snapshot's row can be the newer one, at the same `updatedAt` too: it was read after the
+            // snapshot's position was.
             if heard.updatedAt > snapshot.connections[index].updatedAt { snapshot.connections[index] = heard }
           } else {
             snapshot.connections.append(heard)

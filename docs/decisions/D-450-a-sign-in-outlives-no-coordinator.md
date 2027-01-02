@@ -1,0 +1,7 @@
+## 2027-01-01 (sign-ins and checks)
+
+- **D-450 A sign-in left open by a coordinator that stopped is checked at the next start, and a check never overwrites a newer sign-in.** A Codex or Claude sign-in is stored as `authenticating`, and its end is reported only to the coordinator that started it. One that stopped first left the connection "signing in" until the owner checked it or signed in again: its thread's card said the agent was signed out, and its sessions could not be imported. This ends what D-445 left.
+  - **At the start the runtime is asked** (`checkOpenSignIns`), in the background, like a connection whose commands were never read. Until it answers the sign-in is `unknown`: nothing says that one is in progress. Claude's own `claude auth login` can outlive the coordinator; a sign-in completed in it after that check is seen by the next one.
+  - **What a check says while it runs is what is stored by then**, for each try and for a check that fails. It said what it had read before it began.
+  - **A sign-in that changed since the last try began is newer than that try's answer, and stands.** Codex reads its account and then its models, so a sign-in could complete between the two and be overwritten by "required". The one exception is `unknown`, which a runtime's exit stores: the answer knows more.
+  - **Not covered.** Nothing in the app ends a sign-in that the owner gave up in the browser; it stays `authenticating` until the next check, which the Connections page makes as it opens (at most every two minutes).
