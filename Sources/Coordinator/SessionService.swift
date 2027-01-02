@@ -211,6 +211,7 @@ public actor SessionService {
     startOpenWorkClose(leftBehind)
     startThreadDeleteSweep()
     readMissingCommands()
+    checkOpenSignIns()
   }
 
   /// A message steered into `turn` (a user item carrying its send's `operationId`, which a turn's own first
@@ -417,18 +418,21 @@ public actor SessionService {
     defer { endUse(params.connectionId) }
     let (connection, adapter) = try connectionAndAdapter(id: params.connectionId)
     if params.background == true { return inspectInBackground(connection) }
-    let inspection: ConnectionInspection
+    var inspection: ConnectionInspection
+    // The sign-in as it was stored when the runtime was asked.
+    var askedAt = connection.authStatus
     if let outage = await managedServerOutage(connection) {
       inspection = ConnectionInspection(
         status: .offline, authStatus: .notRequired, message: outage.message, error: outage)
     } else {
-      inspection = try await inspectRetrying(connection, adapter: adapter)
+      (inspection, askedAt) = try await inspectRetrying(connection, adapter: adapter)
     }
     let commands = await commandsToStore(connection, inspection: inspection, adapter: adapter)
     let updated =
-      try db.updateConnection(id: connection.id) {
+      try db.updateConnection(id: connection.id) { [inspection, askedAt] in
         $0.status = inspection.status
-        $0.authStatus = inspection.authStatus
+        // One that changed since is newer than the answer, unless the runtime's exit left it unknown.
+        if $0.authStatus == askedAt || $0.authStatus == .unknown { $0.authStatus = inspection.authStatus }
         $0.capabilities = inspection.capabilities
         $0.models = inspection.models
         if let commands { $0.commands = commands }
@@ -436,6 +440,7 @@ public actor SessionService {
         // The identity the runtime presents now; nil (signed out, unreachable) keeps the last known one.
         if let scope = inspection.nativeScope, !scope.isEmpty { $0.nativeScope = scope }
       } ?? connection
+    inspection.authStatus = updated.authStatus
     await publishVisibleEvent(
       try AdapterEvent.connectionChanged(
         connectionId: connection.id, status: inspection.status, authStatus: inspection.authStatus,
