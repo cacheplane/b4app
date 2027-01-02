@@ -56,6 +56,22 @@ import WorkspaceProtocol
     #expect(TranscriptRow.note(for: item) == "Partial reply. External effects are uncertain.")
   }
 
+  @Test func aGrowingProtocolReplyHasNoPartialNote() {
+    func note(live: Bool, uncertain: Bool) -> String? {
+      var payload: [String: JSONValue] = ["text": "Growing", "partial": true]
+      if live { payload["live"] = true }
+      if uncertain { payload["effectsUncertain"] = true }
+      let item = DisplayItem(
+        id: "protocol.v1.message", threadId: "thread", turnId: nil, role: .assistant, type: "agentMessage",
+        payload: .object(payload), sequence: 1, provenance: .live)
+      return TranscriptRow.note(for: item)
+    }
+    #expect(note(live: true, uncertain: false) == nil)
+    #expect(note(live: true, uncertain: true) == "External effects are uncertain.")
+    #expect(note(live: false, uncertain: false) == "Partial reply.")
+    #expect(note(live: false, uncertain: true) == "Partial reply. External effects are uncertain.")
+  }
+
   @Test func usageArrivesAfterACheck() async throws {
     let h = try await ModelHarness.start()
     defer { Task { await h.stop() } }
