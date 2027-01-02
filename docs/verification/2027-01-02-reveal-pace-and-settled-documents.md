@@ -10,7 +10,7 @@ A streaming reply is revealed by elapsed time and only for a window that can be 
 
 `swift format lint --strict`, `Scripts/docs-index.sh --check`, `Scripts/check_target_dependencies.py`, `git diff --check` and `Scripts/ci_scope.py` were run. This change selects the package tests, the app builds and the iOS layout tests. Neither `ci_scope.py` nor `test-swift.sh` needs a change: no suite is new, and none that is changed here newly calls `SystemMotion.on()`. The hosted tests of a paced reveal turn Reduce Motion off for their own view, which lasts no longer than the view, and expect the store to be paced.
 
-The change was built on `1bb35e55`, step 9 (D-449) on top of step 8 (D-448), with a later merge of step 9. Neither step was on main yet. It touches only `Sources/WorkspaceUI`, `Tests/WorkspaceUITests` and documents.
+The branch was cut from `584e4a6b`, step 9 (D-449) on top of step 8 (D-448), and step 9's later head, `1bb35e55`, was merged in after the three tasks. Neither step was on main yet. This step's own change touches only `Sources/WorkspaceUI`, `Tests/WorkspaceUITests` and documents.
 
 ### CI
 
@@ -41,7 +41,7 @@ The first three also need the new test scaffolding to compile: `beats:` on `Manu
 - `MessageStreamTests.completionDrainsWithinNineBeatsHoweverGrouped`, and that suite's earlier tests, unchanged but for `onTick`'s argument.
 - `MessageStreamStoreTests.theRevealFollowsReduceMotionAndTheScreen` and `aPageUsesTheLiveStoreThroughTheDocumentHandoff`.
 - `TranscriptSignpostsTests.aRevealIsMarkedWithTheBytesItShowed`: an ordinary tick is marked as before.
-- `MarkdownViewTests.aTokenDoesNotRerunTheGrouping` and `TranscriptWorkTests`, which now expect the store to be paced. An immediate store would pass the same counts with no tick at all.
+- `MarkdownViewTests.aTokenDoesNotRerunTheGrouping` and `TranscriptWorkTests.aTokenReachesOneBlock`, which now expect the store to be paced. An immediate store would pass the same counts with no tick at all. The rest of `TranscriptWorkTests` changes only in its window and its Reduce Motion.
 - `TranscriptScrollTests.aPinnedReaderStaysAtTheEndThroughAPacedReveal` and `aHeldReaderIsNotMovedByAPacedReveal`, and the iOS layout suite's `TabSwipeTests`.
 
 ### What changed against the plan
