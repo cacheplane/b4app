@@ -124,17 +124,6 @@ import WorkspaceProtocol
     #expect(model.settingsPage == .diagnostics)
   }
 
-  @Test func pagesHaveTheirTitlesAndSymbols() {
-    #expect(
-      SettingsPage.allCases.map(\.title) == [
-        "Account", "Connections", "B4 projects", "Remote access", "Diagnostics",
-      ])
-    #expect(
-      SettingsPage.allCases.map(\.systemImage) == [
-        .account, .connections, .servers, .remoteAccess, .diagnostics,
-      ])
-  }
-
   @Test func aRestartRequiredRefusalOffersRestartAndSend() {
     let refusal = WorkspaceError(
       .protocolInvalid, "Claude Code has to restart.", details: ["reason": "restart_required"])

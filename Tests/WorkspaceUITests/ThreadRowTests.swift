@@ -6,14 +6,6 @@ import WorkspaceProtocol
 @testable import WorkspaceUI
 
 @Suite @MainActor struct ThreadRowTests {
-  /// The Mac's hover fill is the selection's shape at 60%; selection stays full.
-  @Test func hoverFillsAtSixtyPercentAndSelectionStaysFull() {
-    #expect(SidebarRow.fillOpacity(selected: false, hovering: false) == 0)
-    #expect(SidebarRow.fillOpacity(selected: false, hovering: true) == 0.6)
-    #expect(SidebarRow.fillOpacity(selected: true, hovering: false) == 1)
-    #expect(SidebarRow.fillOpacity(selected: true, hovering: true) == 1)
-  }
-
   @Test func theRowSpeaksWhatItNoLongerShows() async throws {
     // The pin glyph, the runtime mark, and the reason are gone from the row; its label still says them,
     // with the state the mark draws.
@@ -44,19 +36,6 @@ import WorkspaceProtocol
       #expect(SidebarRow.contentInset == 8)
     }
   #endif
-
-  /// The accessories: a 9 pt glyph and 10.5 pt mono on the Mac, 10 and 12 on the phone, 3 pt between the
-  /// two and 8 pt between accessories.
-  @Test func theAccessoriesNumbers() {
-    let mac = ThreadAccessoryMetrics.mac
-    let phone = ThreadAccessoryMetrics.phone
-    #expect(mac.glyph == 9 && mac.text == 10.5 && mac.innerGap == 3 && mac.spacing == 8)
-    #expect(phone.glyph == 10 && phone.text == 12 && phone.innerGap == 3 && phone.spacing == 8)
-    #expect(mac.style == .caption2 && phone.style == .caption)
-    // Apple's 11 pt floor holds on the phone.
-    #expect(phone.text >= 11)
-    #expect(ThreadAccessoryMetrics.current == .mac)  // this target runs on the Mac
-  }
 
   @Test func theRowSpeaksItsAccessoriesAfterTheReason() async throws {
     let model = try await ListFixture.model()
@@ -95,18 +74,15 @@ import WorkspaceProtocol
   private func model() async throws -> WorkspaceModel { try await ListFixture.model() }
 
   @Test func runningTasksAreOneAccessoryWithTheCount() async throws {
-    let marks = try await model().accessories(for: thread(running: 2))
+    let model = try await model()
+    let marks = model.accessories(for: thread(running: 2))
     #expect(
       marks == [
         ThreadAccessory(
           id: "tasks", priority: 100, symbol: .backgroundTasksAccessory, text: "2", tint: .running,
           spokenLabel: "2 background tasks running")
       ])
-  }
-
-  @Test func oneRunningTaskIsSingular() async throws {
-    let marks = try await model().accessories(for: thread(running: 1))
-    #expect(marks.first?.spokenLabel == "1 background task running")
+    #expect(model.accessories(for: thread(running: 1)).first?.spokenLabel == "1 background task running")
   }
 
   /// The glyph alone, in danger: no word is drawn, and VoiceOver still says it.

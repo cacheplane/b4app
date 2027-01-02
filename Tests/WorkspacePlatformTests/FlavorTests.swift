@@ -156,10 +156,6 @@ import WorkspaceProtocol
     }
   }
 
-  @Test func rawValuesAreTheEnvironmentSpellings() {
-    #expect(Flavor.allCases.map(\.rawValue) == ["prod", "beta", "local", "hosted"])
-  }
-
   @Test func tableValues() {
     struct Row {
       var flavor: Flavor
@@ -204,18 +200,26 @@ import WorkspaceProtocol
       #expect(flavor.macBundleId == row.macBundleId)
       #expect(flavor.keychainGroupSuffix == row.keychainGroupSuffix)
     }
+    #expect(Flavor.allCases.map(\.rawValue) == ["prod", "beta", "local", "hosted"])
   }
 
-  @Test func dataDirectoryPerFlavour() {
-    #expect(PlatformPaths.directoryName(for: .prod) == "b4app")
-    #expect(PlatformPaths.directoryName(for: .beta) == "b4app-beta")
-    #expect(PlatformPaths.directoryName(for: .local) == "b4app-local")
-    for flavor in Flavor.allCases {
+  @Test func dataDirectoriesFollowEachFlavour() {
+    let cases: [(Flavor, String, String)] = [
+      (.prod, "b4app", "/Users/a/.b4app/projects"),
+      (.beta, "b4app-beta", "/Users/a/.b4app/projects-beta"),
+      (.local, "b4app-local", "/Users/a/.b4app/projects-local"),
+    ]
+    for (flavor, directory, folders) in cases {
+      #expect(PlatformPaths.directoryName(for: flavor) == directory)
       let paths = PlatformPaths.resolve(environment: ["B4APP_FLAVOR": flavor.rawValue, "TMPDIR": "/tmp/"])
-      #expect(paths.dataDir.hasSuffix("/" + PlatformPaths.directoryName(for: flavor)))
-      #expect(paths.runtimeDir == "/tmp/" + PlatformPaths.directoryName(for: flavor))
+      #expect(paths.dataDir.hasSuffix("/" + directory))
+      #expect(paths.runtimeDir == "/tmp/" + directory)
+      #expect(PlatformPaths.defaultThreadFoldersDir(flavor: flavor, home: "/Users/a") == folders)
     }
-    let local = PlatformPaths.resolve(environment: ["B4APP_FLAVOR": "local"])
-    #expect(local.dataDir.hasSuffix("b4app-local"))
+    let hosted = PlatformPaths.resolve(environment: [
+      "B4APP_FLAVOR": Flavor.hosted.rawValue, "TMPDIR": "/tmp/",
+    ])
+    #expect(hosted.dataDir.hasSuffix("/" + PlatformPaths.directoryName(for: .hosted)))
+    #expect(hosted.runtimeDir == "/tmp/" + PlatformPaths.directoryName(for: .hosted))
   }
 }

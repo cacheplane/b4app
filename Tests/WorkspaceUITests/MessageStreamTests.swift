@@ -93,10 +93,15 @@ import Testing
     let ticker = ManualTicker()
     let stream = MessageStream(pacing: .paced, ticker: ticker)
     stream.append("abc")
-    ticker.fire(3)
-    #expect(stream.shown == "abc" && !ticker.running)
+    for prefix in ["a", "ab", "abc"] {
+      ticker.fire()
+      #expect(stream.shown == prefix)
+    }
+    #expect(!ticker.running)
     stream.append("d")
     #expect(ticker.running)
+    ticker.fire()
+    #expect(stream.shown == "abcd" && !ticker.running)
   }
 
   @Test func completionDrainsWithinNineTicksAndFinishesOnce() {
@@ -145,14 +150,6 @@ import Testing
     let other = MessageStream(pacing: .paced, ticker: ManualTicker(), revealedPrefix: "Hello")
     other.append("Goodbye")
     #expect(other.shown.isEmpty)
-  }
-
-  @Test func switchingToImmediateRevealsEverything() {
-    let ticker = ManualTicker()
-    let stream = MessageStream(pacing: .paced, ticker: ticker)
-    stream.append(String(repeating: "a", count: 500))
-    stream.pacing = .immediate
-    #expect(stream.shown.count == 500 && !ticker.running)
   }
 
   @Test func aRevealNeverCutsAGrapheme() {

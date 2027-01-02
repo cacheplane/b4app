@@ -41,6 +41,46 @@
       return NSBitmapImageRep(cgImage: image)
     }
 
+    /// One rendered view that several assertions can sample without rendering it again.
+    /// A capture belongs to the caller and is never reused across calls or view changes.
+    @MainActor struct Capture {
+      private let rep: NSBitmapImageRep?
+
+      init<V: View>(of view: V, scheme: ColorScheme) {
+        rep = bitmap(view, scheme: scheme)
+      }
+
+      func rgb(at point: CGPoint) -> RGB? {
+        guard let colour = rep?.colorAt(x: Int(point.x * scale), y: Int(point.y * scale)),
+          colour.alphaComponent > 0.99
+        else { return nil }
+        return SidebarPixels.rgb(colour)
+      }
+
+      func colours(in rect: CGRect) -> [RGB] {
+        guard let rep else { return [] }
+        var colours: [RGB] = []
+        for y in Int(rect.minY * scale)..<Int(rect.maxY * scale) {
+          for x in Int(rect.minX * scale)..<Int(rect.maxX * scale) {
+            if let colour = rep.colorAt(x: x, y: y) { colours.append(SidebarPixels.rgb(colour)) }
+          }
+        }
+        return colours
+      }
+
+      func maxAlpha(in rect: CGRect) -> CGFloat {
+        guard let rep else { return 0 }
+        var most: CGFloat = 0
+        for x in Int(rect.minX * scale)..<Int(rect.maxX * scale) {
+          for y in Int(rect.minY * scale)..<Int(rect.maxY * scale) {
+            most = max(most, rep.colorAt(x: x, y: y)?.alphaComponent ?? 0)
+          }
+        }
+        return most
+      }
+
+    }
+
     private static func rgb(_ colour: NSColor) -> RGB {
       RGB(
         red: Int((colour.redComponent * 255).rounded()), green: Int((colour.greenComponent * 255).rounded()),
@@ -51,11 +91,7 @@
     /// opaque is drawn. The renderer draws in sRGB; `colorAt` tags the components as calibrated RGB
     /// without converting them, so they are read as they are.
     static func rgb<V: View>(of view: V, at point: CGPoint, scheme: ColorScheme) -> RGB? {
-      guard let rep = bitmap(view, scheme: scheme),
-        let colour = rep.colorAt(x: Int(point.x * scale), y: Int(point.y * scale)),
-        colour.alphaComponent > 0.99
-      else { return nil }
-      return rgb(colour)
+      Capture(of: view, scheme: scheme).rgb(at: point)
     }
 
     /// Every opaque pixel's colour.
@@ -79,26 +115,12 @@
 
     /// Every pixel's colour inside `rect`, in the view's own points, over a white page.
     static func colours<V: View>(of view: V, in rect: CGRect, scheme: ColorScheme) -> [RGB] {
-      guard let rep = bitmap(view.background(.white), scheme: scheme) else { return [] }
-      var colours: [RGB] = []
-      for y in Int(rect.minY * scale)..<Int(rect.maxY * scale) {
-        for x in Int(rect.minX * scale)..<Int(rect.maxX * scale) {
-          if let colour = rep.colorAt(x: x, y: y) { colours.append(rgb(colour)) }
-        }
-      }
-      return colours
+      Capture(of: view.background(.white), scheme: scheme).colours(in: rect)
     }
 
     /// The most opaque pixel's alpha (0 to 1) inside `rect`, in the view's own points.
     static func maxAlpha<V: View>(of view: V, in rect: CGRect, scheme: ColorScheme = .light) -> CGFloat {
-      guard let rep = bitmap(view, scheme: scheme) else { return 0 }
-      var most: CGFloat = 0
-      for x in Int(rect.minX * scale)..<Int(rect.maxX * scale) {
-        for y in Int(rect.minY * scale)..<Int(rect.maxY * scale) {
-          most = max(most, rep.colorAt(x: x, y: y)?.alphaComponent ?? 0)
-        }
-      }
-      return most
+      Capture(of: view, scheme: scheme).maxAlpha(in: rect)
     }
 
     /// The columns inside `rect` that something is drawn in: the leading edge of the first and the

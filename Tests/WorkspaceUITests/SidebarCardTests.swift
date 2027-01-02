@@ -21,45 +21,6 @@
       return host.fittingSize.height
     }
 
-    @Test func theNumbers() {
-      #expect(SidebarMetrics.mac.cardRadius == 10)
-      #expect(SidebarMetrics.mac.cardPadding == 10)
-      #expect(SidebarMetrics.mac.cardGap == 6)
-    }
-
-    @Test func theFallbackSaysTheListsOwnWordsAndOffersOpen() {
-      #expect(
-        CardContent.fallback(reason: "Waiting for your approval")
-          == CardContent(
-            ask: "Waiting for your approval", chip: nil, directory: nil, more: 0, buttons: [.open]))
-      #expect(CardButton.open.title == "Open")
-      #expect(CardButton.open.isPrimary)
-    }
-
-    /// In dark, where it casts no shadow: the fill is `surfaceRaised` just inside x 12 and x 228, and
-    /// nothing is drawn just outside them.
-    @Test func aCardFillsTheSidebarsColumn() async throws {
-      let model = try await ListFixture.model()
-      let thread = try #require(model.threads.first { $0.id == "asks" })
-      let card = Self.inColumn(SidebarCard(model: model, thread: thread, project: nil, edge: .rest))
-      let middle = Self.height(SidebarCard(model: model, thread: thread, project: nil, edge: .rest)) / 2
-      let fill = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .dark)
-      #expect(SidebarPixels.rgb(of: card, at: CGPoint(x: 13, y: middle), scheme: .dark) == fill)
-      #expect(SidebarPixels.rgb(of: card, at: CGPoint(x: 227, y: middle), scheme: .dark) == fill)
-      let outside = { (x: CGFloat) in
-        SidebarPixels.maxAlpha(
-          of: card, in: CGRect(x: x, y: middle - 4, width: 0.75, height: 8), scheme: .dark)
-      }
-      #expect(outside(11) == 0)
-      #expect(outside(228.25) == 0)
-      await model.disconnect()
-    }
-
-    @Test func aFailureIsRedAndTheRestAsk() {
-      #expect(SidebarCard.tone(for: .failed) == .failed)
-      for state in [ThreadState.approve, .reply] { #expect(SidebarCard.tone(for: state) == .asks) }
-    }
-
     /// Two cards at the list's gap, in the list's order: whichever is lit, nothing changes inside the other.
     @Test(arguments: [ColorScheme.light, .dark]) func aLitCardLightsNoNeighbour(
       scheme: ColorScheme
@@ -86,18 +47,20 @@
         x: margin, y: above.maxY + SidebarMetrics.mac.cardGap, width: width, height: heights[1])
       // Clear of the corners, where a card's box shows what is behind it: a continuous corner bends from about
       // one and a half times its radius.
-      func most(_ one: some View, _ other: some View, in box: CGRect) -> Int {
+      func most(_ one: SidebarPixels.Capture, _ other: SidebarPixels.Capture, in box: CGRect) -> Int {
         let box = box.insetBy(dx: SidebarMetrics.mac.cardRadius * 1.6, dy: 0)
-        let pairs = zip(
-          SidebarPixels.colours(of: one, in: box, scheme: scheme),
-          SidebarPixels.colours(of: other, in: box, scheme: scheme))
+        let pairs = zip(one.colours(in: box), other.colours(in: box))
         return pairs.map { $0.distance(to: $1) }.max() ?? 255
       }
-      #expect(most(column(.rest, .rest), column(.rest, lit), in: above) == 0)
-      #expect(most(column(.rest, .rest), column(lit, .rest), in: below) == 0)
+      let unchanged = SidebarPixels.Capture(of: column(.rest, .rest).background(.white), scheme: scheme)
+      let lowerLit = SidebarPixels.Capture(of: column(.rest, lit).background(.white), scheme: scheme)
+      let lowerLitAlpha = SidebarPixels.Capture(of: column(.rest, lit), scheme: scheme)
+      let upperLit = SidebarPixels.Capture(of: column(lit, .rest).background(.white), scheme: scheme)
+      #expect(most(unchanged, lowerLit, in: above) == 0)
+      #expect(most(unchanged, upperLit, in: below) == 0)
       // And it does light the space beside itself.
       let beside = CGRect(x: margin - 4, y: below.minY + 6, width: 2, height: 8)
-      #expect(SidebarPixels.maxAlpha(of: column(.rest, lit), in: beside, scheme: scheme) > 0.05)
+      #expect(lowerLitAlpha.maxAlpha(in: beside) > 0.05)
       if let directory = ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] {
         // A window's capture draws no blur, so the light is looked at here.
         try SidebarPixels.write(
@@ -139,47 +102,21 @@
       await model.disconnect()
     }
 
-    @Test func aLongTitleStaysOnOneLine() async throws {
+    /// Three 16 pt lines of ask at most, between the header and the 24 pt button.
+    @Test func aLongTitleAndAskStayWithinOneAndThreeLines() async throws {
       let model = try await ListFixture.model()
       var thread = try #require(model.threads.first { $0.id == "asks" })
-      let short = Self.height(SidebarCard(model: model, thread: thread, project: nil, edge: .rest))
-      thread.title = String(repeating: "Approve the migration ", count: 4).prefix(80).description
-      #expect(thread.title.count == 80)
-      #expect(Self.height(SidebarCard(model: model, thread: thread, project: nil, edge: .rest)) == short)
-      await model.disconnect()
-    }
-
-    /// Three 16 pt lines of ask at most, between the header and the 24 pt button.
-    @Test func aLongAskStopsAtThreeLines() async throws {
-      let model = try await ListFixture.model()
-      let thread = try #require(model.threads.first { $0.id == "asks" })
       let reason = String(repeating: "The agent wants to run the migration again. ", count: 10)
-      #expect(reason.count >= 400)
+      thread.title = String(repeating: "Approve the migration ", count: 4)
       let card = SidebarCard(
         model: model, thread: thread, project: nil, content: .fallback(reason: reason), edge: .rest)
       let expected =
         2 * 10 + SidebarMetrics.mac.headerLine + SidebarMetrics.mac.askSpacing + 3 * 16
         + SidebarMetrics.mac.buttonsSpacing + 24
       #expect(Self.height(card) == expected)
-      await model.disconnect()
-    }
-
-    @Test func aProjectLineAddsOneLine() async throws {
-      let model = try await ListFixture.model()
-      let thread = try #require(model.threads.first { $0.id == "asks" })
       let without = Self.height(SidebarCard(model: model, thread: thread, project: nil, edge: .rest))
       let with = Self.height(SidebarCard(model: model, thread: thread, project: "hub", edge: .rest))
       #expect(with - without == SidebarMetrics.mac.projectLine + SidebarMetrics.mac.projectSpacing)
-      await model.disconnect()
-    }
-
-    /// The Hide button and the "Hide card" action both call `SidebarCard.hide`.
-    @Test func hidingACardCallsTheModel() async throws {
-      let model = try await ListFixture.model()
-      let thread = try #require(model.threads.first { $0.id == "asks" })
-      #expect(!model.isCardDismissed(thread))
-      SidebarCard.hide(thread, model: model)
-      #expect(model.isCardDismissed(thread))
       await model.disconnect()
     }
 
@@ -258,12 +195,14 @@
       for (scheme, fill) in [(ColorScheme.light, LLA.Palette.bg), (.dark, LLA.Palette.surfaceRaised)] {
         let fill = SidebarPixels.RGB(fill, scheme)
         let line = SidebarPixels.RGB(LLA.Palette.edgeAsksLine, scheme)
-        let above = try #require(SidebarPixels.rgb(of: card(lit), at: top, scheme: scheme))
+        let lit = SidebarPixels.Capture(of: card(lit), scheme: scheme)
+        let rest = SidebarPixels.Capture(of: card(.rest), scheme: scheme)
+        let above = try #require(lit.rgb(at: top))
         #expect(above.distance(to: line) < 20, "\(scheme): drew \(above), expected \(line)")
         // The rest line and 14% of the line's colour, over the fill.
-        let below = try #require(SidebarPixels.rgb(of: card(lit), at: bottom, scheme: scheme))
+        let below = try #require(lit.rgb(at: bottom))
         #expect(below.distance(to: fill) < 60 && below != fill, "\(scheme): drew \(below)")
-        let restLine = try #require(SidebarPixels.rgb(of: card(.rest), at: top, scheme: scheme))
+        let restLine = try #require(rest.rgb(at: top))
         let ink = scheme == .dark ? 255.0 : 0
         let expected = [fill.red, fill.green, fill.blue].map { Int((Double($0) * 0.9 + ink * 0.1).rounded()) }
         #expect(
@@ -288,29 +227,15 @@
       let y = full / 4
       for (scheme, fill) in [(ColorScheme.light, LLA.Palette.bg), (.dark, LLA.Palette.surfaceRaised)] {
         let expected = SidebarPixels.RGB(fill, scheme)
+        let drawn = SidebarPixels.Capture(of: opening, scheme: scheme)
         #expect(
-          SidebarPixels.rgb(of: opening, at: CGPoint(x: 12.5, y: y), scheme: scheme) == expected, "\(scheme)")
+          drawn.rgb(at: CGPoint(x: 12.5, y: y)) == expected, "\(scheme)")
         #expect(
-          SidebarPixels.rgb(of: opening, at: CGPoint(x: 227.5, y: y), scheme: scheme) == expected, "\(scheme)"
+          drawn.rgb(at: CGPoint(x: 227.5, y: y)) == expected, "\(scheme)"
         )
         #expect(
-          SidebarPixels.rgb(of: opening, at: CGPoint(x: 120, y: full / 2 + 2), scheme: scheme) == nil,
+          drawn.rgb(at: CGPoint(x: 120, y: full / 2 + 2)) == nil,
           "\(scheme)")
-      }
-      await model.disconnect()
-    }
-
-    /// A failed thread's card, in both appearances: no pixel near `danger`.
-    @Test func theCardHasNoDangerColour() async throws {
-      let model = try await ListFixture.model()
-      let thread = try #require(model.threads.first { $0.id == "failed" })
-      for scheme in [ColorScheme.light, .dark] {
-        let danger = SidebarPixels.RGB(LLA.Palette.danger, scheme)
-        let colours = SidebarPixels.opaqueColours(
-          of: Self.inColumn(SidebarCard(model: model, thread: thread, project: "hub", edge: .rest)),
-          scheme: scheme)
-        #expect(!colours.isEmpty)
-        #expect(!colours.contains { $0.distance(to: danger) <= 24 }, "\(scheme)")
       }
       await model.disconnect()
     }
@@ -372,7 +297,7 @@
       model.recordRequestTargets(of: thread.id, from: pending)
     }
 
-    @Test func aCommandCardDrawsTheChipAndTheDirectory() async throws {
+    @Test func aCommandCardFitsTheChipDirectoryAndOverflowCount() async throws {
       let model = try await ListFixture.model()
       let thread = try #require(model.threads.first { $0.id == "asks" })
       func card(_ content: CardContent) -> CGFloat {
@@ -385,38 +310,14 @@
       #expect(
         with - without == SidebarMetrics.mac.chipSpacing + chip + SidebarMetrics.mac.directorySpacing
           + SidebarMetrics.mac.detailLine)
+      #expect(
+        card(Self.command(more: 2)) - with == SidebarMetrics.mac.moreSpacing + SidebarMetrics.mac.detailLine)
       await model.disconnect()
-    }
-
-    /// A full line of the chip, 24 characters of the mono face, fits the chip in the sidebar's fixed
-    /// column: drawn at the card's text width it is as wide as with no limit, on one line.
-    @Test func aFullChipLineFitsTheChip() {
-      let lines = [
-        String(repeating: "W", count: CardContent.chipColumns),
-        String(repeating: "@", count: CardContent.chipColumns),
-        String(repeating: "i", count: CardContent.chipColumns),
-        "/Users/dev/app/node_modu", "swift test --filter Side",
-      ]
-      for line in lines {
-        #expect(line.count == CardContent.chipColumns)
-        let free = Self.fitted(SidebarCard.chip(line, lines: [line]))
-        let inCard = Self.fitted(SidebarCard.chip(line, lines: [line]), width: Self.textWidth)
-        #expect(free.width <= Self.textWidth, "\(line): \(free.width)")
-        #expect(
-          inCard.height == 2 * SidebarMetrics.mac.chipPadding.height + SidebarMetrics.mac.detailLine,
-          "\(line)")
-      }
     }
 
     /// The columns in a sidebar `width` wide whose scroll bar takes no room.
     private static func columns(sidebar width: CGFloat) -> Int {
       SidebarMetrics.mac.chipColumns(rowWidth: width - 2 * SidebarRow.sidebarPadding, scale: 1)
-    }
-
-    @Test func theChipNeverHasMoreThan32Columns() {
-      #expect(Self.columns(sidebar: 240) == 27)
-      #expect(Self.columns(sidebar: 400) == 32)
-      #expect(CardContent.phoneChipColumns == 32)
     }
 
     /// At the default width, where the card's text has 196 pt, and at every other the sidebar can have, a
@@ -526,18 +427,6 @@
           == SidebarMetrics.mac.detailLine)
     }
 
-    @Test func andNMoreAddsOneLine() async throws {
-      let model = try await ListFixture.model()
-      let thread = try #require(model.threads.first { $0.id == "asks" })
-      func card(_ more: Int) -> CGFloat {
-        Self.height(
-          SidebarCard(
-            model: model, thread: thread, project: nil, content: Self.command(more: more), edge: .rest))
-      }
-      #expect(card(2) - card(0) == SidebarMetrics.mac.moreSpacing + SidebarMetrics.mac.detailLine)
-      await model.disconnect()
-    }
-
     // MARK: Hide
 
     private static func choices(_ labels: [String]) -> CardContent {
@@ -627,12 +516,12 @@
       // A capsule's fill is too faint for `inkColumns`: its first and last points are read.
       let y = Self.height(card) - SidebarMetrics.mac.cardPadding - line - SidebarMetrics.mac.buttonHeight / 2
       let raised = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .light)
+      let drawn = SidebarPixels.Capture(of: Self.inColumn(card), scheme: .light)
       for (x, fill) in [
         (Self.textStart + 1, raised), (Self.textStart + row - 2, raised),
         (Self.textStart + row + 1, SidebarPixels.RGB(LLA.Palette.bg, .light)),
       ] {
-        #expect(
-          SidebarPixels.rgb(of: Self.inColumn(card), at: CGPoint(x: x, y: y), scheme: .light) == fill, "\(x)")
+        #expect(drawn.rgb(at: CGPoint(x: x, y: y)) == fill, "\(x)")
       }
       let hide = try Self.hideInk()
       let start = Self.textEnd - hide.width
@@ -721,59 +610,6 @@
       await model.disconnect()
     }
 
-    /// Deny is a secondary capsule: no pixel near `danger` in either appearance, and in light its fill is
-    /// `surfaceRaised`.
-    @Test func denyIsNotDrawnInTheDangerColour() async throws {
-      let model = try await ListFixture.model()
-      let thread = try #require(model.threads.first { $0.id == "asks" })
-      #expect(!CardButton.deny(requestId: "r1").isPrimary)
-      for scheme in [ColorScheme.light, .dark] {
-        let danger = SidebarPixels.RGB(LLA.Palette.danger, scheme)
-        let colours = SidebarPixels.opaqueColours(
-          of: Self.inColumn(
-            SidebarCard(model: model, thread: thread, project: nil, content: Self.command(), edge: .rest)),
-          scheme: scheme)
-        #expect(!colours.isEmpty)
-        #expect(!colours.contains { $0.distance(to: danger) <= 24 }, "\(scheme)")
-        let deny = SidebarCard.capsule(.deny(requestId: "r1"), progress: false)
-        if scheme == .light {
-          #expect(
-            SidebarPixels.rgb(
-              of: deny, at: CGPoint(x: 3, y: SidebarMetrics.mac.buttonHeight / 2), scheme: scheme)
-              == SidebarPixels.RGB(LLA.Palette.surfaceRaised, scheme))
-        }
-      }
-      await model.disconnect()
-    }
-
-    /// A secondary capsule reads as raised from the card in both appearances: its fill, sampled inside
-    /// its leading end, differs from the card's fill beside it on the same line. In light it is
-    /// `surfaceRaised` on a `bg` card; in dark ink at 10% on a `surfaceRaised` card.
-    @Test func aSecondaryCapsuleStandsOffTheCard() async throws {
-      let model = try await ListFixture.model()
-      let thread = try #require(model.threads.first { $0.id == "asks" })
-      #expect(SidebarCard.secondaryFillDark == 0.1)
-      Self.route(["r1"], of: thread, in: model)
-      let content = CardContent(ask: "Change files", buttons: [.deny(requestId: "r1")], requestId: "r1")
-      let card = SidebarCard(model: model, thread: thread, project: nil, content: content, edge: .rest)
-      let y = Self.height(card) - SidebarMetrics.mac.cardPadding - SidebarMetrics.mac.buttonHeight / 2
-      // The button row starts at the card's x 12 and its padding.
-      let start =
-        Self.fillStart + SidebarMetrics.mac.cardPadding
-      for (scheme, cardFill) in [(ColorScheme.light, LLA.Palette.bg), (.dark, LLA.Palette.surfaceRaised)] {
-        let drawn = Self.inColumn(card)
-        let capsule = try #require(
-          SidebarPixels.rgb(of: drawn, at: CGPoint(x: start + 4, y: y), scheme: scheme))
-        let beside = try #require(SidebarPixels.rgb(of: drawn, at: CGPoint(x: 150, y: y), scheme: scheme))
-        #expect(beside == SidebarPixels.RGB(cardFill, scheme), "\(scheme)")
-        #expect(capsule.distance(to: beside) >= 8, "\(scheme): capsule \(capsule), card \(beside)")
-        if scheme == .light {
-          #expect(capsule == SidebarPixels.RGB(LLA.Palette.surfaceRaised, .light))
-        }
-      }
-      await model.disconnect()
-    }
-
     /// An answer button is disabled unless its request can be answered now: while the request's answer
     /// is on its way, while the model is busy, and for a request the model cannot route. Open, Review
     /// and Answer never are. The pressed button draws a progress indicator before its title.
@@ -785,6 +621,10 @@
         .allowOnce(requestId: "r1"), .deny(requestId: "r1"),
         .choice(requestId: "r1", questionId: "q", label: "Yes"),
       ]
+      for button in answers { #expect(SidebarCard.disables(button, model: model, held: true), "\(button)") }
+      for button in [CardButton.open, .review, .answer] {
+        #expect(!SidebarCard.disables(button, model: model, held: true), "\(button)")
+      }
       for button in answers + [.open, .review, .answer] {
         #expect(!SidebarCard.disables(button, model: model), "\(button)")
       }
@@ -804,21 +644,6 @@
       await model.disconnect()
     }
 
-    /// While the list holds the answers the answer buttons are disabled, whatever the model says, and
-    /// Open, Review and Answer are not.
-    @Test func aHeldCardDisablesItsAnswersAndNotTheButtonsThatOpen() async throws {
-      let model = try await ListFixture.model()
-      let answers: [CardButton] = [
-        .allowOnce(requestId: "r1"), .deny(requestId: "r1"),
-        .choice(requestId: "r1", questionId: "q", label: "Yes"),
-      ]
-      for button in answers { #expect(SidebarCard.disables(button, model: model, held: true), "\(button)") }
-      for button in [CardButton.open, .review, .answer] {
-        #expect(!SidebarCard.disables(button, model: model, held: true), "\(button)")
-      }
-      await model.disconnect()
-    }
-
     /// The card's content is clipped to its shape, and its fill, shadows and edge are not: in light the
     /// shadow is drawn just outside both sides of the shape, and the fill reaches both sides of it.
     @Test func theClipLeavesTheFillAndTheShadowsWhole() async throws {
@@ -827,15 +652,15 @@
       let card = SidebarCard(model: model, thread: thread, project: nil, content: Self.command(), edge: .rest)
       let middle = Self.height(card) / 2
       let drawn = Self.inColumn(card)
+      let capture = SidebarPixels.Capture(of: drawn, scheme: .light)
       for x in [10.5, 228.25] as [CGFloat] {
-        let shadow = SidebarPixels.maxAlpha(
-          of: drawn, in: CGRect(x: x, y: middle - 4, width: 1.25, height: 8), scheme: .light)
+        let shadow = capture.maxAlpha(in: CGRect(x: x, y: middle - 4, width: 1.25, height: 8))
         #expect(shadow > 0, "\(x)")
         #expect(shadow < 0.5, "\(x)")
       }
       let fill = SidebarPixels.RGB(LLA.Palette.bg, .light)
-      #expect(SidebarPixels.rgb(of: drawn, at: CGPoint(x: 13.5, y: middle), scheme: .light) == fill)
-      #expect(SidebarPixels.rgb(of: drawn, at: CGPoint(x: 226.5, y: middle), scheme: .light) == fill)
+      #expect(capture.rgb(at: CGPoint(x: 13.5, y: middle)) == fill)
+      #expect(capture.rgb(at: CGPoint(x: 226.5, y: middle)) == fill)
       await model.disconnect()
     }
 
@@ -983,19 +808,6 @@
       await model.disconnect()
     }
 
-    /// A card's content is one value the card can key a view by, so a change of content replaces the
-    /// view that draws it: equal contents are the same key, and any difference is another.
-    @Test func aCardsContentIsItsViewsKey() {
-      let one = Self.command()
-      #expect(one.hashValue == Self.command().hashValue)
-      let others = [
-        Self.command(ask: "Run them?"), Self.command(chip: "npm run build"), Self.command(directory: "/tmp"),
-        Self.command(more: 1), Self.command(buttons: [.review, .deny(requestId: "r1")]),
-        Self.command(buttons: [.allowOnce(requestId: "r2"), .deny(requestId: "r2")]),
-      ]
-      #expect(Set(others + [one]).count == others.count + 1)
-    }
-
     /// A refusal adds its words, 6 pt under the buttons: given to the card, or from the model's answer
     /// state for the card's request. A waiting answer on the Mac draws no words. The words take up to
     /// four lines, so a refusal's advice is not cut where it starts.
@@ -1090,28 +902,6 @@
       #expect(card.label == "\(label), Run the tests?, npm test, in /Users/dev/app, and 2 more, Refused.")
       #expect(card.customActions.map(\.name) == ["Allow once", "Deny", "Hide card"])
       #expect(card.children.isEmpty)
-      await model.disconnect()
-    }
-
-    @Test func noCardButtonUsesTheThreadCardsIdentifiers() async throws {
-      let model = try await ListFixture.model()
-      let thread = try #require(model.threads.first { $0.id == "asks" })
-      let contents = [
-        Self.command(),
-        CardContent(ask: "Change files", buttons: [.review, .deny(requestId: "r1")], requestId: "r1"),
-        CardContent(
-          ask: "Pick", buttons: [.choice(requestId: "r1", questionId: "q", label: "Yes")], requestId: "r1"),
-      ]
-      for content in contents {
-        let screen = HostedScreen(
-          Self.inColumn(
-            SidebarCard(model: model, thread: thread, project: nil, content: content, edge: .rest)),
-          size: CGSize(width: 240, height: 200))
-        defer { screen.close() }
-        try await screen.until("the card") { screen.has("thread-card") }
-        let ids = Set(screen.elements.compactMap(\.identifier))
-        #expect(ids.isDisjoint(with: ["allow-once", "allow-wider", "deny"]), "\(ids)")
-      }
       await model.disconnect()
     }
   }

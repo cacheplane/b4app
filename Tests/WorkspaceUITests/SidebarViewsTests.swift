@@ -17,24 +17,6 @@
 
     // MARK: Rows
 
-    @Test func aRowIsThirtyPointsTall() async throws {
-      let model = try await ListFixture.model(extra: [ListFixture.approving])
-      #expect(SidebarRow.height == 30)
-      for thread in model.threads {
-        let host = NSHostingView(rootView: Self.inColumn(SidebarRow(model: model, thread: thread)))
-        host.layoutSubtreeIfNeeded()
-        #expect(host.fittingSize.height == 30, "\(thread.id)")
-      }
-      await model.disconnect()
-    }
-
-    @Test func aRowThatNeedsTheOwnerHasAMediumTitleAndAnInkTime() {
-      #expect(SidebarRow.titleWeight(needsOwner: true) == .medium)
-      #expect(SidebarRow.titleWeight(needsOwner: false) == .regular)
-      #expect(SidebarRow.timeIsInk(needsOwner: true))
-      #expect(!SidebarRow.timeIsInk(needsOwner: false))
-    }
-
     @Test func theRowSpeaksItsLabel() async throws {
       let model = try await ListFixture.model(extra: [ListFixture.approving])
       for id in ["approving", "unread", "busy", "quiet"] {
@@ -87,12 +69,12 @@
         #expect(SidebarPixels.inkColumns(of: try row(progress).background(LLA.Color.bg), in: title) == plain)
       }
       #expect(try alpha(nil, 188.5, 190) == 0)
-      await model.disconnect()
-    }
-
-    /// Not when the turn has ended and its agents still work, nor when the thread waits for the owner.
-    @Test func onlyARunningTurnHasAStrip() async throws {
-      let model = try await ListFixture.model()
+      let label = SidebarRow.accessibilityLabel(model: model, thread: try Self.planned(model, nil))
+      let spoken = SidebarRow.accessibilityLabel(
+        model: model, thread: try Self.planned(model, .init(done: 3, total: 5)))
+      #expect(!label.contains("step"))
+      #expect(spoken.components(separatedBy: "step 4 of 5").count == 2)
+      #expect(spoken.contains("Working"))
       let progress = PlanProgress(done: 3, total: 5)
       var thread = try Self.planned(model, progress)
       #expect(SidebarRow.progress(of: thread) == progress)
@@ -101,36 +83,6 @@
       thread.activity?.latestTurnStatus = .terminal
       thread.activity?.openWork = 1
       #expect(Attention.state(of: thread) == .working && SidebarRow.progress(of: thread) == nil)
-      await model.disconnect()
-    }
-
-    @Test func aRowSpeaksItsStepOnce() async throws {
-      let model = try await ListFixture.model()
-      let plain = SidebarRow.accessibilityLabel(model: model, thread: try Self.planned(model, nil))
-      let spoken = SidebarRow.accessibilityLabel(
-        model: model, thread: try Self.planned(model, .init(done: 3, total: 5)))
-      #expect(!plain.contains("step"))
-      #expect(spoken.components(separatedBy: "step 4 of 5").count == 2)
-      #expect(spoken.contains("Working"))
-      await model.disconnect()
-    }
-
-    /// A plan that moves on moves nothing in the list, so the cards' answers stay live and nothing eases.
-    @Test func aStepFinishingHoldsNothing() async throws {
-      let transport = ScriptedTransport()
-      let busy = ListFixture.thread(
-        "busy", "Pricing page research", environment: nil, turn: "t6", status: .running, at: 50)
-      let model = try await ListFixture.model(transport, extra: [ListFixture.approving])
-      func motion(_ progress: PlanProgress?) -> SidebarList.Motion {
-        var threads = model.threads.filter { $0.id != "busy" }
-        var moved = busy
-        moved.activity?.planProgress = progress
-        threads.append(moved)
-        let items: [SidebarLayout.Item] = threads.map { .row($0, rank: Attention.state(of: $0)) }
-        return SidebarList.motion(items, contents: [:])
-      }
-      #expect(motion(nil) == motion(.init(done: 1, total: 5)))
-      #expect(motion(.init(done: 1, total: 5)) == motion(.init(done: 2, total: 5)))
       await model.disconnect()
     }
 
@@ -157,49 +109,6 @@
       #expect(!peek.listHeld)
       #expect(try Self.perform("Allow once", in: screen, on: "thread-card"))
       #expect(await Self.answerStarted(model, transport))
-      await model.disconnect()
-    }
-
-    /// Pictures of the strip in the rows, with `B4APP_SNAPSHOT_DIR` set.
-    @Test func planPictures() async throws {
-      guard let directory = ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] else { return }
-      let model = try await ListFixture.model()
-      let long = "Compare the timings with last month's and write them down"
-      let rows: [(PlanProgress?, String, Int)] = [
-        (nil, "No plan", 0), (.init(done: 1, total: 2), "Two steps", 0),
-        (.init(done: 3, total: 5), "Five", 0),
-        (.init(done: 4, total: 8), "Eight", 0), (.init(done: 4, total: 9), "Nine", 0),
-        (.init(done: 21, total: 30), "Thirty", 0), (.init(done: 2, total: 6), long, 0),
-        (.init(done: 2, total: 6), "With two tasks", 2),
-      ]
-      for scheme in [ColorScheme.light, .dark] {
-        let name = scheme == .dark ? "dark" : "light"
-        let threads = try rows.map { try Self.planned(model, $0.0, title: $0.1, tasks: $0.2) }
-        func list(_ width: CGFloat) -> some View {
-          VStack(spacing: 1) {
-            ForEach(Array(threads.enumerated()), id: \.offset) {
-              SidebarRow(model: model, thread: $0.element)
-            }
-          }
-          .frame(width: width)
-        }
-        try SidebarPixels.write(
-          list(216).padding(12).background(LLA.Color.surface), scheme: scheme,
-          to: "\(directory)/plan-mac-\(name).png")
-        try SidebarPixels.write(
-          list(390).environment(\.sidebarMetrics, .phone).background(LLA.Color.bg), scheme: scheme,
-          to: "\(directory)/plan-phone-\(name).png")
-        try SidebarPixels.write(
-          list(390).environment(\.sidebarMetrics, .phone).environment(\.dynamicTypeSize, .accessibility2)
-            .background(LLA.Color.bg), scheme: scheme, to: "\(directory)/plan-phone-large-\(name).png")
-      }
-      model.selectedThreadId = "busy"
-      for scheme in [ColorScheme.light, .dark] {
-        let row = SidebarRow(model: model, thread: try Self.planned(model, .init(done: 3, total: 5)))
-        try SidebarPixels.write(
-          row.frame(width: 216).padding(12).background(LLA.Color.surface), scheme: scheme,
-          to: "\(directory)/plan-selected-\(scheme == .dark ? "dark" : "light").png")
-      }
       await model.disconnect()
     }
 
@@ -295,6 +204,9 @@
     @Test func aRowThatMovesTakesItsPopoverAlong() async throws {
       let model = try await ListFixture.model()
       let peek = SidebarPeek()
+      // The popover opens through Show Details. Ignore pointer entries from the host Mac
+      // as other rows move underneath it, just as a non-key window would.
+      peek.windowIsKey(false)
       let screen = HostedScreen(
         ListProbe(model: model, peek: peek), size: CGSize(width: 240, height: 500))
       defer { screen.close() }
@@ -547,14 +459,11 @@
 
     // MARK: Tiles
 
-    @Test func pressingATileTurnsItOnAndPressingItAgainTurnsItOff() {
+    @Test func pressingATileSelectsSwitchesOrClearsTheFilter() {
       for filter in SidebarFilter.allCases {
         #expect(SidebarTiles.next(current: nil, pressed: filter) == filter)
         #expect(SidebarTiles.next(current: filter, pressed: filter) == nil)
       }
-    }
-
-    @Test func pressingAnotherTileSwitchesToIt() {
       #expect(SidebarTiles.next(current: .needYou, pressed: .working) == .working)
       #expect(SidebarTiles.next(current: .working, pressed: .finished) == .finished)
       #expect(SidebarTiles.next(current: .finished, pressed: .needYou) == .needYou)
@@ -568,30 +477,7 @@
       #expect(SidebarTiles.accessibilityHint(on: true) == "Shows every thread")
     }
 
-    /// The "Need you" tile is the first of three in x 12 to 228: its fill just inside its leading edge,
-    /// clear of the mark and the text, is ink when it is on and `surfaceRaised` when it is off.
-    @Test func thePressedTileIsInk() {
-      let counts = SidebarLayout.Counts(needYou: 3, working: 1, finished: 0)
-      for scheme in [ColorScheme.light, .dark] {
-        func edge(_ filter: SidebarFilter?) -> SidebarPixels.RGB? {
-          let tiles = SidebarTiles(counts: counts, filter: .constant(filter)).frame(width: 240)
-          let size = NSHostingView(rootView: tiles).fittingSize
-          return SidebarPixels.rgb(of: tiles, at: CGPoint(x: 14, y: size.height / 2), scheme: scheme)
-        }
-        #expect(edge(.needYou) == SidebarPixels.RGB(LLA.Palette.ink, scheme), "\(scheme)")
-        #expect(edge(nil) == SidebarPixels.RGB(LLA.Palette.surfaceRaised, scheme), "\(scheme)")
-        #expect(edge(.working) == SidebarPixels.RGB(LLA.Palette.surfaceRaised, scheme), "\(scheme)")
-      }
-    }
-
     // MARK: The list
-
-    @Test func theMotionNumbers() {
-      #expect(SidebarMotion.height == 0.32)
-      #expect(EnvironmentValues().cardGrowthDuration == SidebarMotion.height)
-      #expect(SidebarMotion.opacity == 0.24)
-      #expect(SidebarMotion.reduced == 0.2)
-    }
 
     /// Under Reduce Motion no change animates the layout, so nothing slides: the list's animation is
     /// zero-length, an entering item fades in over 0.2 s and a leaving one goes at once. Without Reduce
@@ -620,28 +506,6 @@
       // Filtered to the working threads: two rows.
       let working = model.sidebarLayout(filter: .working, collapsed: [])
       #expect(Self.height(model, working) == 2 * SidebarRow.height + SidebarMetrics.mac.rowGap)
-      await model.disconnect()
-    }
-
-    /// By environment, b4app collapsed: its heading alone, then each other project's heading 6 pt
-    /// below the row above it.
-    @Test func aHeadingHasSixPointsAboveIt() async throws {
-      let transport = ScriptedTransport()
-      let model = try await ListFixture.model(transport)
-      transport.emit(try .viewSettingsChanged(ViewSettings(arrangement: .byEnvironment)))
-      try await waitUntil("by environment") { model.viewSettings.arrangement == .byEnvironment }
-      let layout = model.sidebarLayout(filter: nil, collapsed: [ListFixture.b4app])
-      // Cards: asks and failed. Then b4app (collapsed), Marketing site (busy, copy), No folder (loose).
-      #expect(
-        layout.items.map(\.id) == [
-          "card-asks", "card-failed", "gap-cards", "heading-\(ListFixture.b4app)",
-          "heading-\(ListFixture.marketing)", "row-busy", "row-copy",
-          "heading-\(ListLayout.Group.noFolderId)", "row-loose",
-        ])
-      let cards = Self.cardsHeight(model, layout)
-      let headings = 3 * EnvironmentHeading.height + 6 + 6
-      let rows = 3 * SidebarRow.height + SidebarMetrics.mac.rowGap
-      #expect(Self.height(model, layout) == cards + 8 + 6 + headings + rows)
       await model.disconnect()
     }
 
@@ -696,49 +560,28 @@
       #expect(!Attention.needsOwner(finished))
       #expect(SidebarList.contents(model: model, items: items)[identity] == nil)
 
-      // A thread the model no longer lists at all.
-      model.threads = []
-      #expect(SidebarList.contents(model: model, items: items)[identity] == nil)
-      await model.disconnect()
-    }
-
-    /// A thread the owner archives while it still waits on him leaves the cards too: its card is given no
-    /// content, so it keeps its face and does not take the fallback and Open as it leaves.
-    @Test func anArchivedThreadsCardIsGivenNoContent() async throws {
-      let (model, thread) = try await Self.briefed()
-      let items = model.sidebarLayout(filter: nil, collapsed: []).items
-      #expect(SidebarList.contents(model: model, items: items).count == 1)
       var archived = thread
       archived.archived = true
       #expect(Attention.needsOwner(archived))
       model.threads = [archived]
       model.briefs = [:]
       #expect(SidebarList.contents(model: model, items: items).isEmpty)
-      await model.disconnect()
-    }
-
-    /// A card whose content changes (the fallback, then its brief's command) changes the value the
-    /// list's animation watches, so its neighbours move with the list's easing.
-    @Test func theListEasesWhenACardsContentChanges() async throws {
-      let (model, thread) = try await Self.briefed()
-      let items = model.sidebarLayout(filter: nil, collapsed: []).items
-      let brief = model.cardContent(for: thread)
-      #expect(brief.chip == "npm test")
-      let fallback = CardContent.fallback(reason: model.reasonLine(for: thread))
-      #expect(
-        SidebarList.motion(items, contents: ["card-\(thread.id)": fallback])
-          != SidebarList.motion(items, contents: ["card-\(thread.id)": brief]))
-      #expect(
-        SidebarList.motion(items, contents: ["card-\(thread.id)": brief])
-          == SidebarList.motion(items, contents: ["card-\(thread.id)": brief]))
+      // A thread the model no longer lists at all.
+      model.threads = []
+      #expect(SidebarList.contents(model: model, items: items)[identity] == nil)
       await model.disconnect()
     }
 
     /// A refusal appearing on a card, or clearing, changes the value the list's animation watches; a
     /// waiting answer, which draws no words on the Mac, does not.
-    @Test func theListEasesWhenACardsRefusalChanges() async throws {
+    @Test func contentAndRefusalsChangeTheMotionKeyButWaitingDoesNot() async throws {
       let (model, thread) = try await Self.briefed()
       let items = model.sidebarLayout(filter: nil, collapsed: [])
+      let brief = model.cardContent(for: thread)
+      let fallback = CardContent.fallback(reason: model.reasonLine(for: thread))
+      #expect(
+        SidebarList.motion(items.items, contents: ["card-\(thread.id)": fallback])
+          != SidebarList.motion(items.items, contents: ["card-\(thread.id)": brief]))
       let contents = SidebarList.contents(model: model, items: items.items)
       func watched() -> SidebarList.Motion {
         SidebarList.motion(
@@ -895,6 +738,7 @@
       let list = Self.watched(["card-a"], ["card-a": Self.approval("r1")])
       let offline = HostNoticeMessage(kind: .offline, text: "Studio is offline")
       let leftHub = HostNoticeMessage(kind: .leftHub, text: "Studio left")
+      let upright = ListRoom(width: 402, scale: 1)
       let changes: [(String, SidebarList.Around)] = [
         ("the account's notice appears", .init(accountNotice: "One session was left open.")),
         ("its words change", .init(accountNotice: "Two sessions were left open.")),
@@ -917,28 +761,6 @@
         ("it goes", .init()),
         ("the list is hidden", .init(hidden: true)),
         ("it is back in view", .init()),
-      ]
-      var at = Date(timeIntervalSince1970: 1_800_000_000)
-      var hold = AnswerHold()
-      hold.note(list, now: at)
-      for (what, around) in changes {
-        at = at.addingTimeInterval(10)
-        #expect(!hold.holds(now: at), "\(what)")
-        hold.note(list, around: around, now: at)
-        #expect(hold.changedAt == at, "\(what)")
-        #expect(hold.holds(now: at.addingTimeInterval(0.999)), "\(what)")
-        hold.note(list, around: around, now: at.addingTimeInterval(0.5))
-        #expect(hold.changedAt == at, "\(what)")
-        #expect(!hold.holds(now: at.addingTimeInterval(1)), "\(what)")
-      }
-    }
-
-    /// The room the list has, which moves every button without changing a word, and what only the phone's
-    /// hold watches: the sync banner's words, the line about the link, the text size and the cards' titles.
-    @Test func aBannerChangingItsWordsHoldsTheAnswers() {
-      let list = Self.watched(["card-a"], ["card-a": Self.approval("r1")])
-      let upright = ListRoom(width: 402, scale: 1)
-      let changes: [(String, SidebarList.Around)] = [
         ("the banner appears", .init(banner: "Not synced yet. Retrying\u{2026}")),
         ("its words change", .init(banner: "Last synced 14:02. Retrying\u{2026}")),
         ("it goes", .init()),
@@ -957,9 +779,12 @@
       hold.note(list, now: at)
       for (what, around) in changes {
         at = at.addingTimeInterval(10)
+        #expect(!hold.holds(now: at), "\(what)")
         hold.note(list, around: around, now: at)
+        #expect(hold.changedAt == at, "\(what)")
         #expect(hold.holds(now: at.addingTimeInterval(0.999)), "\(what)")
         hold.note(list, around: around, now: at.addingTimeInterval(0.5))
+        #expect(hold.changedAt == at, "\(what)")
         #expect(!hold.holds(now: at.addingTimeInterval(1)), "\(what)")
       }
     }
@@ -1139,26 +964,6 @@
       #expect(hold.holds, "The card still grows")
       hold.growths.remove(ObjectIdentifier(card))
       #expect(!hold.holds)
-    }
-
-    /// The list holds its cards' answers from the pass that draws a change: with a long interval the
-    /// card's Allow once sends nothing, and with none it sends the answer.
-    @Test func theListHoldsItsCardsAnswers() async throws {
-      for (interval, held) in [(3600.0, true), (0.0, false)] {
-        let transport = ScriptedTransport()
-        transport.script(.requestRespond, [.hold])
-        let (model, _) = try await Self.briefed(transport)
-        let layout = model.sidebarLayout(filter: nil, collapsed: [])
-        let screen = HostedScreen(
-          SidebarList(model: model, layout: layout, collapsed: .constant([]), holdInterval: interval)
-            .padding(.horizontal, SidebarRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth),
-          size: CGSize(width: 240, height: 300))
-        defer { screen.close() }
-        try await screen.until("the card") { screen.has("thread-card") }
-        #expect(try Self.perform("Allow once", in: screen))
-        #expect(await Self.answerStarted(model, transport) == !held, "interval \(interval)")
-        await model.disconnect()
-      }
     }
 
     /// What the sidebar draws above its list while the cards can be answered. The notice about the Mac

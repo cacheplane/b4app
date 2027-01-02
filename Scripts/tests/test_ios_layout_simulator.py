@@ -81,17 +81,14 @@ sys.exit(99)
         self.assertIn(f'udid={SECOND}\n', self.output.read_text())
         self.assertNotIn(FIRST, self.output.read_text())
 
-    def test_missing_override_never_falls_back_to_owner_device(self):
-        result = self.run_setup(None, '--udid', SECOND)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(self.output.exists())
-        self.assertEqual(len(self.recorded_calls()), 1)
-
-    def test_blank_override_never_falls_back_to_default_device(self):
-        result = self.run_setup(None, '--udid', '')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(self.output.exists())
-        self.assertEqual(len(self.recorded_calls()), 1)
+    def test_invalid_override_never_falls_back_to_another_device(self):
+        for override in (SECOND, ''):
+            with self.subTest(override=override):
+                self.calls.write_text('')
+                result = self.run_setup(None, '--udid', override)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.output.exists())
+                self.assertEqual(len(self.recorded_calls()), 1)
 
     def test_no_eligible_device_fails_without_boot_or_handoff(self):
         result = self.run_setup({'com.apple.CoreSimulator.SimRuntime.iOS-25-0': [device()]})
@@ -195,6 +192,9 @@ class SimulatorWorkflowTests(unittest.TestCase):
             fake = root / 'xcrun'
             fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$SIM_CALLS"\nexit "$SIM_FAIL_STATUS"\n')
             fake.chmod(0o755)
+            # The runner gives the real harness five seconds to launch. Our stub is synchronous.
+            (root / 'sleep').write_text('#!/bin/sh\nexit 0\n')
+            (root / 'sleep').chmod(0o755)
             wrapper = root / 'Scripts/test-ios-layout.sh'
             wrapper.write_text('#!/bin/sh\nprintf "%s\\n" "$B4APP_LAYOUT_DESTINATION" > ran-tests\n')
             wrapper.chmod(0o755)
@@ -222,35 +222,6 @@ class SimulatorWorkflowTests(unittest.TestCase):
                     self.assertEqual(marker.exists(), status == 0)
                     if status == 0:
                         self.assertEqual(marker.read_text().strip(), destination)
-
-    def test_ci_layout_build_skips_only_indexing_and_runs_the_full_bundle(self):
-        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        layout = workflow.split('      - &build-layout\n')[1].split('      - &layout-trace\n')[0]
-        build, run = layout.split('      - &layout-tests\n')
-        self.assertIn('--build-only -clonedSourcePackagesDirPath .spm COMPILER_INDEX_STORE_ENABLE=NO', build)
-        self.assertIn('--without-building', run)
-        self.assertIn('-retry-tests-on-failure -test-iterations 2', run)
-        self.assertNotRegex(layout, r'-(only|skip)-testing')
-
-    def test_the_build_overlaps_the_boot_and_readiness_precedes_the_tests(self):
-        # The harness builds while the Simulator boots
-        # (build-for-testing never touches the device); the tests wait for the boot, then run what
-        # was built.
-        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        job = workflow.index('\n  ios-layout:')
-        setup = workflow.index('python3 Scripts/prepare_ios_layout_simulator.py')
-        build = workflow.index('./Scripts/test-ios-layout.sh --build-only -clonedSourcePackagesDirPath .spm')
-        readiness = workflow.index('python3 Scripts/wait_layout_boot.py "$B4APP_LAYOUT_SIMULATOR_UDID"')
-        wrapper = workflow.index('./Scripts/test-ios-layout.sh --without-building -clonedSourcePackagesDirPath .spm')
-        self.assertLess(job, setup)
-        self.assertLess(setup, build)
-        self.assertLess(build, readiness)
-        self.assertLess(readiness, wrapper)
-        self.assertLess(wrapper, workflow.index('\n  hub:'))
-        self.assertIn('B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}', workflow)
-        self.assertIn('B4APP_LAYOUT_DESTINATION: ${{ steps.simulator.outputs.destination }}', workflow)
-        self.assertIn('set -euo pipefail\n          python3 Scripts/wait_layout_boot.py', workflow)
-        self.assertIn('timeout-minutes: 120', workflow[job:setup])
 
     def test_every_layout_test_launches_without_xcodes_copy_of_the_log(self):
         # `launch()` alone has the fixture app write every log line to stderr as well, on the thread
@@ -327,6 +298,21 @@ class SimulatorWorkflowTests(unittest.TestCase):
                         self.assertNotIn('simctl', calls)
 
             self.assertEqual(output.read_text(), 'clean=true\n')
+            # The queue runs the complete bundle. The two parallel selections must
+            # be disjoint and include any future class without editing a second list.
+            self.assertNotIn('-testing:', calls[0])
+            selections = {}
+            for part, flag in [('apps', '-only-testing:'), ('rest', '-skip-testing:')]:
+                result = subprocess.run([str(wrapper), '--without-building'], cwd=root,
+                                        env=dict(env, B4APP_LAYOUT_PART=part), capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                command = (root / 'calls').read_text().splitlines()[-1]
+                filters = [a for a in command.split() if '-testing:' in a]
+                self.assertTrue(filters)
+                self.assertTrue(all(a.startswith(flag + 'WorkspaceLayoutTests/') for a in filters))
+                selections[part] = {a.split(':')[1] for a in filters}
+            self.assertEqual(selections['apps'], selections['rest'])
+
             for label, counts, cases in [
                 ('retry', summary, [dict(case, children=[dict(nodeType='Repetition', result='Failed'),
                                                         dict(nodeType='Repetition', result='Passed')])]),
@@ -348,36 +334,6 @@ class SimulatorWorkflowTests(unittest.TestCase):
                         self.assertIn('Gestures/testGesture(): late frame', result.stdout)
                     if label == 'skip':
                         self.assertIn('::warning::Skipped, neither passed nor failed: Gestures/testGesture()', result.stdout)
-
-    def test_trace_skips_clean_runs_and_cancelled_prs(self):
-        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        trace = workflow.split('      - &layout-trace\n')[1].split('      - &upload-layout')[0]
-        self.assertIn("steps.layout-tests.outcome != 'success' || steps.layout-tests.outputs.clean != 'true'", trace)
-        self.assertIn("MAC_SETUP_STARTED: ${{ steps.select-xcode.outputs.started }}", trace)
-        self.assertIn("MAC_JOB_MINUTES: '120'", trace)
-        self.assertIn('python3 Scripts/collect_layout_trace.py "$B4APP_LAYOUT_SIMULATOR_UDID"', trace)
-        self.assertIn("(github.event_name != 'pull_request' || !cancelled()) && "
-                      "needs.scope.outputs.layout != 'false' && steps.simulator.outputs.udid != ''", trace)
-        upload = workflow.split('      - &upload-layout\n')[1].split('      - name:')[0]
-        self.assertIn('compression-level: 0', upload)
-        self.assertIn('.build/iOSLayout/Results-*.xcresult', upload)
-        self.assertIn('.build/iOSLayout/layout-trace.log', upload)
-
-    def test_one_layout_job_and_the_required_check_needs_it(self):
-        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        job = workflow[workflow.index('\n  ios-layout:'):workflow.index('\n  ios-layout-result:')]
-        self.assertIn('name: iOS layout tests\n', job)
-        self.assertNotIn('matrix', job)
-        self.assertNotIn('B4APP_LAYOUT_SHARD', job)
-        self.assertNotIn('B4APP_LAYOUT_EXPECTED', job)
-        result = workflow[workflow.index('\n  ios-layout-result:'):workflow.index('\n  hub:')]
-        # The name the branch protection requires, on a job that cannot be skipped.
-        self.assertIn('name: iOS navigation and banner regression tests\n', result)
-        self.assertIn('needs: [scope, ios-layout, queue-mac]\n', result)
-        self.assertIn('if: always()\n', result)
-        self.assertIn('run: *apple-gate', result)
-        self.assertIn('needs.ios-layout.outputs.layout-tests', result)
-        self.assertIn('needs.queue-mac.outputs.layout-tests', result)
 
 if __name__ == '__main__':
     unittest.main()

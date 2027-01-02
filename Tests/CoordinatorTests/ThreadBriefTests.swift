@@ -110,20 +110,6 @@ import WorkspaceProtocol
     await h.stop()
   }
 
-  @Test func aBriefChangesNothing() async throws {
-    let h = try await Harness.start()
-    let (thread, _) = try await blocked(h)
-    let before = try await h.read(thread)
-    _ = try await brief(h, thread.id)
-    _ = try await brief(h, thread.id)
-    let after = try await h.read(thread)
-    #expect(after.thread.readTurnId == before.thread.readTurnId)
-    #expect(after.thread.activity == before.thread.activity)
-    #expect(after.turns == before.turns)
-    #expect(after.items == before.items)
-    await h.stop()
-  }
-
   @Test func aMissingOrDeletedThreadIsNotFound() async throws {
     let h = try await Harness.start()
     let connection = try await h.addCodex()
@@ -250,7 +236,7 @@ import WorkspaceProtocol
     await h.stop()
   }
 
-  @Test func aDetailedBriefChangesNoRow() async throws {
+  @Test func readingBriefsWithAndWithoutDetailsChangesNoRows() async throws {
     let h = try await Harness.start()
     let (thread, _) = try await blocked(h)
     let db = h.coordinator.database
@@ -258,6 +244,14 @@ import WorkspaceProtocol
     let turns = try db.turns(threadId: thread.id)
     let items = try db.displayItems(threadId: thread.id)
     let requests = try db.pendingRuntimeRequests(threadId: thread.id)
+    let before = try await h.read(thread)
+    _ = try await brief(h, thread.id)
+    _ = try await brief(h, thread.id)
+    let after = try await h.read(thread)
+    #expect(after.thread.readTurnId == before.thread.readTurnId)
+    #expect(after.thread.activity == before.thread.activity)
+    #expect(after.turns == before.turns)
+    #expect(after.items == before.items)
     _ = try await brief(h, thread.id, details: true)
     _ = try await brief(h, thread.id, details: true)
     #expect(try db.thread(id: thread.id) == row)

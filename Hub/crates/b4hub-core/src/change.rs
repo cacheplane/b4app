@@ -586,11 +586,6 @@ mod tests {
                 ("view", ChangeOp::Update, Some("quietThreads"))
             ]
         );
-    }
-
-    #[test]
-    fn every_fixture_row_uses_only_known_columns() {
-        let changes: Vec<Change> = serde_json::from_str(FIXTURE).unwrap();
         for change in changes.iter().filter(|c| c.op == ChangeOp::Insert) {
             let spec = table_spec(&change.table).unwrap();
             for column in change.value.as_ref().unwrap().as_object().unwrap().keys() {

@@ -39,15 +39,12 @@ render_hub() { # $1 = include_signin_secrets, extra args follow
     "$@"
 }
 
-@test "without sign-in secrets the hub gets only DATABASE_URL" {
+@test "sign-in adds four ordered secrets to the hub database URL" {
   run render_hub 0
   [ "$status" -eq 0 ]
   [ "$(jq '.containerDefinitions[0].secrets | length' "$out")" -eq 1 ]
   [ "$(jq -r '.containerDefinitions[0].secrets[0].name' "$out")" = DATABASE_URL ]
   [ "$(jq -r '.containerDefinitions[0].secrets[0].valueFrom' "$out")" = "$(arn database-url)" ]
-}
-
-@test "with sign-in secrets the hub gets five, in template order" {
   run render_hub 1
   [ "$status" -eq 0 ]
   [ "$(jq -r '[.containerDefinitions[0].secrets[].name] | join(",")' "$out")" = \
@@ -97,9 +94,6 @@ render_hub() { # $1 = include_signin_secrets, extra args follow
     "$(jq -S 'del(.containerDefinitions[0].secrets, .containerDefinitions[0].environment)' "$BATS_TEST_TMPDIR/off.json")" ]
   [ "$(jq -c '[.containerDefinitions[0].environment[] | select(.name != "B4HUB_PUSH_SENDER")]' "$out")" = \
     "$(jq -c '.containerDefinitions[0].environment' "$BATS_TEST_TMPDIR/off.json")" ]
-}
-
-@test "the APNs flag also works with the sign-in secrets off" {
   APNS=1 run render_hub 0
   [ "$status" -eq 0 ]
   [ "$(jq -r '[.containerDefinitions[0].secrets[].name] | join(",")' "$out")" = \
@@ -205,7 +199,11 @@ render_admin() { # $1 = include_signin_secrets
   done
 }
 
-@test "the admin template's hub container gets the Apple audiences with the sign-in secrets" {
+@test "the admin template's hub container gets Apple audiences only with sign-in secrets" {
+  run render_admin 0
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '[.containerDefinitions[0].secrets[].name] | join(",")' "$out")" = DATABASE_ADMIN_URL,DATABASE_URL ]
+  [ "$(jq -r '[.containerDefinitions[0].environment[] | select(.name == "B4HUB_APPLE_AUDIENCES")] | length' "$out")" = 0 ]
   run render_admin 1
   [ "$status" -eq 0 ]
   [ "$(jq -r '[.containerDefinitions[0].secrets[].name] | join(",")' "$out")" = B4HUB_SECRET_KEY,B4HUB_APPLE_TEAM_ID,B4HUB_APPLE_KEY_ID,B4HUB_APPLE_PRIVATE_KEY,DATABASE_ADMIN_URL,DATABASE_URL ]
@@ -215,13 +213,6 @@ render_admin() { # $1 = include_signin_secrets
   # read-only root filesystem as unsupported, so the admin hub container
   # (operator-only, short-lived) leaves it writable. The serving task keeps it.
   [ "$(jq -r '.containerDefinitions[0].readonlyRootFilesystem' "$out")" = false ]
-}
-
-@test "the admin template without the sign-in secrets sets no Apple audiences" {
-  run render_admin 0
-  [ "$status" -eq 0 ]
-  [ "$(jq -r '[.containerDefinitions[0].secrets[].name] | join(",")' "$out")" = DATABASE_ADMIN_URL,DATABASE_URL ]
-  [ "$(jq -r '[.containerDefinitions[0].environment[] | select(.name == "B4HUB_APPLE_AUDIENCES")] | length' "$out")" = 0 ]
 }
 
 @test "the rendered document is never printed" {

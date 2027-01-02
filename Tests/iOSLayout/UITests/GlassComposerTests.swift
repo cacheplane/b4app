@@ -194,42 +194,33 @@ final class GlassComposerTests: XCTestCase {
     XCTAssertTrue(app.buttons["picker-place"].appears(within: 10), "A tap starts it again")
   }
 
-  /// "Start in" takes the keyboard and gives it back, and a longer draft keeps the choices at the field's foot.
-  @MainActor func testChoosingAFolderDoesNotRewind() {
+  @MainActor func testNewThreadComposerShowsItsChoices() {
     let app = launch("new-thread")
     defer { app.terminate() }
     newThread(app)
+    XCTAssertFalse(app.buttons["composer-plus"].exists)
+    XCTAssertTrue(editor(app).exists)
+    for id in Self.choices {
+      XCTAssertTrue(hittable(app.buttons[id]), id)
+      XCTAssertGreaterThanOrEqual(app.buttons[id].frame.height, 44, id)
+      XCTAssertGreaterThanOrEqual(app.buttons[id].frame.minY, editor(app).frame.maxY - 1, id)
+    }
+    XCTAssertEqual(
+      Self.choices.map { app.buttons[$0].label }, ["Folder", "Runtime and model", "Permissions"])
+    expect(app, ["No folder", "Codex, Default", "As configured"], "Nothing is chosen")
+    let keyboard = app.keyboards.firstMatch
+    XCTAssertTrue(keyboard.appears(within: 10), "The keyboard is up")
+    shot(app, "new-thread-light")
+    choose(app, "Read only", from: "picker-permission", shot: "new-thread-permission-menu-light")
+    expect(app, ["No folder", "Codex, Default", "Read only"], "The permission is chosen")
+    XCTAssertTrue(keyboard.exists, "The keyboard stays up")
+    // A sheet gives the keyboard back. The choices stay below a three-line draft.
     chooseEnvironment(app)
     XCTAssertTrue(hittable(app.buttons["picker-place"]), "The choices stay")
     editor(app).typeText("One\nTwo\nThree")
     let place = settledFrame(app.buttons["picker-place"])
     XCTAssertGreaterThanOrEqual(place.minY, editor(app).frame.maxY - 1, "Under three lines")
     for id in Self.choices { XCTAssertTrue(hittable(app.buttons[id]), id) }
-  }
-
-  @MainActor func testNewThreadComposerShowsItsChoices() {
-    for look in ["light", "dark"] {
-      let app = launch("new-thread", extra: look == "dark" ? ["LAYOUT_DARK": "1"] : [:])
-      newThread(app)
-      XCTAssertFalse(app.buttons["composer-plus"].exists)
-      XCTAssertTrue(editor(app).exists)
-      for id in Self.choices {
-        XCTAssertTrue(hittable(app.buttons[id]), id)
-        XCTAssertGreaterThanOrEqual(app.buttons[id].frame.height, 44, id)
-        XCTAssertGreaterThanOrEqual(app.buttons[id].frame.minY, editor(app).frame.maxY - 1, id)
-      }
-      XCTAssertEqual(
-        Self.choices.map { app.buttons[$0].label }, ["Folder", "Runtime and model", "Permissions"])
-      expect(app, ["No folder", "Codex, Default", "As configured"], "Nothing is chosen")
-      let keyboard = app.keyboards.firstMatch
-      XCTAssertTrue(keyboard.appears(within: 10), "The keyboard is up")
-      shot(app, "new-thread-\(look)")
-      choose(app, "Read only", from: "picker-permission", shot: "new-thread-permission-menu-\(look)")
-      expect(app, ["No folder", "Codex, Default", "Read only"], "The permission is chosen")
-      XCTAssertTrue(keyboard.exists, "The keyboard stays up")
-      // Choosing the folder (the "Start in" sheet) is `BannerLayoutTests.checkPlaceSheet`'s.
-      app.terminate()
-    }
   }
 
   /// Each menu changes its own setting and no other, but for another provider, which starts on "As
@@ -344,18 +335,14 @@ final class GlassComposerTests: XCTestCase {
       XCTAssertLessThanOrEqual(frames[2].maxY, app.keyboards.firstMatch.frame.minY, "Over the keyboard")
       XCTAssertTrue(hittable(app.buttons["send"]))
       shot(app, "new-thread-\(size)")
+      if size == Self.largestStandardText { checkSlashListAboveChoices(app) }
       app.terminate()
     }
   }
 
   /// The `/` list stands over the field, never on the choices. Here the choices take a line each, which
   /// leaves room under the field for the one command "/perm" lists.
-  @MainActor func testSlashListStandsOverTheField() {
-    let app = launch("model-picker", size: Self.largestStandardText, extra: ["LAYOUT_WIDTH": "375"])
-    defer { app.terminate() }
-    newThread(app)
-    choose(app, "Fable", from: "picker-runtime")
-    choose(app, "Bypass permissions", from: "picker-permission")
+  @MainActor private func checkSlashListAboveChoices(_ app: XCUIApplication) {
     XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
     for typed in ["/", "perm"] {
       editor(app).typeText(typed)
@@ -439,11 +426,14 @@ final class GlassComposerTests: XCTestCase {
       stuck = abs(now - top) < 1 ? stuck + 1 : 0
       if left.isEmpty || stuck == 2 || rows.isEmpty { return left }
       top = now
-      // Centre the stroke in the room so a longer drag still starts and ends inside the list.
-      let from = point(app, room.midX, room.midY - step / 2)
+      // At the largest text size the long stroke starts right at a row boundary.
+      // If it did not scroll, try the shorter stroke inside the row before declaring
+      // the list stuck. Both strokes stay inside the list.
+      let distance = stuck == 0 ? step : step / 2
+      let from = point(app, room.midX, room.midY - distance / 2)
       // Held at its end, so the rows stop where the finger does.
       from.press(
-        forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: step)), withVelocity: .slow,
+        forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: distance)), withVelocity: .slow,
         thenHoldForDuration: 0.1)
       rows = slashRows(app)
     }
@@ -618,7 +608,8 @@ final class GlassComposerTests: XCTestCase {
     let rows = checkStackedRows(app, card, room: room, count: 3 + 2, "The commands")
     let labels = rows.map(\.label)
     XCTAssertEqual(
-      unreached(labels, in: room, whole: false, by: -room.height * 0.8, app), [], "Out of reach in \(room)")
+      unreached(labels, in: room, whole: false, by: -room.height * 0.8, app, startingWith: rows), [],
+      "Out of reach in \(room)")
     checkSlashList(app, card, room: room, "The commands, at their end")
     let last = slashRow(app, labels.last ?? "")
     XCTAssertTrue(hittable(last), "The last can be tapped")

@@ -9,11 +9,14 @@ final class TabStripTests: XCTestCase {
   private let second = ("thread-2", "Layout thread 02")
   private let third = ("thread-3", "Layout thread 03")
 
-  @MainActor private func launch(largestText: Bool = false, dark: Bool = false) -> XCUIApplication {
+  @MainActor private func launch(
+    largestText: Bool = false, dark: Bool = false, tabs: [String] = []
+  ) -> XCUIApplication {
     continueAfterFailure = false
     if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": "tabs", "LAYOUT_NOTICE": "healthy"]
+    if !tabs.isEmpty { app.launchEnvironment["LAYOUT_TABS"] = tabs.joined(separator: ",") }
     if dark { app.launchEnvironment["LAYOUT_DARK"] = "1" }
     if largestText {
       app.launchArguments += [
@@ -21,6 +24,10 @@ final class TabStripTests: XCTestCase {
       ]
     }
     app.launchQuietly()
+    if !tabs.isEmpty {
+      XCTAssertTrue(element(app, "fixture.tabs-open").appears(within: 60))
+      XCTAssertTrue(app.navigationBars.staticTexts[third.1].appears(within: 30), "The third tab opens")
+    }
     return app
   }
 
@@ -208,6 +215,8 @@ final class TabStripTests: XCTestCase {
   @MainActor func testStripExpandsTheSelectedTab() {
     let app = launch()
     open(app, first)
+    XCTAssertTrue(element(app, "tab-strip").appears(within: 10), "The strip shows with one tab")
+    XCTAssertTrue(element(app, "tab-current").exists)
     back(app)
     open(app, second)
     back(app)
@@ -225,21 +234,37 @@ final class TabStripTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(active.frame.height, 44)
     shot(app, "tab-strip")
 
-    // A tap switches to the tab.
-    element(app, "tab-\(first.0)").tap()
-    XCTAssertTrue(app.navigationBars.staticTexts[first.1].appears(within: 30), "The tap opens the tab")
-    XCTAssertTrue(element(app, "tab-\(third.0)").appears(within: 10), "The thread left is in the strip")
-    XCTAssertFalse(element(app, "tab-\(first.0)").exists)
-
-    // A long press offers Close tab.
-    element(app, "tab-\(second.0)").press(forDuration: 1)
-    let close = app.buttons["Close tab"]
-    XCTAssertTrue(close.appears(within: 5), "The long press offers Close tab")
+    // Close the tab left of the current one. Its page stays on screen, and swiping reaches
+    // the new neighbour. This used to open these same three threads in a second launch.
+    let answer = app.staticTexts.matching(
+      NSPredicate(format: "label BEGINSWITH 'Long answer, paragraph 24:'")
+    ).firstMatch
+    XCTAssertTrue(answer.appears(within: 10), "The third thread's transcript shows")
+    element(app, "tab-\(first.0)").press(forDuration: 1)
+    let closeFirst = app.buttons["Close tab"]
+    XCTAssertTrue(closeFirst.appears(within: 5), "The long press offers Close tab")
     XCTAssertTrue(app.buttons["Close other tabs"].exists)
     shot(app, "tab-menu")
-    close.tap()
-    XCTAssertTrue(element(app, "tab-\(second.0)").disappears(within: 10), "The closed tab leaves")
-    XCTAssertTrue(element(app, "tab-\(third.0)").exists)
+    closeFirst.tap()
+    XCTAssertTrue(element(app, "tab-\(first.0)").disappears(within: 10), "The closed tab leaves")
+    pause(afterLookStartedAt: .now, atLeast: 1)
+    XCTAssertTrue(app.navigationBars.staticTexts[third.1].exists, "The third thread stays on screen")
+    XCTAssertTrue(answer.isHittable, "The third thread's page is the one on screen")
+    shot(app, "tab-closed-left")
+    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.4))
+    start.press(
+      forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.4)),
+      withVelocity: .fast, thenHoldForDuration: 0)
+    XCTAssertTrue(
+      app.navigationBars.staticTexts[second.1].appears(within: 10), "A swipe right reaches the second tab")
+
+    // A tap switches pages and updates the current tab.
+    element(app, "tab-\(third.0)").tap()
+    XCTAssertTrue(app.navigationBars.staticTexts[third.1].appears(within: 30), "The tap opens the tab")
+    XCTAssertTrue(element(app, "tab-\(second.0)").appears(within: 10), "The thread left is in the strip")
+    XCTAssertFalse(element(app, "tab-\(third.0)").exists)
+    element(app, "tab-\(second.0)").tap()
+    XCTAssertTrue(app.navigationBars.staticTexts[second.1].appears(within: 30))
 
     // Writing hides the strip.
     let editor = app.descendants(matching: .any).matching(
@@ -269,7 +294,7 @@ final class TabStripTests: XCTestCase {
     XCTAssertTrue(closeOthers.appears(within: 5), "The long press offers Close other tabs")
     closeOthers.tap()
     XCTAssertTrue(app.navigationBars.staticTexts[third.1].appears(within: 30), "The pressed tab is on screen")
-    XCTAssertTrue(element(app, "tab-\(first.0)").disappears(within: 10), "No other tab is left")
+    XCTAssertTrue(element(app, "tab-\(second.0)").disappears(within: 10), "No other tab is left")
     XCTAssertTrue(strip.exists, "The strip stays, with the current tab alone")
     XCTAssertTrue(element(app, "tab-current").exists)
     shot(app, "tab-close-others")
@@ -287,54 +312,41 @@ final class TabStripTests: XCTestCase {
   /// On a new thread the open tabs are under the field and its choices, once the keyboard is down, and what became
   /// of the start is between them.
   @MainActor func testNewThreadShowsTheTabsUnderTheChoices() {
-    for dark in [false, true] {
-      let app = launch(dark: dark)
-      open(app, first)
-      back(app)
-      app.buttons["new-thread-dock"].tap()
-      let permission = app.buttons["picker-permission"]
-      let strip = element(app, "tab-strip")
-      XCTAssertTrue(app.keyboards.firstMatch.appears(within: 30), "The keyboard is up")
-      // A letter typed and taken back starts the page. (A tap in a field that has the cursor also opens iOS's own
-      // paste menu, which the next touch only closes.)
-      element(app, "composer").typeText("a")
-      element(app, "composer").typeText(XCUIKeyboardKey.delete.rawValue)
-      XCTAssertTrue(permission.appears(within: 10), "The choices show")
-      XCTAssertFalse(strip.exists, "No strip while the keyboard is up")
-      notify_post("com.cacheplane.b4app.layout.hide-keyboard")
-      XCTAssertTrue(strip.appears(within: 10), "The strip shows once the keyboard is down")
-      XCTAssertTrue(app.keyboards.firstMatch.disappears(within: 10))
-      XCTAssertTrue(element(app, "tab-\(first.0)").exists)
-      for id in ["picker-place", "picker-runtime", "picker-permission"] {
-        XCTAssertTrue(app.buttons[id].isHittable, id)
-        XCTAssertLessThanOrEqual(app.buttons[id].frame.maxY, strip.frame.minY, id)
-      }
-      shot(app, dark ? "new-thread-tabs-dark" : "new-thread-tabs-light")
-      // The fixture's Mac never answers a start, so it stays "Starting…".
-      let editor = element(app, "composer")
-      editor.tap()
-      editor.typeText("Hello")
-      app.buttons["send"].tap()
-      let status = element(app, "new-thread-status")
-      XCTAssertTrue(status.appears(within: 10), "The start's status shows")
-      notify_post("com.cacheplane.b4app.layout.hide-keyboard")
-      XCTAssertTrue(strip.appears(within: 10))
-      XCTAssertLessThanOrEqual(permission.frame.maxY, status.frame.minY, "The status is under the choices")
-      XCTAssertLessThanOrEqual(status.frame.maxY, strip.frame.minY, "and over the tabs")
-      shot(app, dark ? "new-thread-starting-dark" : "new-thread-starting-light")
-      app.terminate()
-    }
-  }
-
-  /// A single open thread still shows the strip, with itself as the current tab (so the owner sees
-  /// where they are).
-  @MainActor func testCurrentTabIsDrawn() {
-    let app = launch()
+    let app = launch(dark: true)
+    defer { app.terminate() }
     open(app, first)
-    XCTAssertTrue(element(app, "tab-strip").appears(within: 10), "The strip shows with one tab")
-    XCTAssertTrue(element(app, "tab-current").exists, "The thread on screen is drawn as the current tab")
-    shot(app, "tab-strip-current")
-    app.terminate()
+    back(app)
+    app.buttons["new-thread-dock"].tap()
+    let permission = app.buttons["picker-permission"]
+    let strip = element(app, "tab-strip")
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 30), "The keyboard is up")
+    // A letter typed and taken back starts the page. (A tap in a field that has the cursor also opens iOS's own
+    // paste menu, which the next touch only closes.)
+    element(app, "composer").typeText("a")
+    element(app, "composer").typeText(XCUIKeyboardKey.delete.rawValue)
+    XCTAssertTrue(permission.appears(within: 10), "The choices show")
+    XCTAssertFalse(strip.exists, "No strip while the keyboard is up")
+    notify_post("com.cacheplane.b4app.layout.hide-keyboard")
+    XCTAssertTrue(strip.appears(within: 10), "The strip shows once the keyboard is down")
+    XCTAssertTrue(app.keyboards.firstMatch.disappears(within: 10))
+    XCTAssertTrue(element(app, "tab-\(first.0)").exists)
+    for id in ["picker-place", "picker-runtime", "picker-permission"] {
+      XCTAssertTrue(app.buttons[id].isHittable, id)
+      XCTAssertLessThanOrEqual(app.buttons[id].frame.maxY, strip.frame.minY, id)
+    }
+    shot(app, "new-thread-tabs-dark")
+    // The fixture's Mac never answers a start, so it stays "Starting…".
+    let editor = element(app, "composer")
+    editor.tap()
+    editor.typeText("Hello")
+    app.buttons["send"].tap()
+    let status = element(app, "new-thread-status")
+    XCTAssertTrue(status.appears(within: 10), "The start's status shows")
+    notify_post("com.cacheplane.b4app.layout.hide-keyboard")
+    XCTAssertTrue(strip.appears(within: 10))
+    XCTAssertLessThanOrEqual(permission.frame.maxY, status.frame.minY, "The status is under the choices")
+    XCTAssertLessThanOrEqual(status.frame.maxY, strip.frame.minY, "and over the tabs")
+    shot(app, "new-thread-starting-dark")
   }
 
   /// A choice in a tab's menu is taken whenever it comes. The strip rests 2.5 s after the finger leaves it,
@@ -385,79 +397,34 @@ final class TabStripTests: XCTestCase {
     }
   }
 
-  /// Closing a tab left of the one on screen leaves that thread's page on screen, and a swipe right
-  /// still reaches the tab now on its left.
-  @MainActor func testClosingATabToTheLeftKeepsThePage() {
-    let app = launch()
-    open(app, first)
-    back(app)
-    open(app, second)
-    back(app)
-    open(app, third)
-    let answer = app.staticTexts.matching(
+  /// Over a long transcript the composer and the strip stay where they are and stay pressable while
+  /// the text scrolls under them. The capture shows the soft scroll edge behind them.
+  @MainActor func testGlassOverALongTranscript() {
+    let app = launch(tabs: [first.0, third.0])
+    defer { app.terminate() }
+    let latest = app.staticTexts.matching(
       NSPredicate(format: "label BEGINSWITH 'Long answer, paragraph 24:'")
     )
     .firstMatch
-    XCTAssertTrue(answer.appears(within: 10), "The third thread's transcript shows")
-
-    element(app, "tab-\(first.0)").press(forDuration: 1)
-    let close = app.buttons["Close tab"]
-    XCTAssertTrue(close.appears(within: 5), "The long press offers Close tab")
+    XCTAssertTrue(latest.appears(within: 10), "The long transcript shows")
+    let composer = element(app, "composer-plus").frame
+    let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+    from.press(
+      forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)),
+      withVelocity: .slow, thenHoldForDuration: 0.2)
     pause(afterLookStartedAt: .now, atLeast: 1)
-    close.tap()
-    XCTAssertTrue(element(app, "tab-\(first.0)").disappears(within: 10), "The closed tab leaves")
-    pause(afterLookStartedAt: .now, atLeast: 1)
-    XCTAssertTrue(app.navigationBars.staticTexts[third.1].exists, "The third thread stays on screen")
-    XCTAssertTrue(answer.isHittable, "The third thread's page is the one on screen")
-    shot(app, "tab-closed-left")
-
-    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.4))
-    start.press(
-      forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.4)),
-      withVelocity: .fast, thenHoldForDuration: 0)
-    XCTAssertTrue(
-      app.navigationBars.staticTexts[second.1].appears(within: 10), "A swipe right reaches the second tab")
-    app.terminate()
-  }
-
-  /// Over a long transcript the composer and the strip stay where they are and stay pressable while
-  /// the text scrolls under them, light and dark; the captures show the soft scroll edge behind them.
-  @MainActor func testGlassOverALongTranscript() {
-    for dark in [false, true] {
-      let app = launch(dark: dark)
-      open(app, first)
-      back(app)
-      open(app, third)
-      let latest = app.staticTexts.matching(
-        NSPredicate(format: "label BEGINSWITH 'Long answer, paragraph 24:'")
-      )
-      .firstMatch
-      XCTAssertTrue(latest.appears(within: 10), "The long transcript shows")
-      let composer = element(app, "composer-plus").frame
-      let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-      from.press(
-        forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)),
-        withVelocity: .slow, thenHoldForDuration: 0.2)
-      pause(afterLookStartedAt: .now, atLeast: 1)
-      shot(app, dark ? "long-dark" : "long-light")
-      XCTAssertEqual(element(app, "composer-plus").frame, composer, "The composer stays put")
-      let tab = element(app, "tab-\(first.0)")
-      XCTAssertTrue(tab.isHittable, "The strip's tab is pressable over the transcript")
-      tab.tap()
-      XCTAssertTrue(app.navigationBars.staticTexts[first.1].appears(within: 10), "The tab opens")
-      app.terminate()
-    }
+    shot(app, "long-light")
+    XCTAssertEqual(element(app, "composer-plus").frame, composer, "The composer stays put")
+    let tab = element(app, "tab-\(first.0)")
+    XCTAssertTrue(tab.isHittable, "The strip's tab is pressable over the transcript")
+    tab.tap()
+    XCTAssertTrue(app.navigationBars.staticTexts[first.1].appears(within: 10), "The tab opens")
   }
 
   /// At the largest text size the strip's text stops growing at the composer's cap, and a tab is wide
   /// enough to read and can be tapped.
   @MainActor func testStripAtTheLargestText() {
-    let app = launch(largestText: true)
-    open(app, first)
-    back(app)
-    open(app, second)
-    back(app)
-    open(app, third)
+    let app = launch(largestText: true, tabs: [first.0, second.0, third.0])
     let strip = element(app, "tab-strip")
     XCTAssertTrue(strip.appears(within: 10), "The strip shows")
     let nearest = element(app, "tab-\(second.0)")

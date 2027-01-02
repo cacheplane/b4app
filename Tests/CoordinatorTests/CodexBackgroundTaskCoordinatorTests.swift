@@ -49,7 +49,7 @@ import WorkspaceStorage
     #expect(step.payload["exitCode"] == nil || step.payload["exitCode"] == .null)
     #expect(read.turns.allSatisfy { $0.status == .terminal && $0.openWork == 0 })
 
-    let thread = try #require(read.thread)
+    let thread = read.thread
     #expect(thread.activity?.openWork == 0)
     #expect(thread.activity?.runningTasks == 0)
     #expect(thread.activity?.failedTasks == 0)
@@ -64,7 +64,7 @@ import WorkspaceStorage
     #expect(row.status == "stopped")
     #expect(row.endReason == "unknown")
     #expect(row.exitCode == nil)
-    let thread = try #require(try await run.h.read(run.thread).thread)
+    let thread = try await run.h.read(run.thread).thread
     #expect(thread.activity?.failedTasks == 0)
     #expect(Attention.state(of: thread) == .finished)
     await run.h.stop()
@@ -99,7 +99,7 @@ import WorkspaceStorage
     let ended = try #require(try await tasks(run).first)
     #expect(ended.status == "lost")
     #expect(ended.endReason == "vanished")
-    let thread = try #require(try await run.h.read(run.thread).thread)
+    let thread = try await run.h.read(run.thread).thread
     #expect(thread.activity?.failedTasks == 1)
     await run.h.stop()
   }

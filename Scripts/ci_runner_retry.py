@@ -41,7 +41,7 @@ GATES = {
     "Hub (Rust)": ["Hub checks"],
     "Package build and tests": ["Swift package tests", "Queue Mac"],
     "macOS and iOS app builds": ["App builds", "Queue Mac"],
-    "iOS navigation and banner regression tests": ["iOS layout tests", "Queue Mac"],
+    "iOS navigation and banner regression tests": ["iOS layout tests", "App builds", "Queue Mac"],
 }
 
 

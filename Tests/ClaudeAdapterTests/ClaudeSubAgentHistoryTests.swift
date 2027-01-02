@@ -39,15 +39,6 @@ import WorkspaceProtocol
     #expect(items[5].payload["parentNativeItemId"] == nil)
   }
 
-  /// The prompt is the call's input, not a message of the owner's; an agent's task tools are its own
-  /// and never become the thread's list (the live tracker drops them too).
-  @Test func anAgentsPromptAndTaskToolsMakeNoRow() {
-    let items = ClaudeTurnTracker.snapshotItems(
-      transcriptLines: main, agents: [ClaudeAgentTranscript(toolUseId: "toolu_agent", lines: agent)])
-    #expect(items.filter { $0.type == "userMessage" }.map(\.nativeItemId) == ["u1"])
-    #expect(!items.contains { $0.type == "taskList" || $0.nativeItemId == "toolu_todo" })
-  }
-
   /// An agent started by an agent: its call is in the first agent's file, and its steps name that call.
   @Test func aNestedAgentsStepsStandUnderItsOwnCall() {
     let outer = [

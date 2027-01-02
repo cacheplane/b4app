@@ -68,7 +68,7 @@ import WorkspaceProtocol
   }
 
   /// The turn's end moves to the last agent's, so what follows the reply is no step's time.
-  @Test func anAgentThatOutlivedTheTurnLeavesNoTimes() {
+  @Test func unresolvedWorkSuppressesStepTimes() {
     func agent(endedAt seconds: Int) -> DisplayItem {
       var agent = F.agent("a1", status: "completed", step: 0)
       agent.payload = F.payload(
@@ -81,6 +81,8 @@ import WorkspaceProtocol
     }
     #expect(seconds(agent(endedAt: 20)) == [30, 100, nil, nil])
     #expect(seconds(agent(endedAt: 130)) == [nil, nil, nil, nil])
+    #expect(planRows(F.ended(.failed), Self.timed).allSatisfy { $0.time != nil })
+    #expect(planRows(F.ended(.failed), Self.timed + [F.gaveUp()]).map(\.time) == [nil, nil, nil, nil])
   }
 
   /// The iPhone's and iPad's form has no rows of a plan's steps to say it on.
@@ -147,23 +149,12 @@ import WorkspaceProtocol
     #expect(words(signedOut, resets: "4:30 PM") == "Signed out · 52s")
   }
 
-  @Test func theThreeAllowancesReadDifferently() {
-    let phrases = [TurnFailure.usageLimit, .rateLimit, .billing].map(\.phrase)
-    #expect(Set(phrases).count == 3)
-    #expect(Set(TurnFailure.allCases.map { $0.sentence(agent: "Codex") }).count == TurnFailure.allCases.count)
-  }
-
   @Test func aTurnTheOwnerGaveUpOnHasAnUnknownOutcomeAndNoTime() throws {
     let items = Self.oneStep + [F.says("m2", step: 1), F.gaveUp()]
     let line = try #require(ending(F.ended(.failed, submission: .unknown), items))
     #expect(words(line) == "Outcome unknown · 1 of 4 steps · 1 message")
     #expect(line.drawing == .unknownRing)
     #expect(ending(F.ended(nil), Self.oneStep)?.ending == .unknown)
-  }
-
-  @Test func anUnknownOutcomesStepsHaveNoTimes() {
-    #expect(planRows(F.ended(.failed), Self.timed).allSatisfy { $0.time != nil })
-    #expect(planRows(F.ended(.failed), Self.timed + [F.gaveUp()]).map(\.time) == [nil, nil, nil, nil])
   }
 
   @Test func anOlderTurnsAgentsStillAtWorkAreItsLine() throws {

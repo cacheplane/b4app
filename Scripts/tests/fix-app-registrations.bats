@@ -82,11 +82,6 @@ setup() {
   grep -qxF -- "-f $DIST/Agent Workspace.app" "$STUB_LOG"
   grep -qxF -- "-f $DIST/Agent Workspace (Beta).app" "$STUB_LOG"
   [[ "$output" == *"Done. Open the app again"* ]] || false
-}
-
-@test "with nothing outside dist the dry run says so and --apply only re-registers" {
-  run "$SCRIPT" --dist "$DIST" --apply
-  [ "$status" -eq 0 ]
   run "$SCRIPT" --dist "$DIST"
   [ "$status" -eq 0 ]
   [[ "$output" == *"no copy of the app registered outside $DIST"* ]] || false

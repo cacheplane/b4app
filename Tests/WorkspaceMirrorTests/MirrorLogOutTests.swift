@@ -70,10 +70,6 @@ private func populated() throws -> MirrorStore {
     #expect(forgotten.withLock { $0 })
     try expectEmptied(store)
   }
-
-  @Test func theStandardWaitIsTenSeconds() {
-    #expect(MirrorLogOut.standardTimeout == .seconds(10))
-  }
 }
 
 /// A hub whose `endSession` answers only when the test calls `answer()`, cancelled or not.

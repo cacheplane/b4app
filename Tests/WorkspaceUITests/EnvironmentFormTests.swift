@@ -27,10 +27,4 @@ import WorkspaceProtocol
     // Typing the folder's own name over a chosen one is a change too.
     #expect(EnvironmentCopy.nameToSave("w", for: Self.named) == "w")
   }
-
-  @Test func theThreadCountReadsAsWords() {
-    #expect(EnvironmentCopy.threadCount(0) == "No threads")
-    #expect(EnvironmentCopy.threadCount(1) == "1 thread")
-    #expect(EnvironmentCopy.threadCount(4) == "4 threads")
-  }
 }

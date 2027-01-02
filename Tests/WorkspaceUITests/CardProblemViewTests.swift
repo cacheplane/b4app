@@ -224,50 +224,5 @@
     }
 
     // MARK: To look at
-
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] != nil))
-    func capturesOfProblems() async throws {
-      let directory = try #require(ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"])
-      func capture(
-        _ name: String, _ turns: [Turn], _ items: [DisplayItem], auth: AuthStatus = .authenticated,
-        send: WorkspaceError? = nil, events: [AdapterEvent] = [],
-        change: (inout ConversationThread) -> Void = { _ in }
-      ) async throws {
-        let transport = ScriptedTransport()
-        let model = try await model(turns, items, transport: transport, auth: auth, change: change)
-        if let send {
-          transport.script(.turnSend, [.failure(send)])
-          model.composerText = "Now update the notes"
-          await model.send()
-        }
-        for event in events { transport.emit(event) }
-        for width in Self.columns {
-          let screen = try await screen(model, width: width, height: 640)
-          defer { screen.close() }
-          try await Task.sleep(for: .milliseconds(1_150))
-          screen.window.host.layoutSubtreeIfNeeded()
-          try await screen.capture(to: "\(directory)/problem-\(name)-\(Int(width))")
-        }
-        await model.disconnect()
-      }
-      let failed = [F.user(failure: .signedOut)] + F.working.dropFirst()
-      try await capture("lost", [F.turn("t1", .reconciling)], F.working)
-      try await capture("lost-no-plan", [F.turn("t1", .reconciling)], [F.user(), F.runs("c1")])
-      try await capture("signed-out", [F.ended(.failed)], Array(failed), auth: .required)
-      try await capture("folder", [F.ended()], F.finished, send: Self.refusal)
-      try await capture(
-        "restart", [F.ended(openWork: 1)], F.finished + [F.agent("a1")],
-        send: WorkspaceError(
-          .protocolInvalid, "Restart.",
-          details: ["reason": "restart_required", "agents": 1, "commands": 0]))
-      try await capture("session", [F.ended()], F.finished) { $0.continuity = .missing }
-      try await capture(
-        "retrying", [F.turn()], F.working,
-        events: [event(.adapterError, ["message": "x", "willRetry": true, "turnFailure": "connection"])])
-      try await capture(
-        "other", [F.ended()], F.finished,
-        send: WorkspaceError(
-          .endpointUnavailable, "Claude Code did not answer.", details: ["nativeMessage": "socket closed"]))
-    }
   }
 #endif

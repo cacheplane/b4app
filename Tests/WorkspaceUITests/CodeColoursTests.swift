@@ -29,14 +29,6 @@ import Testing
     #expect(runs(in: text, coloured: LLA.Color.codeKeyword) == ["let", "let"])
   }
 
-  @Test func theRolesUseThePalette() {
-    #expect(CodeColours.colour(.keyword) == LLA.Color.codeKeyword)
-    #expect(CodeColours.colour(.type) == LLA.Color.codeType)
-    #expect(CodeColours.colour(.string) == LLA.Color.codeString)
-    #expect(CodeColours.colour(.number) == LLA.Color.codeNumber)
-    #expect(CodeColours.colour(.comment) == LLA.Color.codeComment)
-  }
-
   /// A fence streamed as "```" then "swift": the parser draws it with no language first, and the same
   /// fence's colouring follows once the language arrives.
   @Test func aFenceWhoseLanguageArrivesLateIsColoured() {

@@ -92,9 +92,10 @@ import WorkspaceProtocol
   }
 
   /// A clock an hour behind the Mac that took the reading would put the end an hour late.
-  @Test func aReadingFromTheFutureSaysNothing() {
+  @Test func onlySmallClockSkewIsTolerated() {
     #expect(pace(window(90, resetsIn: 134), read: 60) == nil)
     #expect(pace(window(90, resetsIn: 134), read: 6) == nil)
+    #expect(pace(window(62, resetsIn: 134), read: 1)?.runsOutAt != nil)
   }
 
   /// Its own trouble is what the owner needs to hear of, and it hides no other connection's warning.
@@ -114,10 +115,6 @@ import WorkspaceProtocol
     let all = ["codex": usage("codex", 80), "claude": usage("claude", 62)]
     #expect(UsagePace.soonest([codex], usage: all, now: now, calendar: utc) == nil)
     #expect(UsagePace.soonest([codex, claude], usage: all, now: now, calendar: utc)?.name == "Claude Code")
-  }
-
-  @Test func aClockAMinuteBehindIsFresh() {
-    #expect(pace(window(62, resetsIn: 134), read: 1)?.runsOutAt != nil)
   }
 
   private func connection(_ id: String, _ kind: ConnectionKind, _ label: String) -> Connection {

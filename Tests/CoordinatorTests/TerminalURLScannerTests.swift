@@ -15,6 +15,8 @@ import Testing
 
   @Test func takesEachLocalHost() {
     for (text, want) in [
+      ("Listening on http://0.0.0.0:8000 \n", "http://localhost:8000"),
+      ("Serving HTTP on :: port 8765 (http://[::]:8765/) ...\n", "http://localhost:8765/"),
       ("serving http://127.0.0.1:3000\n", "http://127.0.0.1:3000"),
       ("at http://[::1]:8080/app\n", "http://[::1]:8080/app"),
       ("at https://localhost\n", "https://localhost"),
@@ -22,18 +24,6 @@ import Testing
       var scanner = TerminalURLScanner()
       #expect(scanner.feed(text) == want)
     }
-  }
-
-  @Test func rewritesAllZerosToLocalhost() {
-    var scanner = TerminalURLScanner()
-    #expect(scanner.feed("Listening on http://0.0.0.0:8000 \n") == "http://localhost:8000")
-  }
-
-  /// Python's `http.server` prints the IPv6 any-address by default.
-  @Test func rewritesTheIPv6AnyAddressToLocalhost() {
-    var scanner = TerminalURLScanner()
-    let line = "Serving HTTP on :: port 8765 (http://[::]:8765/) ...\n"
-    #expect(scanner.feed(line) == "http://localhost:8765/")
   }
 
   @Test func theIPv6AnyAddressCutByAChunkIsNotTakenShort() {
@@ -65,9 +55,11 @@ import Testing
   }
 
   @Test func aUrlCutByAChunkIsNotTakenShort() {
-    var scanner = TerminalURLScanner()
-    #expect(scanner.feed("http://localhost:51") == nil)
-    #expect(scanner.feed("73/\n") == "http://localhost:5173/")
+    for (start, end) in [("http://localhost:51", "73/\n"), ("http://localhost:", "5173/\n")] {
+      var scanner = TerminalURLScanner()
+      #expect(scanner.feed(start) == nil)
+      #expect(scanner.feed(end) == "http://localhost:5173/")
+    }
   }
 
   @Test func anEscapeCutByAChunkIsStillStripped() {
@@ -77,10 +69,14 @@ import Testing
   }
 
   @Test func finishTakesAMatchAtTheEnd() {
-    var scanner = TerminalURLScanner()
-    #expect(scanner.feed("http://localhost:9000") == nil)
-    #expect(scanner.finish() == "http://localhost:9000")
-    #expect(scanner.isDone)
+    for (text, expected) in [
+      ("http://localhost:9000", "http://localhost:9000"), ("http://localhost:", "http://localhost"),
+    ] {
+      var scanner = TerminalURLScanner()
+      #expect(scanner.feed(text) == nil)
+      #expect(scanner.finish() == expected)
+      #expect(scanner.isDone)
+    }
   }
 
   @Test func stopsAfterTheFirstMatch() {
@@ -121,22 +117,10 @@ import Testing
     #expect(bare.feed("http://localhost/\n") == "http://localhost/")
   }
 
-  @Test func aUrlCutAfterTheHostIsNotTakenShort() {
-    var scanner = TerminalURLScanner()
-    #expect(scanner.feed("http://localhost:") == nil)
-    #expect(scanner.feed("5173/\n") == "http://localhost:5173/")
-  }
-
   @Test func aHostCutAtADotIsNotTakenShort() {
     var scanner = TerminalURLScanner()
     #expect(scanner.feed("http://localhost.") == nil)
     #expect(scanner.feed("example.com/\n") == nil)
     #expect(!scanner.isDone)
-  }
-
-  @Test func finishTakesAMatchHeldAfterTheHost() {
-    var scanner = TerminalURLScanner()
-    #expect(scanner.feed("http://localhost:") == nil)
-    #expect(scanner.finish() == "http://localhost")
   }
 }

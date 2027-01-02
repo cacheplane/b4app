@@ -216,7 +216,23 @@ final class HistoricalCacheSmokeTests: XCTestCase {
         title)
     ).firstMatch
     try requireElement(row, in: app, timeout: 30)
-    row.click()
+    // The brief is already in the accessibility tree while the row below it is still sliding.
+    // Require a stable click target for one sidebar transition, then click exactly once.
+    var frame = row.frame
+    var since = ContinuousClock.now
+    let deadline = since + .seconds(10)
+    while ContinuousClock.now - since < .milliseconds(350) {
+      guard ContinuousClock.now < deadline else {
+        return XCTFail("The sidebar never settled on \(title)")
+      }
+      RunLoop.current.run(until: Date.now.addingTimeInterval(0.05))
+      let current = row.frame
+      if current != frame || !row.isHittable {
+        frame = current
+        since = .now
+      }
+    }
+    row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
     // The thread's title is the window's name, which nothing on screen says.
     try requireElement(app.windows[title], in: app)
     let settled = NSPredicate(format: "value == %@", draft)

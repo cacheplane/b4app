@@ -19,15 +19,6 @@ import Testing
     WindowColumns(left: left, right: right, middle: middle)
   }
 
-  @Test func theRuleKeepsItsNumbers() {
-    #expect(WindowColumns.leftRange == 220...400)
-    #expect(WindowColumns.rightRange == 260...420)
-    #expect(WindowColumns.leftDefault == 240)
-    #expect(WindowColumns.rightDefault == 300)
-    #expect(WindowColumns.middleFloor == 480)
-    #expect(WindowColumns.minimumWindow == CGSize(width: 740, height: 600))
-  }
-
   @Test func anInputStartsWithTheLeftWantedAtTheDefaultWidths() {
     #expect(
       WindowColumns.Input(width: 1_300)

@@ -78,6 +78,8 @@ private func todos(
     _ = fold.result(toolUseId: "toolu_3", text: "no", isError: true)
     #expect(!fold.owns(toolUseId: "toolu_1") && !fold.owns(toolUseId: "toolu_2"))
     #expect(!fold.owns(toolUseId: "toolu_3"))
+    #expect(!fold.owns(toolUseId: "toolu_9"))
+    #expect(fold.result(toolUseId: "toolu_9", text: "Task #4 created successfully", isError: false) == nil)
   }
 
   @Test func aSecondTodoWriteInTheTurnNamesTheSameItem() {
@@ -127,18 +129,14 @@ private func todos(
         == [.init(text: "Write", status: .pending)])
   }
 
-  @Test func aFailedCreateAddsNothing() {
+  @Test(arguments: [false, true]) func invalidCreatesAddNothing(failed: Bool) {
     var fold = ClaudeTaskFold()
     fold.use(id: "toolu_1", name: "TaskCreate", input: ["subject": "Read"])
-    #expect(fold.result(toolUseId: "toolu_1", text: "Task #1 created successfully", isError: true) == nil)
+    #expect(
+      fold.result(
+        toolUseId: "toolu_1", text: failed ? "Task #1 created successfully" : "Created.", isError: failed)
+        == nil)
     #expect(steps(create(&fold, "toolu_2", "Write", number: 1)) == [.init(text: "Write", status: .pending)])
-  }
-
-  @Test func aCreateResultWithNoNumberAddsNothing() {
-    var fold = ClaudeTaskFold()
-    fold.use(id: "toolu_1", name: "TaskCreate", input: ["subject": "Read"])
-    #expect(fold.result(toolUseId: "toolu_1", text: "Created.", isError: false) == nil)
-    #expect(steps(create(&fold, "toolu_2", "Write", number: 2)) == [.init(text: "Write", status: .pending)])
   }
 
   @Test func anUpdateThatChangesNothingWritesNothing() {
@@ -148,21 +146,10 @@ private func todos(
     #expect(update(&fold, "toolu_3", ["taskId": "1", "status": "pending"]) == nil)
     fold.use(id: "toolu_4", name: "TaskUpdate", input: ["taskId": "1", "status": "completed"])
     #expect(fold.result(toolUseId: "toolu_4", text: "Task not found", isError: true) == nil)
-  }
-
-  @Test func listingTasksChangesNothing() {
-    var fold = ClaudeTaskFold()
-    _ = create(&fold, "toolu_1", "Read", number: 1)
-    fold.use(id: "toolu_2", name: "TaskList", input: [:])
-    #expect(fold.result(toolUseId: "toolu_2", text: "#1 [pending] Read", isError: false) == nil)
-    fold.use(id: "toolu_3", name: "TaskGet", input: ["taskId": "1"])
-    #expect(!fold.owns(toolUseId: "toolu_2") && fold.owns(toolUseId: "toolu_3"))
-  }
-
-  @Test func aResultTheFoldWasNotGivenIsNotItsOwn() {
-    var fold = ClaudeTaskFold()
-    #expect(!fold.owns(toolUseId: "toolu_9"))
-    #expect(fold.result(toolUseId: "toolu_9", text: "Task #4 created successfully", isError: false) == nil)
+    fold.use(id: "toolu_5", name: "TaskList", input: [:])
+    #expect(fold.result(toolUseId: "toolu_5", text: "#1 [pending] Read", isError: false) == nil)
+    fold.use(id: "toolu_6", name: "TaskGet", input: ["taskId": "1"])
+    #expect(!fold.owns(toolUseId: "toolu_5") && fold.owns(toolUseId: "toolu_6"))
   }
 
   @Test func aTodoWriteReplacesCreatedTasks() {
@@ -438,36 +425,4 @@ private func lists(_ events: [AdapterEvent]) -> [(id: String?, list: TaskList)] 
         == [.init(text: "Read", status: .completed), .init(text: "Write", status: .pending)])
     await restarted.dispose()
   }
-}
-
-/// Opt in for the synthetic memory check. A process-wide peak needs a fresh runner.
-@Test(.enabled(if: ProcessInfo.processInfo.environment["B4APP_RESUME_BENCHMARK"] == "1"))
-func syntheticResumeMeasurement() async throws {
-  let root = FileManager.default.temporaryDirectory.appendingPathComponent("measure-\(UUID().uuidString)")
-  let project = root.appendingPathComponent("-tmp-project")
-  try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
-  defer { try? FileManager.default.removeItem(at: root) }
-  let file = project.appendingPathComponent("s1.jsonl")
-  try (twoTasks.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
-  let writer = try FileHandle(forWritingTo: file)
-  try writer.seekToEnd()
-  let payload = String(repeating: "x", count: 8192)
-  for i in 0..<10000 {
-    try writer.write(
-      contentsOf: Data((use("shell\(i)", "Bash", "{}") + "\n" + result("shell\(i)", payload) + "\n").utf8))
-  }
-  let size = try writer.offset()
-  try writer.close()
-  let start = Date()
-  let seeded = await ClaudeAdapter.seededTasks(sessionId: "s1", under: root.path)
-  let elapsed = Date().timeIntervalSince(start)
-  var usage = rusage()
-  getrusage(RUSAGE_SELF, &usage)
-  print(
-    "Resume bytes", size, "seconds", elapsed, "peak RSS bytes", usage.ru_maxrss,
-    "process user CPU", usage.ru_utime.tv_sec, "s", usage.ru_utime.tv_usec, "µs")
-  var fold = try #require(seeded)
-  let change = update(&fold, "verify", ["taskId": "1", "status": "in_progress"])
-  #expect(
-    steps(change) == [.init(text: "Read", status: .inProgress), .init(text: "Write", status: .pending)])
 }

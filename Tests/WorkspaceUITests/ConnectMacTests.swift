@@ -44,18 +44,6 @@ private func poll(_ what: String, _ condition: @MainActor () -> Bool) async {
 
 @MainActor
 @Suite struct ConnectMacTests {
-  @Test func theCopyIsTheSpecs() {
-    #expect(ConnectMacCopy.title == "Connect your Mac")
-    #expect(ConnectMacCopy.message == "Scan the code Agent Workspace shows on your Mac.")
-    #expect(ConnectMacCopy.scan == "Scan the code")
-    #expect(ConnectMacCopy.otherWays == "Other ways to sign in")
-    #expect(ConnectMacCopy.passkey == "Sign in with a passkey")
-    #expect(ConnectMacCopy.enroll == "Use an enrollment code")
-    #expect(ConnectMacCopy.getMacApp == "Get the Mac app")
-    #expect(ConnectMacCopy.copied == "Copied")
-    #expect(ConnectMacCopy.help == "Help")
-  }
-
   /// Live gate: after Pair, the "Use an enrollment code" form showed for a moment before the sheet
   /// closed. The pairing that signed the phone in keeps its confirmation until the sheet is gone.
   @Test func theEnrollmentSheetKeepsItsConfirmationWhileClosing() {

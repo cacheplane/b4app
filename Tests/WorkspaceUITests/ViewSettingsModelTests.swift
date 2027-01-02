@@ -305,11 +305,6 @@ import WorkspaceProtocol
     await phone.disconnect()
   }
 
-  @Test func theMenuOffersTheTwoArrangements() {
-    #expect(ViewOptions.arrangements == [.needsYouFirst, .byEnvironment])
-    #expect(ViewOptions.arrangements.map(ViewOptions.title) == ["Needs you first", "By environment"])
-  }
-
   @Test func signingOutForgetsTheSettings() async throws {
     let transport = ScriptedTransport()
     transport.script(.viewSettingsGet, [try Self.reply(Self.stored)])

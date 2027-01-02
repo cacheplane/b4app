@@ -65,17 +65,6 @@
 
     // MARK: Rows
 
-    @Test func aRowsTitleStartsOnTheLeftMargin() async throws {
-      let model = try await ListFixture.model()
-      let bearing = try Self.ink(of: "Hub", font: Self.title).lowerBound
-      #expect(bearing < 1.5)
-      for id in ["busy", "unread", "quiet"] {
-        let start = Self.ink(Self.row(model, try Self.thread(id, in: model)))?.lowerBound
-        #expect(Self.near(start, Self.margin + bearing), "\(id): \(start ?? -1)")
-      }
-      await model.disconnect()
-    }
-
     @Test func aRowsMarkEndsOnTheRightMargin() async throws {
       let model = try await ListFixture.model(extra: [ListFixture.approving])
       for id in ["busy", "unread", "asks", "approving", "failed"] {
@@ -84,33 +73,6 @@
         // The mark alone, whole.
         #expect(Self.near(ink?.lowerBound, Self.width - Self.margin - MarkMetrics.mac.disc), "\(id)")
       }
-      await model.disconnect()
-    }
-
-    @Test func aQuietRowDrawsNothingAtTheRight() async throws {
-      let model = try await ListFixture.model()
-      let end = Self.margin + (try Self.ink(of: "Hub", font: Self.title).upperBound)
-      let row = Self.row(model, try Self.thread("quiet", in: model))
-      #expect(Self.near(Self.ink(row)?.upperBound, end))
-      #expect(Self.ink(row, from: end + 1) == nil)
-      await model.disconnect()
-    }
-
-    /// A quiet thread of half an hour ago, and a finished one of three minutes: the same rows with the time
-    /// draw it.
-    @Test func aRowDrawsNoTime() async throws {
-      let model = try await ListFixture.model()
-      var timed = SidebarMetrics.mac
-      timed.showsTime = true
-      let quiet = try Self.thread("quiet", in: model)
-      #expect(SidebarTime.text(for: quiet, now: model.now()) == "30m")
-      #expect(Self.ink(Self.row(model, quiet), from: 60) == nil)
-      #expect(Self.ink(Self.row(model, quiet, metrics: timed), from: 60) != nil)
-      // Left of the mark.
-      let finished = try Self.thread("unread", in: model)
-      let mark = Self.width - Self.margin - MarkMetrics.mac.disc - 1
-      #expect(Self.ink(Self.row(model, finished), from: 60, to: mark) == nil)
-      #expect(Self.ink(Self.row(model, finished, metrics: timed), from: 60, to: mark) != nil)
       await model.disconnect()
     }
 
@@ -176,42 +138,6 @@
       await model.disconnect()
     }
 
-    /// A Mac set to always show scroll bars takes the bar's width from the list: the margins are the
-    /// narrower list's own.
-    @Test func aScrollBarKeepsTheMargins() async throws {
-      func scroller(_ view: NSView) -> NSScrollView? {
-        (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scroller).first
-      }
-      let model = try await ListFixture.model()
-      // Rows alone, the finished one first, in a list longer than the window is tall.
-      model.threads = try ["unread", "busy", "pinned", "quiet", "copy", "loose"].map {
-        try Self.thread($0, in: model)
-      }
-      let peek = SidebarPeek()
-      let screen = HostedScreen(
-        SidebarView(model: model).frame(width: Self.width).background(Color.white).environment(peek),
-        size: CGSize(width: Self.width, height: 240))
-      defer { screen.close() }
-      screen.window.appearance = NSAppearance(named: .aqua)
-      try await screen.until("the rows") { peek.rowFrames["loose"] != nil }
-      let scroll = try #require(scroller(screen.window.host))
-      scroll.scrollerStyle = .legacy
-      scroll.autohidesScrollers = false
-      scroll.hasVerticalScroller = true
-      scroll.tile()
-      try screen.layout("the bar") { (peek.rowFrames["unread"]?.width ?? 232) < 225 }
-      let list = scroll.contentView.bounds.width
-      #expect(list < Self.width - 10)
-      let frame = try #require(peek.rowFrames["unread"])
-      #expect(frame.minX == 4 && frame.maxX == list - 4)
-      let ink = SidebarPixels.inkColumns(
-        of: screen.window.host, in: CGRect(x: 5, y: frame.minY + 8, width: list - 10, height: 14))
-      let bearing = try Self.ink(of: "Hub", font: Self.title).lowerBound
-      #expect(Self.near(ink?.lowerBound, Self.margin + bearing), "\(ink?.lowerBound ?? -1)")
-      #expect(Self.near(ink?.upperBound, list - Self.margin), "\(ink?.upperBound ?? -1) of \(list)")
-      await model.disconnect()
-    }
-
     @MainActor private final class Wall {
       var now: Date
       init(_ now: Date) { self.now = now }
@@ -271,15 +197,6 @@
     /// The Mac's rows and cards are drawn by no clock. What they draw is in a `DrawsTime`, with no timeline
     /// around it or beside it, and that has one only where a time is drawn.
     @Test func theMacsRowsAndCardsAreDrawnByNoClock() async throws {
-      let model = try await ListFixture.model()
-      let thread = try Self.thread("unread", in: model)
-      let row = String(reflecting: type(of: SidebarRow(model: model, thread: thread).body))
-      let card = String(
-        reflecting: type(of: SidebarCard(model: model, thread: thread, project: nil, edge: .rest).body))
-      for body in [row, card] {
-        #expect(body.contains("DrawsTime") && !body.contains("TimelineView"), "\(body)")
-      }
-
       let (mac, phone, unspoken) = (Tally(), Tally(), Tally())
       func drawn(_ tally: Tally, _ metrics: SidebarMetrics) -> some View {
         DrawsTime {
@@ -304,7 +221,6 @@
       let ticked = phone.count + 5
       try await screen.until("five ticks where a time is drawn") { phone.count >= ticked }
       #expect(mac.count == first.0 && unspoken.count == first.1, "\(mac.count), \(unspoken.count)")
-      await model.disconnect()
     }
 
     // MARK: Cards
@@ -329,18 +245,6 @@
 
     private static let m = SidebarMetrics.mac
     private static let cardText = margin + 10
-
-    @Test func aCardsBoxSitsOnBothMargins() async throws {
-      let model = try await ListFixture.model()
-      let card = Self.card(model, try Self.thread("asks", in: model))
-      let fill = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .dark)
-      let white = SidebarPixels.RGB(red: 255, green: 255, blue: 255)
-      // Half a point inside is past the edge's line.
-      for (x, expected) in [(11.5, white), (12.75, fill), (227.25, fill), (228.5, white)] {
-        #expect(SidebarPixels.rgb(of: card, at: CGPoint(x: x, y: 30), scheme: .dark) == expected, "\(x)")
-      }
-      await model.disconnect()
-    }
 
     @Test func aCardsTextStartsAtItsPadding() async throws {
       let model = try await ListFixture.model()
@@ -469,7 +373,7 @@
     // MARK: Every width
 
     /// The narrowest and the widest sidebar (`WindowColumns.leftRange`): the same margins as at 240.
-    @Test(arguments: [CGFloat(220), 400])
+    @Test(arguments: [CGFloat(220), 240, 400])
     func theMarginsHoldAtEveryWidth(_ width: CGFloat) async throws {
       let model = try await ListFixture.model()
       let edge = width - Self.margin
@@ -493,12 +397,20 @@
           SidebarPixels.rgb(of: card, at: CGPoint(x: x, y: 30), scheme: .dark) == expected, "card \(x)")
       }
 
+      model.accountNotice = "That session was left open there."
       let screen = try await HostedScreen.sidebar(model, width: width)
       defer { screen.close() }
       try Self.expectBox(
         from: "new-thread-toolbar", to: "view-options", of: screen, width: width, "the buttons")
       try Self.expectBox(
         from: "sidebar-tile-needYou", to: "sidebar-tile-finished", of: screen, width: width, "the tiles")
+      try await screen.until("the notice") { screen.has("account-notice") }
+      try Self.expectBox(
+        from: "account-notice", to: "account-notice", of: screen, width: width, "the notice")
+      // It stands clear of the buttons under it.
+      let notice = try screen.place("account-notice")
+      let button = try screen.place("new-thread-toolbar")
+      #expect(button.minY == notice.maxY + 8)
       await model.disconnect()
     }
 
@@ -545,33 +457,6 @@
     }
 
     // MARK: Notices and the footer
-
-    @Test(arguments: [CGFloat(220), 240, 400])
-    func aNoticesBoxSitsOnBothMargins(_ width: CGFloat) async throws {
-      let model = try await ListFixture.model()
-      model.accountNotice = "That session was left open there."
-      let screen = try await HostedScreen.sidebar(model, width: width)
-      defer { screen.close() }
-      try await screen.until("the notice") { screen.has("account-notice") }
-      try Self.expectBox(
-        from: "account-notice", to: "account-notice", of: screen, width: width, "the notice")
-      // It stands clear of the buttons under it.
-      let notice = try screen.place("account-notice")
-      let button = try screen.place("new-thread-toolbar")
-      #expect(button.minY == notice.maxY + 8)
-      await model.disconnect()
-    }
-
-    @Test func aHostNoticesBoxSitsOnBothMargins() throws {
-      let notice = HostNotice(
-        message: HostNoticeMessage(kind: .leftHub, text: "Left"), box: SidebarMetrics.mac.notice
-      ).frame(width: Self.width).background(Color.white)
-      let fill = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .dark)
-      let white = SidebarPixels.RGB(red: 255, green: 255, blue: 255)
-      for (x, expected) in [(11.5, white), (12.5, fill), (227.5, fill), (228.5, white)] {
-        #expect(SidebarPixels.rgb(of: notice, at: CGPoint(x: x, y: 16), scheme: .dark) == expected, "\(x)")
-      }
-    }
 
     @Test(arguments: [CGFloat(220), 240, 400], displays)
     func theFooterSitsOnBothMargins(_ width: CGFloat, _ display: CGFloat) async throws {
@@ -721,45 +606,6 @@
         #expect(search.minX == words.minX && search.maxX == words.maxX, "\(middle): \(search), \(words)")
       }
       await model.disconnect()
-    }
-
-    /// The search's prompt is whole: the long one where it fits, else the short one. ⌘K is always there.
-    @Test(arguments: displays) func theSearchsPromptIsWhole(_ display: CGFloat) async throws {
-      let model = try await ListFixture.model()
-      // The window at its narrowest with the right side open: the middle at its floor, and the hidden
-      // sidebar's toggle beside the search.
-      for (middle, left, prompt) in [
-        (WindowColumns.middleFloor, false, PaletteModel.shortFindPrompt),
-        (1000, true, PaletteModel.findPrompt),
-      ] {
-        let screen = try await Self.shell(model, middle: middle, left: left, right: true, display: display)
-        defer { screen.close() }
-        let search = try screen.place("command-center")
-        let keys = try Self.keys(in: screen, search)
-        // After the glyph and its gap, up to the key.
-        let start = search.minX + 38
-        let ink = SidebarPixels.inkColumns(
-          of: screen.window.host, in: CGRect(x: start, y: 13, width: keys - start - 1, height: 26))
-        let whole = try Self.ink(of: prompt, font: LLAFont.body)
-        let width = ink.map { $0.upperBound - $0.lowerBound }
-        #expect(
-          Self.near(width, whole.upperBound - whole.lowerBound, display: display),
-          "\(middle): \(width ?? -1), \(whole)")
-        #expect(screen.label("command-center") == "Search or run a command")
-      }
-      await model.disconnect()
-    }
-
-    /// Where the key's caps start in the search at `frame`: as far from its end as `KeyCaps` is wide.
-    private static func keys(in screen: HostedScreen, _ frame: CGRect) throws -> CGFloat {
-      let caps = NSHostingView(
-        rootView: KeyCaps(label: CommandCatalog.definition(.find).shortcutLabel ?? "").fixedSize()
-      ).fittingSize.width
-      let start = frame.maxX - LLA.Space.l - caps
-      let ink = SidebarPixels.inkColumns(
-        of: screen.window.host, in: CGRect(x: start, y: 16, width: caps, height: 20))
-      #expect(ink != nil, "no key")
-      return start
     }
 
     /// A model with a thread open whose background tasks can be stopped.

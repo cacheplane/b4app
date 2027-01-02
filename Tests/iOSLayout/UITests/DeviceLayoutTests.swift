@@ -25,6 +25,8 @@ final class DeviceLayoutTests: XCTestCase {
     app.launchQuietly()
     let account = app.buttons["Account"]
     XCTAssertTrue(account.appears(within: 20))
+    // The row is in the accessibility tree while the Settings sheet is still sliding up.
+    _ = settledFrame(account)
     account.tap()
     let refresh = app.buttons["Refresh devices"]
     XCTAssertTrue(refresh.appears(within: 10))

@@ -75,19 +75,14 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
-  @Test func aB4ThreadInASeveralFolderEnvironmentIsTheEnvironmentAlone() async throws {
-    var thread = Self.thread("b4-p1", environmentId: "p1")
-    thread.context = "/work/atlas-docs"
-    let model = try await Phone.macModel(ScriptedTransport(), threads: [thread])
-    #expect(ComposerSummary.placeText(thread, in: model) == "Atlas")
-    await model.disconnect()
-  }
-
-  @Test func aThreadInASeveralFolderEnvironmentNamesItsFolder() async throws {
-    var thread = Self.thread("claude-1", environmentId: "p1")
-    thread.context = "/work/atlas-docs"
-    let model = try await Phone.macModel(ScriptedTransport(), threads: [thread])
-    #expect(ComposerSummary.placeText(thread, in: model) == "Atlas · atlas-docs")
+  @Test func onlyFolderScopedThreadsNameTheirFolder() async throws {
+    var project = Self.thread("b4-p1", environmentId: "p1")
+    var folder = Self.thread("claude-1", environmentId: "p1")
+    project.context = "/work/atlas-docs"
+    folder.context = project.context
+    let model = try await Phone.macModel(ScriptedTransport(), threads: [project, folder])
+    #expect(ComposerSummary.placeText(project, in: model) == "Atlas")
+    #expect(ComposerSummary.placeText(folder, in: model) == "Atlas · atlas-docs")
     await model.disconnect()
   }
 

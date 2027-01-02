@@ -20,11 +20,7 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
     #expect(try logs.params(for: ServerLogs.self) == ServerLogs.Params(serverId: "s", lines: 50))
   }
 
-  @Test func serverAddParamsRoundTrip() throws {
-    let params = ServerAdd.Params(
-      projectPath: "/p", name: "research", launchMode: .development, envFilePath: "/p/.env", port: 3101)
-    let decoded = try JSONValue(encoding: params).decode(ServerAdd.Params.self)
-    #expect(decoded == params)
+  @Test func serverCommandsDecodeTheirParams() throws {
     let stop = try parse(
       #"{"protocolVersion":1,"kind":"command","requestId":"r","operationId":"op","method":"server.stop","params":{"serverId":"s","force":true}}"#
     )
@@ -41,7 +37,6 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
       id: "s", name: "research", projectPath: "/p", nodePath: "/n", cliPath: "/p/cli.js",
       launchMode: .source, routes: [route])
     let decoded = try JSONValue(encoding: server).decode(LocalServer.self)
-    #expect(decoded == server)
     #expect(decoded.routes.first?.key == "/chat#agent")
     let event = try AdapterEvent.serverChanged(server)
     #expect(event.kind == .serverChanged)

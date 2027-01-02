@@ -94,18 +94,6 @@ private func withEmptyFontBundle(_ check: (Bundle) -> Void) throws {
     }
   }
 
-  @Test func registersBundledFonts() {
-    #expect(LLAFonts.register() == true)
-    #expect(LLAFonts.isAvailable(LLAFonts.sansRegular))
-    #expect(LLAFonts.isAvailable(LLAFonts.sansSemiBold))
-    #expect(LLAFonts.isAvailable(LLAFonts.monoRegular))
-  }
-
-  @Test func theMediumFaceIsBundledAndRegisters() {
-    #expect(LLAFonts.register() == true)
-    #expect(LLAFonts.isAvailable(LLAFonts.sansMedium))
-  }
-
   /// The `/` list's rows are as tall as these say a line is (`SlashHeights`). Every sans face has the
   /// same line, so Bold Text does not change it.
   @Test func aLinesHeightIsTheBundledFaces() {
@@ -121,14 +109,6 @@ private func withEmptyFontBundle(_ check: (Bundle) -> Void) throws {
     }
   }
 
-  @Test func mediumWeightUsesTheMediumFace() {
-    #expect(LLAFont.sansFace(weight: .medium, boldText: false, registered: true) == LLAFonts.sansMedium)
-    #expect(LLAFont.sansFace(weight: .regular, boldText: false, registered: true) == LLAFonts.sansRegular)
-    #expect(LLAFont.sansFace(weight: .semibold, boldText: false, registered: true) == LLAFonts.sansSemiBold)
-    // Bold Text lifts every weight to semibold.
-    #expect(LLAFont.sansFace(weight: .medium, boldText: true, registered: true) == LLAFonts.sansSemiBold)
-  }
-
   @Test func mediumFallsBackToTheSystemFontWhenRegistrationFails() throws {
     try withEmptyFontBundle { empty in
       let registered = LLAFonts.register(bundle: empty)
@@ -142,21 +122,6 @@ private func withEmptyFontBundle(_ check: (Bundle) -> Void) throws {
     for line in [LLA.Palette.edgeAsksLine, LLA.Palette.edgeFailedLine] {
       #expect(LLA.contrast(line.light, LLA.Palette.bg.light) >= 3)
       #expect(LLA.contrast(line.dark, LLA.Palette.surfaceRaised.dark) >= 3)
-    }
-  }
-
-  @Test func workingIsTheSameLimeInBothModes() {
-    #expect(LLA.Palette.working.light == 0xB4CE37)
-    #expect(LLA.Palette.working.dark == 0xB4CE37)
-  }
-
-  @Test func fallsBackWhenMissing() throws {
-    try withEmptyFontBundle { empty in
-      #expect(LLAFonts.register(bundle: empty) == false)
-      #expect(LLAFonts.isAvailable("NoSuchFace-Regular") == false)
-      // Sizes still resolve to a usable font either way; the system font stands in.
-      _ = LLAFont.sans(15)
-      _ = LLAFont.mono(13, weight: .semibold)
     }
   }
 

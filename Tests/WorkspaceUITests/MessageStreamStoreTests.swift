@@ -129,6 +129,7 @@ import WorkspaceProtocol
     #expect(store.stream(for: "m1")?.shown.isEmpty == true)
     store.pacing = .immediate
     #expect(store.stream(for: "m1")?.shown.count == 500)
+    #expect(!ticker.running)
   }
 
   /// Reduce Motion, or no transcript on screen, shows everything at once; a transcript that is seen

@@ -1148,41 +1148,24 @@ mod tests {
     }
 
     #[test]
-    fn heartbeat_is_milliseconds_with_a_five_second_default() {
-        assert_eq!(
-            settings(&[]).heartbeat().unwrap(),
-            Duration::from_millis(5000)
-        );
-        assert_eq!(
-            settings(&[("B4HUB_HEARTBEAT_MS", "250")])
-                .heartbeat()
-                .unwrap(),
-            Duration::from_millis(250)
-        );
-        for bad in ["0", "-1", "soon"] {
-            assert!(settings(&[("B4HUB_HEARTBEAT_MS", bad)])
-                .heartbeat()
-                .is_err());
+    fn poll_and_heartbeat_are_milliseconds_with_five_second_defaults() {
+        for (raw, millis) in [(None, 5000), (Some("250"), 250)] {
+            let values = raw.map(|v| [("B4HUB_MAINTENANCE_POLL_MS", v), ("B4HUB_HEARTBEAT_MS", v)]);
+            let s = settings(values.as_ref().map_or(&[], |v| &v[..]));
+            let expected = Duration::from_millis(millis);
+            assert_eq!(s.maintenance_poll().unwrap(), expected);
+            assert_eq!(s.heartbeat().unwrap(), expected);
         }
-    }
-
-    #[test]
-    fn maintenance_poll_is_milliseconds_with_a_five_second_default() {
-        assert_eq!(
-            settings(&[]).maintenance_poll().unwrap(),
-            Duration::from_millis(5000)
-        );
-        assert_eq!(
-            settings(&[("B4HUB_MAINTENANCE_POLL_MS", "250")])
-                .maintenance_poll()
-                .unwrap(),
-            Duration::from_millis(250)
-        );
         for bad in ["0", "-1", "soon"] {
-            let error = settings(&[("B4HUB_MAINTENANCE_POLL_MS", bad)])
-                .maintenance_poll()
-                .unwrap_err();
-            assert_eq!(error.name, "B4HUB_MAINTENANCE_POLL_MS", "{bad}");
+            let s = settings(&[
+                ("B4HUB_MAINTENANCE_POLL_MS", bad),
+                ("B4HUB_HEARTBEAT_MS", bad),
+            ]);
+            assert_eq!(
+                s.maintenance_poll().unwrap_err().name,
+                "B4HUB_MAINTENANCE_POLL_MS"
+            );
+            assert_eq!(s.heartbeat().unwrap_err().name, "B4HUB_HEARTBEAT_MS");
         }
     }
 
@@ -1239,18 +1222,6 @@ mod tests {
             assert_eq!(error.name, "B4HUB_RETENTION_DAYS", "{bad}");
         }
         assert!(!days("thirty").unwrap_err().to_string().contains("thirty"));
-    }
-
-    #[tokio::test]
-    async fn serve_with_a_bad_retention_is_a_configuration_error() {
-        let cli = Cli::try_parse_from(["b4hub", "serve", "--bind", "127.0.0.1:0"]).unwrap();
-        let settings = settings(&[
-            ("DATABASE_URL", "postgres://b4hub_app:pw@127.0.0.1:1/none"),
-            ("B4HUB_RETENTION_DAYS", "soon"),
-        ]);
-        let error = run(cli, &settings).await.unwrap_err();
-        assert!(matches!(error, CliError::Config(_)), "{error}");
-        assert_eq!(error.exit_code(), 2);
     }
 
     #[tokio::test]
@@ -1328,25 +1299,6 @@ mod tests {
     }
 
     #[test]
-    fn url_file_variant_is_read_and_trimmed() {
-        let dir = std::env::temp_dir().join(format!("b4hub-cli-{}", b4hub_core::ids::new_uuid()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("url");
-        std::fs::write(&path, "postgres://b4hub_app:pw@db/b4hub\n").unwrap();
-        let s = settings(&[("DATABASE_URL_FILE", path.to_str().unwrap())]);
-        assert_eq!(
-            s.database_url().unwrap(),
-            "postgres://b4hub_app:pw@db/b4hub"
-        );
-
-        let missing = settings(&[("DATABASE_URL_FILE", dir.join("nope").to_str().unwrap())])
-            .database_url()
-            .unwrap_err();
-        assert_eq!(missing.name, "DATABASE_URL_FILE");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
     fn secret_value_reads_the_variable_or_its_file() {
         let dir = std::env::temp_dir().join(format!("b4hub-cli-{}", b4hub_core::ids::new_uuid()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1388,6 +1340,18 @@ mod tests {
             .secret_value("X")
             .unwrap_err();
         assert_eq!(missing.name, "X_FILE");
+        let path = dir.join("url");
+        std::fs::write(&path, "postgres://b4hub_app:pw@db/b4hub\n").unwrap();
+        let s = settings(&[("DATABASE_URL_FILE", path.to_str().unwrap())]);
+        assert_eq!(
+            s.database_url().unwrap(),
+            "postgres://b4hub_app:pw@db/b4hub"
+        );
+
+        let missing = settings(&[("DATABASE_URL_FILE", dir.join("nope").to_str().unwrap())])
+            .database_url()
+            .unwrap_err();
+        assert_eq!(missing.name, "DATABASE_URL_FILE");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

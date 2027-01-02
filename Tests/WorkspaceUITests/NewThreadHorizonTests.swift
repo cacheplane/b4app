@@ -26,6 +26,10 @@
     @Test func itSitsLowAndClearOfTheWords() {
       #expect(Self.top(height: 900, contentBottom: 520) == 675)
       #expect(Self.top(height: 700, contentBottom: 520) == 544)
+      #expect(HorizonPlace.capsules(height: 900, contentBottom: 520) == 675)
+      #expect(HorizonPlace.capsules(height: 700, contentBottom: 520) == 544)
+      #expect(HorizonPlace.capsules(height: 603, contentBottom: 540) == nil)
+      #expect(HorizonPlace.capsules(height: 900, contentBottom: nil) == nil)
     }
 
     @Test func itGoesWhereThereIsNoRoom() {
@@ -40,14 +44,6 @@
       #expect(Self.top(height: 780, contentBottom: 465) == 585)
       #expect(Self.top(height: 340, contentBottom: 245) == 269)
       #expect(Self.top(height: 300, contentBottom: 245) == nil)
-    }
-
-    /// They go by the room alone: with no light they are still there.
-    @Test func theCapsulesGoWhereTheCurveWould() {
-      #expect(HorizonPlace.capsules(height: 900, contentBottom: 520) == 675)
-      #expect(HorizonPlace.capsules(height: 700, contentBottom: 520) == 544)
-      #expect(HorizonPlace.capsules(height: 603, contentBottom: 540) == nil)
-      #expect(HorizonPlace.capsules(height: 900, contentBottom: nil) == nil)
     }
 
     @Test func itIsNotDrawnWhereItWouldBeInTheWay() {
@@ -162,23 +158,31 @@
       func sum(_ colour: SidebarPixels.RGB) -> Int {
         abs(colour.red - page.red) + abs(colour.green - page.green) + abs(colour.blue - page.blue)
       }
-      func line(_ share: Double) -> SidebarPixels.RGB? {
+      func points(_ share: Double) -> [CGPoint] {
         // The curve's own height there, for an ellipse 2.1 widths wide and 2.7 times as wide as tall.
-        let across: Double = (share - 0.5) * 900 / 945
-        let y: Double = 100 + 350 * (1 - (1 - across * across).squareRoot())
-        let points = stride(from: y - 1, through: y + 3, by: 0.5).map { CGPoint(x: share * 900, y: $0) }
-        let colours = SidebarPixels.rgb(of: screen.window.host, at: points).compactMap { $0 }
-        return colours.max { sum($0) < sum($1) }
+        let across = (share - 0.5) * 900 / 945
+        let y = 100 + 350 * (1 - (1 - across * across).squareRoot())
+        return stride(from: y - 1, through: y + 3, by: 0.5).map { CGPoint(x: share * 900, y: $0) }
       }
-      try await screen.until("the line") { (line(0.5)?.distance(to: page) ?? 0) > 40 }
-      var brightest = (share: 0.0, sum: 0)
-      for share in stride(from: 0.1, through: 0.9, by: 0.05) {
-        let here = line(share).map { sum($0) } ?? 0
-        if here > brightest.sum { brightest = (share, here) }
+
+      // Sample the entire curve from the same frame. Capturing the window at every position
+      // made a single scan take 19 renders, and could compare different stages of a redraw.
+      let shares = Array(stride(from: 0.1, through: 0.9, by: 0.05))
+      let samples = shares.flatMap(points)
+      let depth = points(0.5).count
+      var line: [SidebarPixels.RGB?] = []
+      try await screen.until("the line") {
+        let pixels = SidebarPixels.rgb(of: screen.window.host, at: samples)
+        line = shares.indices.map { index in
+          pixels[(index * depth)..<((index + 1) * depth)].compactMap { $0 }.max { sum($0) < sum($1) }
+        }
+        return (line[shares.count / 2]?.distance(to: page) ?? 0) > 40
       }
-      #expect(abs(brightest.share - spot) < 0.08)
+      let brightest = try #require(line.indices.max { (line[$0].map(sum) ?? 0) < (line[$1].map(sum) ?? 0) })
+      #expect(abs(shares[brightest] - spot) < 0.08)
       // Its colour is the sky's: at sunrise and sunset more red than blue, and at night and by day the other way.
-      let colour = try #require(line(spot))
+      let expected = try #require(shares.firstIndex { abs($0 - spot) < 0.001 })
+      let colour = try #require(line[expected])
       if spot == 0.5 {
         #expect(colour.blue >= colour.red)
       } else {
@@ -335,10 +339,9 @@
         top: top, shaded: shaded, moment: Date(timeIntervalSince1970: 1_798_573_800)
       )
       .frame(width: size.width, height: size.height).background(LLA.Color.bg)
-      for y in [0.4, size.height - 0.4] {
-        let rows = SidebarPixels.colours(
-          of: light, in: CGRect(x: 0, y: y < 1 ? 0 : size.height - 0.5, width: size.width, height: 0.5),
-          scheme: .dark)
+      let image = SidebarPixels.Capture(of: light.background(.white), scheme: .dark)
+      for y in [0, size.height - 0.5] {
+        let rows = image.colours(in: CGRect(x: 0, y: y, width: size.width, height: 0.5))
         #expect(!rows.isEmpty)
         #expect((rows.map { $0.distance(to: page) }.max() ?? 99) <= 3)
       }
@@ -356,9 +359,9 @@
       let light = NewThreadHorizon(top: 230, shaded: false, moment: moment)
         .environment(\.timeZone, zone)
         .frame(width: size.width, height: size.height).background(LLA.Color.bg)
+      let image = SidebarPixels.Capture(of: light.background(.white), scheme: .dark)
       for x in [0, size.width - 0.5] {
-        let side = SidebarPixels.colours(
-          of: light, in: CGRect(x: x, y: 0, width: 0.5, height: size.height), scheme: .dark)
+        let side = image.colours(in: CGRect(x: x, y: 0, width: 0.5, height: size.height))
         #expect((side.map { $0.distance(to: page) }.max() ?? 99) <= 3, "\(x)")
       }
     }
@@ -394,8 +397,9 @@
 
     /// Pictures, with `B4APP_SNAPSHOT_DIR` set: Los Angeles through 29 December. A window's capture draws no blur,
     /// so the light is written by itself, to be laid under the capture of the screen's words.
-    @Test func pictures() async throws {
-      guard let directory = ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] else { return }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] != nil))
+    func pictures() async throws {
+      let directory = try #require(ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"])
       let model = try await ListFixture.model()
       let zone = try #require(TimeZone(identifier: "America/Los_Angeles"))
       let size = CGSize(width: 1000, height: 700)

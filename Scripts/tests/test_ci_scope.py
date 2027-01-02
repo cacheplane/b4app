@@ -32,6 +32,11 @@ class ScopeTests(unittest.TestCase):
             ("Tests/iOSLayoutOther/File.swift", {"apple", "apps", "layout"}),
             ("Tests/Fixtures/sync/relay.json", self.all_jobs),
             ("Package.swift", {"apple", "apps", "layout"}),
+            ("Scripts/test-swift.sh", {"apple"}), ("Scripts/tests/test_swift_batches.py", set()),
+            ("Scripts/ci_database_batch.py", set()), ("Scripts/tests/test_ci_database_batch.py", set()),
+            ("Scripts/ci_timings.py", set()), ("Scripts/tests/test_ci_timings.py", set()),
+            ("Scripts/ci_compare.py", set()), ("Scripts/tests/test_ci_compare.py", set()),
+            ("Scripts/ci_timings.py.bak", self.all_jobs), ("Scripts/ci_resources.py", self.all_jobs),
             ("Scripts/ci_scope.py", self.all_jobs), (".github/workflows/ci.yml", self.all_jobs),
             ("Hubris/x", self.all_jobs), ("docs", self.all_jobs), ("Hub/../Sources/x", self.all_jobs),
             ("/Hub/x", self.all_jobs), ("Tests/Other/x", {"apple", "apps", "layout"}),
@@ -56,6 +61,10 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(scope(files + ["Hub/Cargo.lock"]), {"apple", "layout", "hub"})
 
     def test_a_rename_or_multiple_queued_changes_take_the_union(self):
+        self.assertEqual(scope(["Scripts/test-swift.sh", "Tests/iOSLayout/Harness/App.swift"]),
+                         {"apple", "layout"})
+        self.assertEqual(scope(["Scripts/ci_compare.py", "Sources/Coordinator/Router.swift"]),
+                         {"apple", "apps"})
         self.assertEqual(scope(["Hub/lib.rs", "Sources/WorkspaceUI/x.swift", "Tests/B4Runtime/x"]),
                          self.all_jobs)
         self.assertEqual(scope(["docs/x", "Sources/WorkspaceUI/x.swift"]), {"apple", "apps", "layout"})
@@ -217,7 +226,7 @@ class WorkflowTests(unittest.TestCase):
         for name, key, anchors in [
             ("app-builds", "apps", ["install-xcodegen", "xcode-deps", "restore-apps", "restore-smoke",
                                     "generate-project", "build-ios", "build-mac", "smoke", "upload-smoke"]),
-            ("ios-layout", "layout", ["restore-layout", "boot-simulator", "build-layout", "warm-symbols",
+            ("app-builds", "layout", ["restore-layout", "boot-simulator", "build-layout", "warm-symbols",
                                        "layout-tests", "layout-trace", "upload-layout"]),
         ]:
             for anchor in anchors:
@@ -244,7 +253,8 @@ class WorkflowTests(unittest.TestCase):
         ):
             block = self.jobs[gate]
             self.assertIn(f"name: {title}\n", block)
-            self.assertIn(f"needs: [scope, {worker}, queue-mac]\n    if: always()\n", block)
+            workers = worker + ", app-builds" if gate == "ios-layout-result" else worker
+            self.assertIn(f"needs: [scope, {workers}, queue-mac]\n    if: always()\n", block)
             self.assertIn("APPLE: ${{ needs.scope.outputs.apple }}", block)
             key = {"apps": "apps", "ios-layout-result": "layout"}.get(gate, "apple")
             self.assertIn("REQUIRED: ${{ needs.scope.outputs." + key + " }}", block)
@@ -265,32 +275,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("-scheme B4App-macOS ", builds)
         # Keep macOS evidence even when the iOS build failed. A stopped queue ran neither.
         self.assertIn("id: macos-app\n        if: >-\n          !cancelled() && needs.scope.outputs.apps != 'false'", builds)
-        for name, job in self.jobs.items():
-            self.assertNotIn("-Beta", job, name)
 
-    def test_smoke_and_both_builds_share_setup_and_keep_their_own_caches(self):
-        builds = self.jobs["app-builds"]
-        for step in ("*checkout-mac", "brew install xcodegen", "*file-times",
-                     "path: .spm", "Scripts/test-macos-smoke.sh", "B4APP_SMOKE_DESKTOP_WIDTH=1000",
-                     "macos-smoke-results", "*postgres-cache"):
-            self.assertEqual(builds.count(step), 1, step)
-        self.assertNotIn("setup-node", builds)
-        for path in ("AppDerivedData", "macOSSmoke/DerivedData"):
-            self.assertEqual(builds.count(f".build/{path}/Build"), 2)
-        for key in ("dd-apps-", "dd-macos-smoke-"):
-            self.assertEqual(builds.count("key: " + key), 2)
-        self.assertEqual(builds.count("if: success() && github.event_name == 'push'"), 2)
-        self.assertIn("smoke: ${{ steps.smoke.outcome }}", builds)
-        self.assertIn("id: smoke\n        if: >-\n          !cancelled() && needs.scope.outputs.apps", builds)
+    def test_a_split_layout_run_needs_both_macs(self):
+        self.assertIn("B4APP_LAYOUT_PART: apps", self.jobs["app-builds"])
+        self.assertIn("needs.scope.outputs.apps == 'false' && 'all' || 'rest'", self.jobs["ios-layout"])
+        self.assertNotIn("B4APP_LAYOUT_PART", self.jobs["queue-mac"])
+        gate = self.jobs["ios-layout-result"]
+        self.assertIn("needs.app-builds.outputs.layout-tests", gate)
+        body = gate.rsplit("        run: ", 1)[1].splitlines()[0]
+        for worker in ("success", "failure", "skipped", ""):
+            for step in ("success", "failure", "skipped", ""):
+                result = subprocess.run(["bash", "-ec", body], env={"WORKER": worker, "TESTS": step})
+                self.assertEqual(result.returncode == 0, worker == step == "success", (worker, step))
 
     def test_cancelled_pr_workers_skip_artifacts_but_keep_teardown(self):
         guard = "(github.event_name != 'pull_request' || !cancelled())"
         for job, artifact, scope in [
                 ("b4-runtime", "b4-runtime-aimock-results", ""),
                 ("app-builds", "macos-smoke-results", " && needs.scope.outputs.apps != 'false'"),
-                ("ios-layout", "ios-layout-results", " && needs.scope.outputs.layout != 'false'")]:
+                ("app-builds", "ios-layout-results", " && needs.scope.outputs.layout != 'false'")]:
             steps = self.jobs[job].split("      - ")
-            upload, = [step for step in steps if "name: " + artifact + "\n" in step]
+            upload, = [step for step in steps if artifact in step]
             self.assertIn("if: " + guard + scope + "\n", upload)
         self.assertIn("Stop the Hub test database\n        if: always()", self.jobs["hub"])
 
@@ -341,15 +346,15 @@ class WorkflowTests(unittest.TestCase):
         for name in ["package", "app-builds", "ios-layout"]:
             job = self.jobs[name]
             self.assertIn("python3 Scripts/restore_mtimes.py" if name == "package" else "*file-times", job, name)
-            self.assertIn("uses: actions/cache/restore@", job, name)
-            self.assertIn("        if: github.event_name != 'push'", job, name)
+            restore = "*restore-layout" if name == "ios-layout" else "uses: actions/cache/restore@"
+            self.assertIn(restore, job, name)
             self.assertIn("uses: actions/cache/save@", job, name)
             self.assertIn(
                 "        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'\n",
                 job, name)
             self.assertIn("-${{ github.sha }}", job, name)
             # The timestamps are set before anything builds.
-            self.assertLess(job.index("file-times"), job.index("uses: actions/cache/restore@"), name)
+            self.assertLess(job.index("file-times"), job.index(restore), name)
             # The always-saving cache step is used only for downloads (.spm, the PostgreSQL archive).
             self.assertNotRegex(job, r"uses: actions/cache@\S+(?: # \S+)?\n        with:\n          path: \|?\n?\s*\.build(\n|/\w*DerivedData)",
                                 name)

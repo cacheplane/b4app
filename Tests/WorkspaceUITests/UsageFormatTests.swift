@@ -20,17 +20,14 @@ private var utc: Calendar {
     #expect(UsageFormat.percent(62) == "62%")
     #expect(UsageFormat.percent(61.6) == "62%")
     #expect(UsageFormat.percent(120) == "120%")
+    #expect(UsageFormat.isHot(89.9) == false)
+    #expect(UsageFormat.isHot(90))
   }
 
   @Test func fillClampsToTheBar() {
     #expect(UsageFormat.fill(62) == 0.62)
     #expect(UsageFormat.fill(120) == 1)
     #expect(UsageFormat.fill(-3) == 0)
-  }
-
-  @Test func hotFromNinetyPercent() {
-    #expect(UsageFormat.isHot(89.9) == false)
-    #expect(UsageFormat.isHot(90))
   }
 
   @Test func resetsInMinutesHoursOrADay() {
@@ -57,6 +54,10 @@ private var utc: Calendar {
     #expect(UsageFormat.tokens(2_140_000) == "2.1M")
     #expect(UsageFormat.tokens(12_000_000) == "12M")
     #expect(UsageFormat.tokens(1_500) == "1.5k")
+    #expect(UsageFormat.tokens(999_499) == "999k")
+    #expect(UsageFormat.tokens(999_950) == "1M")
+    #expect(UsageFormat.tokens(999_999) == "1M")
+    #expect(UsageFormat.tokens(9_960_000) == "10M")
   }
 
   @Test func statusFromAConnection() {
@@ -83,13 +84,6 @@ private var utc: Calendar {
     #expect(LLAStatus(health: .starting) == .busy)
     #expect(LLAStatus(health: .unhealthy) == .attention)
     #expect(LLAStatus(health: .stopped) == .idle)
-  }
-
-  @Test func tokensNeverReadAThousandK() {
-    #expect(UsageFormat.tokens(999_499) == "999k")
-    #expect(UsageFormat.tokens(999_950) == "1M")
-    #expect(UsageFormat.tokens(999_999) == "1M")
-    #expect(UsageFormat.tokens(9_960_000) == "10M")
   }
 
   @Test func windowsAreNamedByTheirLength() {

@@ -113,10 +113,14 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     try await waitUntil("read") { model.threads.first { $0.id == "fa" }?.readTurnId == "u-fa" }
     #expect(ids(layout(model)).contains("card-fa"))
 
+    let card = model.cardContent(for: readFailed)
+    #expect(model.popoverContent(for: readFailed).body == .ask(card))
+    #expect(model.popoverContent(for: readFailed).actions == .card(card.buttons))
     await model.openThread(id: "q")
     #expect(model.heldCardThreadId == nil)
     #expect(ids(layout(model)).contains("row-fa"))
     #expect(!ids(layout(model)).contains("card-fa"))
+    #expect(model.popoverContent(for: readFailed).actions == .archive)
   }
 
   /// At a compact width the thread covers the list, so no card can leave from under the finger: the
@@ -153,20 +157,6 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     model.tabsEnabled = false
     #expect(model.heldCardThreadId == "fa")
     model.tabsEnabled = true
-    #expect(model.heldCardThreadId == nil)
-  }
-
-  @Test func selectingARowHoldsNoCard() async throws {
-    let transport = ScriptedTransport()
-    transport.set(threads: [approving("ap"), quiet("q")])
-    transport.setRead(read(quiet("q")))
-    transport.setRead(read(approving("ap")))
-    let model = try await connected(transport)
-    await model.openThread(id: "q")
-    #expect(model.heldCardThreadId == nil)
-    await model.openThread(id: "ap")
-    #expect(model.heldCardThreadId == "ap")
-    await model.openThread(id: "q")
     #expect(model.heldCardThreadId == nil)
   }
 
@@ -467,21 +457,6 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     let other = model.popoverContent(for: quiet("q"))
     #expect(other.footer == "Codex")
     #expect(other.actions == .archive)
-  }
-
-  /// The held failed card is one by the list's own rule, so its popover agrees with it.
-  @Test func thePopoverOfTheHeldFailureCarriesItsCard() async throws {
-    let transport = ScriptedTransport()
-    let readFailed = failed("fa", read: true)
-    transport.set(threads: [failed("fa")])
-    transport.setRead(read(failed("fa")))
-    let model = try await connected(transport)
-    #expect(model.popoverContent(for: readFailed).actions == .archive)
-    await model.openThread(id: "fa")
-    try #require(model.heldCardThreadId == "fa")
-    let card = model.cardContent(for: readFailed)
-    #expect(model.popoverContent(for: readFailed).body == .ask(card))
-    #expect(model.popoverContent(for: readFailed).actions == .card(card.buttons))
   }
 
   @Test func archivingFromThePopoverArchivesTheThread() async throws {

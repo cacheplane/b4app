@@ -18,42 +18,28 @@ import WorkspaceProtocol
     return PairLink.parseLegacy(try #require(parts.url))
   }
 
-  @Test func parsesAValidLink() throws {
+  @Test func pairLinksNormalizeValidCodesAndRejectInvalidOnes() throws {
     let parsed = try #require(
       PairLink.parseLegacy(
         try link("b4app://pair?hub=https%3A%2F%2FHub.Example.com%3A8443%2Fbase&code=K7M2Q9XP")))
     #expect(parsed.hub == URL(string: "https://hub.example.com:8443/base"))
     #expect(parsed.code == "K7M2Q9XP")
     #expect(parsed.host == "hub.example.com")
-    // The code is case-insensitive; it is kept upper case, as the hub minted it.
     #expect(try parse(hub: "https://hub.example.com", code: "k7m2q9xp")?.code == "K7M2Q9XP")
-    // The scheme and host of the link itself are case-insensitive too.
     #expect(
       PairLink.parseLegacy(try link("B4APP://PAIR?hub=https%3A%2F%2Fhub.example.com&code=BCDFGHJK")) != nil)
     #expect(
       PairLink.parseLegacy(try link("b4app://pair/?hub=https%3A%2F%2Fhub.example.com&code=BCDFGHJK")) != nil)
-  }
-
-  @Test func refusesMissingOrBadCode() throws {
     let hub = "https://hub.example.com"
-    #expect(try parse(hub: hub, code: nil) == nil)
-    #expect(try parse(hub: hub, code: "") == nil)
-    #expect(try parse(hub: hub, code: "BCDFGHJ") == nil)  // 7
-    #expect(try parse(hub: hub, code: "BCDFGHJKL") == nil)  // 9
-    #expect(try parse(hub: hub, code: "BCDFGHJA") == nil)  // a vowel is not in the alphabet
-    #expect(try parse(hub: hub, code: "BCDFGHJ0") == nil)  // nor 0 or 1
-    #expect(try parse(hub: hub, code: "BCDFGHJ1") == nil)
-    #expect(try parse(hub: hub, code: " BCDFGHJ") == nil)
-    #expect(try parse(hub: hub, code: "BCDFGHJÉ") == nil)
-    // Upper-casing can lengthen a string ("ß" → "SS", "ﬀ" → "FF"): seven characters must not pass as eight.
-    #expect(try parse(hub: hub, code: "BCDFGHß") == nil)
-    #expect(try parse(hub: hub, code: "BCDFGHﬀ") == nil)
-    #expect(try parse(hub: hub, code: "bcdfghß") == nil)
-    // Two codes are ambiguous, so neither is taken.
+    for invalid in [
+      nil, "", "BCDFGHJ", "BCDFGHJKL", "BCDFGHJA", "BCDFGHJ0", "BCDFGHJ1", " BCDFGHJ",
+      "BCDFGHJÉ", "BCDFGHß", "BCDFGHﬀ", "bcdfghß",
+    ] as [String?] {
+      #expect(try parse(hub: hub, code: invalid) == nil)
+    }
     #expect(
       PairLink.parseLegacy(
-        try link("b4app://pair?hub=https%3A%2F%2Fhub.example.com&code=BCDFGHJK&code=MNPQRSTV"))
-        == nil)
+        try link("b4app://pair?hub=https%3A%2F%2Fhub.example.com&code=BCDFGHJK&code=MNPQRSTV")) == nil)
   }
 
   @Test func refusesInsecureRemoteHub() throws {

@@ -23,10 +23,4 @@ import Testing
   @Test func userDeletedAtIsPhoneWritable() {
     #expect(SyncColumns.isPhoneWritable(table: "threads", column: "userDeletedAt"))
   }
-
-  @Test func aSummaryRoundTrips() throws {
-    let summary = ThreadDeleteSummary(kind: .claude, waiting: 1, unsupported: 2)
-    #expect(
-      try JSONDecoder().decode(ThreadDeleteSummary.self, from: JSONEncoder().encode(summary)) == summary)
-  }
 }

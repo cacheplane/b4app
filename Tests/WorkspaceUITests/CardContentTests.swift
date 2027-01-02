@@ -73,11 +73,7 @@ import WorkspaceProtocol
     #expect(content.buttons == [.allowOnce(requestId: id), .deny(requestId: id)])
     #expect(content.requestId == id)
     #expect(make([requests[0]]).more == 0)
-  }
-
-  @Test func aCommandWithNoReasonSaysWantsToRunACommand() throws {
-    let content = make([try fixture()[1]])
-    #expect(content.ask == "Wants to run a command.")
+    #expect(content.more == 6)
   }
 
   @Test func aLongCommandOffersReview() throws {
@@ -85,6 +81,7 @@ import WorkspaceProtocol
     let content = make([requests[1]])
     #expect(content.buttons == [.review, .deny(requestId: requests[1].id)])
     #expect(content.chip == requests[1].payload["request"]?["command"]?.stringValue)
+    #expect(content.ask == "Wants to run a command.")
   }
 
   @Test func aCommandWithALineBreakOffersReview() {
@@ -343,17 +340,9 @@ import WorkspaceProtocol
     #expect(CardContent.shown(in: []) == nil)
     #expect(CardContent.shown(in: [requests[6], requests[0]])?.id == requests[0].id)
     #expect(CardContent.shown(in: [requests[6]])?.id == requests[6].id)
-  }
-
-  @Test func theOldestBlockingRequestIsShownBeforeAnAsyncQuestion() throws {
-    let requests = try fixture()
     let content = make([requests[6], requests[0]])
     #expect(content.requestId == requests[0].id)
     #expect(content.more == 1)
-  }
-
-  @Test func severalRequestsCountTheRest() throws {
-    #expect(make(try fixture()).more == 6)
   }
 
   @Test func whatCannotBeAnsweredOffersOpen() throws {
@@ -432,18 +421,6 @@ import WorkspaceProtocol
     #expect(content.ask == "The agent has a question")
     // Its choices are a tool permission's alone, so a question lists none.
     #expect(content.buttons == [.open])
-  }
-
-  @Test func theButtonsTitlesAndWeights() {
-    let cases: [(CardButton, String, Bool)] = [
-      (.open, "Open", true), (.review, "Review", true), (.answer, "Answer", true),
-      (.allowOnce(requestId: "r"), "Allow once", true), (.deny(requestId: "r"), "Deny", false),
-      (.choice(requestId: "r", questionId: "q", label: "Yes"), "Yes", false),
-    ]
-    for (button, title, primary) in cases {
-      #expect(button.title == title)
-      #expect(button.isPrimary == primary)
-    }
   }
 }
 

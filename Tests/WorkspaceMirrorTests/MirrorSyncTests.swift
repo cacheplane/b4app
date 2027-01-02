@@ -646,7 +646,7 @@ private let link = MirrorLink(
     #expect(ContinuousClock.now - started < .seconds(10))
   }
 
-  @Test func aNudgeDuringFailureReportingSkipsTheBackoff() async throws {
+  @Test(arguments: [false, true]) func aNudgeSkipsOrInterruptsTheBackoff(duringReport: Bool) async throws {
     let store = try MirrorStore.inMemory()
     try store.saveLink(link)
     let hub = FakeHubAPI(stored: Array(try fixtureAsStored().prefix(2)))
@@ -660,7 +660,7 @@ private let link = MirrorLink(
         signal.fire()
         if status.lastError != nil {
           reported.open()
-          await release.wait()
+          if duringReport { await release.wait() }
         }
       }, initialBackoff: .seconds(600))
     let running = Task { await sync.run() }
@@ -671,38 +671,10 @@ private let link = MirrorLink(
     }
     await reported.wait()
 
-    // Reconnection can arrive while the failure callback is still running, before the sleep exists.
+    // In the second case give the loop time to enter its retry sleep.
+    if !duringReport { try await Task.sleep(for: .milliseconds(100)) }
     await sync.nudge()
     release.open()
-    try await signal.until("recovered without waiting out the backoff") {
-      try store.cursor == 2 && store.link()?.lastError == nil
-    }
-  }
-
-  @Test func aNudgeWakesAnExistingFailureBackoff() async throws {
-    let store = try MirrorStore.inMemory()
-    try store.saveLink(link)
-    let hub = FakeHubAPI(stored: Array(try fixtureAsStored().prefix(2)))
-    await hub.setFailNext(HubError(kind: "transport", code: "transport", message: "offline", status: 0))
-    let reported = Gate()
-    let signal = SyncSignal()
-    let sync = MirrorSync(
-      store: store, api: ProbedHub(hub, signal), onBatch: { _ in },
-      onStatus: { status in
-        if status.lastError != nil { reported.open() }
-        signal.fire()
-      }, initialBackoff: .seconds(600))
-    let running = Task { await sync.run() }
-    defer {
-      Task {
-        await sync.stop(); await running.value
-      }
-    }
-    await reported.wait()
-    // Give the loop a chance to enter the retry sleep; the other test covers the earlier window.
-    try await Task.sleep(for: .milliseconds(100))
-
-    await sync.nudge()
     try await signal.until("recovered without waiting out the backoff") {
       try store.cursor == 2 && store.link()?.lastError == nil
     }
@@ -1150,8 +1122,12 @@ extension MirrorSyncTests {
     let bench = try await Bench()
     await bench.hub.setTranscript([page([item("a", 1, text: "one")])], threadId: "thread-1")
     await bench.hub.changeWindow([Self.served])
-    await bench.hub.setOnTranscript { call in
-      if call == 1 { try? await Task.sleep(for: .seconds(60)) }
+    // Wake the observer after the fake records the call. The probe can fire before that.
+    // The first page stays in flight until suspend cancels it.
+    await bench.hub.setOnTranscript { [signal = bench.signal] call in
+      guard call == 1 else { return }
+      signal.fire()
+      try? await Task.sleep(for: .seconds(60))  // Safety bound if cancellation breaks.
     }
     let running = Task { await bench.sync.run() }
     try await bench.signal.until("the fetch") { await bench.hub.transcriptCalls.count == 1 }

@@ -53,7 +53,7 @@ import WorkspaceProtocol
   }
 
   @Test func theLaunchNoteClosesTheStepAndNamesTheOutputFile() throws {
-    let run = replayed("background-shell-wake")
+    let run = replayed("background-shell-wake", through: 18)
     let close = try #require(run.byLine[10].first(where: isShellClose))
     #expect(close.payload["item"]?["status"]?.stringValue == "completed")
     #expect(close.payload["item"]?["background"] == nil)
@@ -65,10 +65,7 @@ import WorkspaceProtocol
     #expect(updated[0].details?["backgroundedBy"]?.stringValue == "model")
     // The step that started the shell was never marked background.
     #expect(!run.events.contains { $0.payload["item"]?["background"] != nil })
-  }
-
-  @Test func theStepIsNoLongerOpenWork() {
-    let tracker = replayed("background-shell-wake", through: 18).tracker
+    let tracker = run.tracker
     #expect(tracker.openAgentIds == [])
     #expect(tracker.openShellTaskIds == [Self.shellTask])
   }

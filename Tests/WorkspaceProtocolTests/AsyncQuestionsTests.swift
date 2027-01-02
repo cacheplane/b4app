@@ -23,12 +23,23 @@ import WorkspaceProtocol
         AsyncQuestion(id: "q1", title: "What should it print?", options: []),
       ])
     #expect(AsyncQuestions.requestPayload(itemId: "item_1", questions: wire)["itemId"] == "item_1")
+
+    let blocking: JSONValue = [
+      "kind": "user_question", "method": "item/tool/requestUserInput", "answerable": true,
+      "request": ["questions": [["id": "color", "question": "Which color?"]]],
+    ]
+    #expect(!AsyncQuestions.isAsync(blocking))
+    #expect(AsyncQuestions.questions(blocking).isEmpty)
   }
 
-  @Test func answerTextComposesLines() {
-    let text = AsyncQuestions.answerText(
-      AsyncQuestions.questions(stored), answers: ["q0": ["POSIX shell"], "q1": ["Hello, world!"]])
-    #expect(text == "Which language should the script use? POSIX shell\nWhat should it print? Hello, world!")
+  @Test func answerTextLabelsQuestionsAndJoinsChoices() {
+    let questions = AsyncQuestions.questions(stored)
+    #expect(
+      AsyncQuestions.answerText(questions, answers: ["q0": ["POSIX shell"], "q1": ["Hello, world!"]])
+        == "Which language should the script use? POSIX shell\nWhat should it print? Hello, world!")
+    #expect(
+      AsyncQuestions.answerText(questions, answers: ["q0": ["POSIX shell", "Python"]])
+        == "Which language should the script use? POSIX shell, Python")
   }
 
   @Test func unansweredQuestionsAreLeftOut() {
@@ -36,20 +47,5 @@ import WorkspaceProtocol
     #expect(AsyncQuestions.answerText(questions, answers: ["q1": ["Hi"]]) == "What should it print? Hi")
     #expect(AsyncQuestions.answerText(questions, answers: ["q0": ["  "]]) == nil)
     #expect(AsyncQuestions.answerText(questions, answers: [:]) == nil)
-  }
-
-  @Test func severalAnswersJoinWithComma() {
-    let text = AsyncQuestions.answerText(
-      AsyncQuestions.questions(stored), answers: ["q0": ["POSIX shell", "Python"]])
-    #expect(text == "Which language should the script use? POSIX shell, Python")
-  }
-
-  @Test func isAsyncFalseForABlockingPayload() {
-    let blocking: JSONValue = [
-      "kind": "user_question", "method": "item/tool/requestUserInput", "answerable": true,
-      "request": ["questions": [["id": "color", "question": "Which color?"]]],
-    ]
-    #expect(!AsyncQuestions.isAsync(blocking))
-    #expect(AsyncQuestions.questions(blocking).isEmpty)
   }
 }

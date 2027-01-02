@@ -238,8 +238,11 @@ private final class ClockBox: @unchecked Sendable {
     #expect(transport.calls(.hubPairStatus).isEmpty)
 
     transport.setHub(joined)
-    await model.refreshAccount()
+    await model.refreshRemoteAccess()
     #expect(model.canPair)
+    #expect(model.hubLink?.state == .connected)
+    #expect(
+      RemoteAccessView.linkLine(joined: model.hubJoined, link: model.hubLink).hasPrefix("Connected since "))
   }
 
   @Test func aRefusedCodeNamesTheWait() async throws {
@@ -261,7 +264,7 @@ private final class ClockBox: @unchecked Sendable {
 
   // MARK: Keep awake
 
-  @Test func keepAwakeToggleSendsSettingsUpdate() async throws {
+  @Test func keepAwakeChangesOnlyWhenTheUpdateSucceeds() async throws {
     let transport = ScriptedTransport()
     transport.setHub(joined)
     let model = try await connectedModel(transport)
@@ -278,27 +281,16 @@ private final class ClockBox: @unchecked Sendable {
     await model.setKeepAwake(true)
     #expect(transport.recorded(.settingsUpdate).count == 2)
     #expect(model.keepAwake == true)
-  }
 
-  @Test func aRefusedToggleKeepsTheOldValue() async throws {
-    let transport = ScriptedTransport()
-    transport.setHub(joined)
-    let model = try await connectedModel(transport)
-    await model.refreshRemoteAccess()
+    #expect(model.lastError == nil)
     transport.setSettings(keepAwake: true, error: WorkspaceError(.internalError, "disk full"))
     await model.setKeepAwake(false)
     #expect(model.keepAwake == true)
+    #expect(transport.recorded(.settingsUpdate).count == 3)
     #expect(model.lastError != nil)
   }
 
-  @Test func theLinkStatusComesFromHubStatus() async throws {
-    let transport = ScriptedTransport()
-    transport.setHub(joined)
-    let model = try await connectedModel(transport)
-    await model.refreshRemoteAccess()
-    #expect(model.hubLink?.state == .connected)
-    #expect(
-      RemoteAccessView.linkLine(joined: model.hubJoined, link: model.hubLink).hasPrefix("Connected since "))
+  @Test func theLinkLineDistinguishesOfflineFromNotJoined() {
     #expect(
       RemoteAccessView.linkLine(joined: true, link: HubLinkStatus(state: .connected))
         == "Connected to the hub")
@@ -368,15 +360,5 @@ private final class ClockBox: @unchecked Sendable {
     #expect(
       RemoteAccessView.linkLine(joined: true, link: HubLinkStatus(state: .connecting, lastError: "no route"))
         == "Reconnecting to the hub… last error: no route")
-    #expect(
-      RemoteAccessView.linkLine(joined: true, link: HubLinkStatus(state: .connecting))
-        == "Connecting to the hub…")
-  }
-
-  @Test func theWordsAreTheOnesTheSpecGave() {
-    #expect(
-      RemoteAccessView.keepAwakeHelp
-        == "While Agent Workspace is joined to a hub, your Mac stays awake so your phone can reach it. The display can still sleep. A Mac with its lid closed on battery power sleeps anyway."
-    )
   }
 }

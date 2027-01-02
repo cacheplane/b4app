@@ -122,15 +122,6 @@ private func kinds(_ messages: [RpcMessage]) -> [String] {
       versionTimeout: .seconds(60))
     #expect(result.status == .incompatible)
     #expect(result.error?.code == .incompatibleVersion)
-  }
-
-  /// The app needs Codex's async questions, which 0.178.0 offers in every mode: 0.166 is too old.
-  @Test func anOlderCodexIsIncompatible() async throws {
-    let result = await CodexInspector.inspect(
-      explicitPath: try fakeExecutable("codex", versionLine: "codex-cli 0.166.0"),
-      versionTimeout: .seconds(60))
-    #expect(result.status == .incompatible)
-    #expect(result.error?.code == .incompatibleVersion)
     #expect(result.message?.contains("older than the tested minimum 0.178.0") == true)
   }
 

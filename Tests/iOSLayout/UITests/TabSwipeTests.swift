@@ -13,8 +13,11 @@ final class TabSwipeTests: XCTestCase {
     if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": "tabs", "LAYOUT_NOTICE": "healthy"]
+    app.launchEnvironment["LAYOUT_TABS"] = [first.0, second.0, third.0].joined(separator: ",")
     if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
     app.launchQuietly()
+    XCTAssertTrue(app.descendants(matching: .any)["fixture.tabs-open"].firstMatch.appears(within: 60))
+    XCTAssertTrue(title(app, third).appears(within: 30))
     return app
   }
 
@@ -36,11 +39,6 @@ final class TabSwipeTests: XCTestCase {
     XCTAssertTrue(row.appears(within: 60), "The list shows \(thread.1)")
     row.tap()
     XCTAssertTrue(title(app, thread).appears(within: 30))
-  }
-
-  @MainActor private func back(_ app: XCUIApplication) {
-    tapBack(app)
-    XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 30), "Back returns to the list")
   }
 
   /// A horizontal drag across the middle of the thread, well away from the screen's edges. `left` is
@@ -89,12 +87,6 @@ final class TabSwipeTests: XCTestCase {
   /// rather than going back; on the first tab a swipe right on the message capsule is the system's Back.
   @MainActor func testEdgeAndCapsuleSwipesRight() {
     let app = launch()
-    open(app, first)
-    back(app)
-    open(app, second)
-    back(app)
-    open(app, third)
-
     // Slowly, as Back is swiped elsewhere: a slow drag is one that would finish the system's Back.
     let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.4)).withOffset(
       CGVector(dx: 2, dy: 0))
@@ -132,15 +124,9 @@ final class TabSwipeTests: XCTestCase {
     ).firstMatch
   }
 
-  /// Opens three tabs, swipes through them to the list, then checks the code block and the capsule;
+  /// Swipes through three open tabs to the list, then checks the code block and the capsule;
   /// ends on the third tab.
   @MainActor private func journey(_ app: XCUIApplication, prefix: String) {
-    open(app, first)
-    back(app)
-    open(app, second)
-    back(app)
-    open(app, third)
-
     // The last tab has no right neighbour.
     swipe(app, left: true)
     stays(app, third, "A swipe left on the last tab stays on it")

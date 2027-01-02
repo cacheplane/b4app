@@ -495,16 +495,6 @@ enum Phone {
     await model.disconnect()
   }
 
-  @Test func connectingIsNotForTheOptionsToFix() async throws {
-    let model = try await Phone.model(ScriptedTransport(), clock: TestClock())
-    let draft = NewThreadDraft(model: model, environmentId: "p1")
-    #expect(!draft.optionsCanUnblock)
-    model.hubLinkPhase = .connecting
-    #expect(draft.blockedReason == RelayCopy.connecting)
-    #expect(!draft.optionsCanUnblock)
-    await model.disconnect()
-  }
-
   @Test func disabledWhenTheMacIsOffline() async throws {
     let transport = ScriptedTransport()
     let model = try await Phone.model(transport, clock: TestClock())

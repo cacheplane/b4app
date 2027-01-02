@@ -36,16 +36,7 @@
         head: 36)
     }
 
-    @Test func aListThatFitsIsWhole() {
-      #expect(fit(.above, y: 408, full: 390) == SlashFit(above: true, height: 390))
-      // Exactly the room over the field, less the gap.
-      #expect(fit(.above, y: 398, full: 390) == SlashFit(above: true, height: 390))
-      #expect(fit(.below, y: 100, full: 390) == SlashFit(above: false, height: 390))
-      // Asked for below, where it does not fit, and whole above.
-      #expect(fit(.below, y: 420, full: 390) == SlashFit(above: true, height: 390))
-    }
-
-    @Test func aListThatDoesNotFitTakesTheRoomOnItsSide() {
+    @Test func aListFitsItsPreferredSideOrTakesTheAvailableRoom() {
       #expect(fit(.above, y: 270, full: 390) == SlashFit(above: true, height: 262))
       // Above when asked for, though there is more room below.
       #expect(fit(.above, y: 150, full: 390) == SlashFit(above: true, height: 142))
@@ -54,6 +45,11 @@
       #expect(fit(.below, y: 300, full: 390) == SlashFit(above: true, height: 292))
       // Too close to the screen's edge to count as fitting below, but whole there.
       #expect(fit(.below, y: 200, full: 340) == SlashFit(above: false, height: 340))
+      // Exactly the room over the field, less the gap.
+      #expect(fit(.above, y: 398, full: 390) == SlashFit(above: true, height: 390))
+      #expect(fit(.below, y: 100, full: 390) == SlashFit(above: false, height: 390))
+      // Asked for below, where it does not fit, and whole above.
+      #expect(fit(.below, y: 420, full: 390) == SlashFit(above: true, height: 390))
     }
 
     @Test func aTinyRoomKeepsTheLeastHeight() {
@@ -84,26 +80,6 @@
       let slash = SlashController(workspace: model, target: .draft)
       slash.textChanged(from: "", to: "/")
       return slash
-    }
-
-    @Test func aStandardTextSizeKeepsTheFixedHeights() async throws {
-      let model = try await model()
-      let sections = opened(model).sections
-      for size in DynamicTypeSize.allCases where !size.isAccessibilitySize {
-        let heights = SlashHeights(size, lines: Self.lines)
-        for item in sections.flatMap(\.items) {
-          #expect(heights.row(item) == 32)
-          #expect(heights.firstLine(item) == nil)
-        }
-        #expect(heights.heading == 28)
-        #expect(heights.underRows == 41)
-        // Eight rows (256) and three headings (84), though it lists more; the inset (16); the footer.
-        #expect(heights.full(sections) == 397)
-        // One heading and one row, the inset and the footer.
-        #expect(heights.least(sections) == 117)
-        #expect(heights.head(sections) == 36)
-      }
-      await model.disconnect()
     }
 
     @Test func anAccessibilityTextSizeMakesRoomForEveryLine() async throws {

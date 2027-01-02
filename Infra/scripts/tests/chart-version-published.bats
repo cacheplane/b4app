@@ -55,14 +55,11 @@ STUB
   logged 'curl https://ghcr.io/v2/cacheplane/charts/b4hub/manifests/0.1.1'
 }
 
-@test "404 with NAME_UNKNOWN means not published" {
+@test "404 with an unknown name or manifest means not published" {
   export STUB_MANIFEST_CODE=404 STUB_MANIFEST_BODY='{"errors":[{"code":"NAME_UNKNOWN","message":"repository name not known to registry"}]}'
   run "$script" ghcr.io/cacheplane/charts/b4hub 0.1.1
   [ "$status" -eq 10 ]
   output_has "does not exist yet"
-}
-
-@test "404 with MANIFEST_UNKNOWN means not published" {
   export STUB_MANIFEST_CODE=404 STUB_MANIFEST_BODY='{"errors":[{"code":"MANIFEST_UNKNOWN"}]}'
   run "$script" ghcr.io/cacheplane/charts/b4hub 0.1.1
   [ "$status" -eq 10 ]

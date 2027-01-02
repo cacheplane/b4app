@@ -34,15 +34,12 @@ private func snapshot(
     #expect(reading.planType == "pro")
     #expect(reading.blocked == false)
     #expect(reading.observedAt == observed)
-  }
-
-  @Test func placesWindowsByDuration() throws {
     let swapped = snapshot(
       primary: ["usedPercent": 31, "windowDurationMins": 10080],
       secondary: ["usedPercent": 62, "windowDurationMins": 300])
-    let reading = try #require(CodexUsage.reading(from: swapped, observedAt: observed))
-    #expect(reading.fiveHour?.usedPercent == 62)
-    #expect(reading.weekly?.usedPercent == 31)
+    let reversed = try #require(CodexUsage.reading(from: swapped, observedAt: observed))
+    #expect(reversed.fiveHour?.usedPercent == 62)
+    #expect(reversed.weekly?.usedPercent == 31)
   }
 
   @Test func blockedWhenOrdinaryUsageIsNotAllowedOrALimitIsReached() throws {

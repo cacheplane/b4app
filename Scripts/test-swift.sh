@@ -30,6 +30,8 @@ movement='^WorkspaceUITests\.(CalloutEdgeWindowTests|LayerMotionTests|NewThreadH
 deadlines='^WorkspaceSyncTests\.PhonePreviewStatusTests/|^WorkspaceUITests\.(PhoneListViewsTests/|TranscriptScrollTests/(openingAStepLeavesItsRowWhereItWas|reachingTheTopAsksForOneOlderPageAndKeepsTheReadersPlace))'
 # Both version probes must fire a 200 ms timer before a five-second fake CLI exits.
 deadlines+='|^(ClaudeAdapterTests\.ClaudeInspectorTests|CodexAdapterTests\.CodexInspectorTests)/aVersionThatDoesNotAnswerIsNotIncompatible\('
+# A relay waiting for the test to reply on a manual clock must get a turn before its real deadline.
+deadlines+='|^WorkspaceMirrorTests\.MirrorRelayTests/'
 database='^(WorkspaceStorageTests|CoordinatorTests)\.'
 already_run="$database|$discovery|$motion|$movement|$deadlines"
 

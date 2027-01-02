@@ -1230,46 +1230,6 @@ private func drain() async {
     await model.disconnect()
   }
 
-  @Test func aRefusedLaterAnswerStaysOnItsPrompt() async throws {
-    let transport = ScriptedTransport()
-    let model = try await paused(transport, for: [maple, oak])
-    await press(maple, model, transport, try drafted(maple))
-    await press(oak, model, transport, refusal)
-    #expect(try content(model).requestId == oak.id)
-    #expect(words(oak, model) == "The agent is not running.")
-    #expect(words(maple, model) == nil)
-    #expect(isLive(oak, model))
-    await model.disconnect()
-  }
-
-  /// The next prompt is a new ask: the second a change holds the answers starts again, so a second quick
-  /// tap answers nothing, on the card as it was or as it is.
-  @Test func theNextPromptIsHeldLikeAnyNewAsk() async throws {
-    let transport = ScriptedTransport()
-    let model = try await paused(transport, for: [maple, oak])
-    func motion() -> SidebarList.Motion {
-      let items = model.sidebarLayout(filter: nil, collapsed: []).items
-      let contents = SidebarList.contents(model: model, items: items)
-      return SidebarList.motion(
-        items, contents: contents, refusals: SidebarList.refusals(model: model, contents: contents))
-    }
-    var hold = AnswerHold()
-    let start = Date(timeIntervalSince1970: 0)
-    hold.note(motion(), now: start)
-    #expect(!hold.holds(now: start + 5))
-
-    await press(maple, model, transport, try drafted(maple))
-    // Before the list is drawn again the thumb is still over the first prompt's button.
-    await model.answerFromList(deny(maple))
-    #expect(try content(model).requestId == oak.id)
-    hold.note(motion(), now: start + 5)
-    #expect(hold.holds(now: start + 5.99))
-    #expect(SidebarCard.disables(deny(oak), model: model, held: hold.holds(now: start + 5.5)))
-    #expect(!hold.holds(now: start + 6))
-    #expect(transport.recorded(.requestRespond).count == 1)
-    await model.disconnect()
-  }
-
   /// The drafted prompt's row goes, with or without the others: what is left is what the thread asks.
   @Test func theDraftedPromptsRowGoes() async throws {
     for left in [[oak], [elm]] {

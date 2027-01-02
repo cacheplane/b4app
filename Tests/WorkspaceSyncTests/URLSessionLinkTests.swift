@@ -54,10 +54,10 @@ struct URLSessionLinkTests {
     #expect(socket.responseCookies.isEmpty)
   }
 
-  @Test func aRelocatedUpgradeIsRefusedWithItsStatus() async throws {
-    let server = try await LoopbackHub.start(.refuse(409))
+  @Test(arguments: [401, 409]) func aRefusedUpgradeRetainsItsStatus(status: Int) async throws {
+    let server = try await LoopbackHub.start(.refuse(status))
     defer { server.stop() }
-    await #expect(throws: HubLinkError.refused(status: 409)) {
+    await #expect(throws: HubLinkError.refused(status: status)) {
       _ = try await URLSessionHubLinkConnection().open(url: server.url, token: "t", protocolVersion: 1)
     }
   }
@@ -106,14 +106,6 @@ struct URLSessionLinkTests {
     let socket = try await URLSessionHubLinkConnection().open(url: server.url, token: "t", protocolVersion: 1)
     _ = try await socket.receive()  // hello
     await #expect(throws: HubLinkError.closed(code: 4001)) { try await socket.receive() }
-  }
-
-  @Test func anUnauthorizedUpgradeIsRefusedWithItsStatus() async throws {
-    let server = try await LoopbackHub.start(.refuse(401))
-    defer { server.stop() }
-    await #expect(throws: HubLinkError.refused(status: 401)) {
-      _ = try await URLSessionHubLinkConnection().open(url: server.url, token: "bad", protocolVersion: 1)
-    }
   }
 
   /// A 429 arrives as `rateLimited`, carrying its `Retry-After` (the loopback hub says 2 seconds, as the

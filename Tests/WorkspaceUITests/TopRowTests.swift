@@ -49,10 +49,6 @@ import Testing
     #expect(TopRow.trailing(rightShown: false, toggle: 44) == 68)
   }
 
-  @Test func theSearchIsNeverNarrowerThanNothing() {
-    #expect(TopRow.searchWidth(middle: 100, leading: 160, trailing: 16) == 0)
-  }
-
   @Test func theSearchNeverOverlapsAButtonAtAnyLayout() {
     let sides = [false, true]
     for window in stride(from: WindowColumns.minimumWindow.width, through: 2000, by: 1) {
@@ -73,5 +69,6 @@ import Testing
         }
       }
     }
+    #expect(TopRow.searchWidth(middle: 100, leading: 160, trailing: 16) == 0)
   }
 }

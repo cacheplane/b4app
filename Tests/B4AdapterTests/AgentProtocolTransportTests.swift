@@ -940,7 +940,7 @@ import WorkspacePlatform
     }
   }
 
-  @Test func webSocketPendingReceiveCancellationSettlesWithoutExplicitClose() async throws {
+  @Test func cancellingBeforeOrDuringReceiveSettlesWithoutClosingTheSocket() async throws {
     try await withProtocolPeer { peer in
       let client = try AgentProtocolClient(
         baseURL: peer.baseURL, authentication: .none, decodingPolicy: .generic)
@@ -955,43 +955,27 @@ import WorkspacePlatform
       #expect(!(await waitForSocketOperation(timeout: .milliseconds(100)) { await controlState.finished }))
       try await closeAndJoin(control, operation: controlReader, state: controlState)
 
-      let socket = try await client.connect(threadID: "pending-cancel")
-      let state = SocketOperationState()
-      let gate = SocketOperationGate()
-      let reader = socketReader(socket, gate: gate, state: state)
-      #expect(await waitForSocketOperation { await gate.waiting })
-      await gate.open()
-      #expect(await waitForSocketOperation { await state.started })
-      #expect(!(await waitForSocketOperation(timeout: .milliseconds(100)) { await state.finished }))
-      reader.cancel()
-      let settledBeforeClose = await waitForSocketOperation(timeout: .milliseconds(500)) {
-        await state.finished
+      for cancelBeforeReceive in [true, false] {
+        let socket = try await client.connect(
+          threadID: cancelBeforeReceive ? "pre-cancelled-read" : "pending-cancel")
+        let state = SocketOperationState()
+        let gate = SocketOperationGate()
+        let reader = socketReader(socket, gate: gate, state: state)
+        #expect(await waitForSocketOperation { await gate.waiting })
+        if cancelBeforeReceive { reader.cancel() }
+        await gate.open()
+        #expect(await waitForSocketOperation { await state.started })
+        if !cancelBeforeReceive {
+          #expect(!(await waitForSocketOperation(timeout: .milliseconds(100)) { await state.finished }))
+          reader.cancel()
+        }
+        let settledBeforeClose = await waitForSocketOperation(timeout: .milliseconds(500)) {
+          await state.finished
+        }
+        #expect(settledBeforeClose)
+        try await closeAndJoin(socket, operation: reader, state: state)
+        #expect(await state.failure != nil)
       }
-      #expect(settledBeforeClose)
-      try await closeAndJoin(socket, operation: reader, state: state)
-      #expect(await state.failure != nil)
-      #expect(try await peer.records().allSatisfy { $0["webSocketCommand"] == nil })
-    }
-  }
-
-  @Test func webSocketPreCanceledReceiveDoesNotRegisterPendingRead() async throws {
-    try await withProtocolPeer { peer in
-      let client = try AgentProtocolClient(
-        baseURL: peer.baseURL, authentication: .none, decodingPolicy: .generic)
-      let socket = try await client.connect(threadID: "pre-cancelled-read")
-      let state = SocketOperationState()
-      let gate = SocketOperationGate()
-      let reader = socketReader(socket, gate: gate, state: state)
-      #expect(await waitForSocketOperation { await gate.waiting })
-      reader.cancel()  // The gate guarantees cancellation precedes the call to receive().
-      await gate.open()
-      #expect(await waitForSocketOperation { await state.started })
-      let settledBeforeClose = await waitForSocketOperation(timeout: .milliseconds(500)) {
-        await state.finished
-      }
-      #expect(settledBeforeClose)
-      try await closeAndJoin(socket, operation: reader, state: state)
-      #expect(await state.failure != nil)
       #expect(try await peer.records().allSatisfy { $0["webSocketCommand"] == nil })
     }
   }

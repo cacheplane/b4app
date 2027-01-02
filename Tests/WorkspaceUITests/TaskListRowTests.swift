@@ -59,6 +59,10 @@ import WorkspaceProtocol
     #expect(ids(result) == ["u1", "steps-t1", "p1"])
     #expect(try #require(line(result)).counted == 1)
     #expect(marks(in: result) == [.done, .running])
+    let running = turn(.running, nil)
+    #expect(
+      ids(dense([user("u1"), list([.pending]), message("m1")], running)) == ["u1", "steps-t1", "p1", "m1"])
+    #expect(DenseTranscript.title(of: list([.pending])) == "Plan")
   }
 
   @Test func anEndedTurnFoldsItsList() throws {
@@ -70,26 +74,12 @@ import WorkspaceProtocol
     #expect(ids(dense(items, turn(), open: ["t1"])) == ["u1", "steps-t1", "k1", "p1", "m1"])
   }
 
-  /// A running turn always has its line, whatever its list says: the list follows it.
-  @Test func aRunningTurnsListFollowsItsLine() {
-    let running = turn(.running, nil)
-    #expect(ids(dense([user("u1"), list([.inProgress, .pending])], running)) == ["u1", "steps-t1", "p1"])
-    #expect(ids(dense([user("u1"), list([.pending, .pending])], running)) == ["u1", "steps-t1", "p1"])
-    #expect(
-      ids(dense([user("u1"), list([.completed, .completed])], running)) == ["u1", "steps-t1", "p1"])
-    #expect(
-      ids(dense([user("u1"), list([.pending]), message("m1")], running)) == ["u1", "steps-t1", "p1", "m1"])
-  }
-
-  @Test func aListIsNotACountedStep() {
-    #expect(!DenseTranscript.isCountedStep(list([.pending])))
-    #expect(DenseTranscript.title(of: list([.pending])) == "Plan")
-  }
-
   @Test func anEmptyListIsNotDrawn() {
     let items = [user("u1"), list([]), message("m1")]
     #expect(ids(dense(items, turn(), open: ["t1"])) == ["u1", "m1"])
     #expect(ids(dense([user("u1"), list([])], turn(.running, nil))) == ["u1", "steps-t1"])
+    #expect(TaskListDisplay(item: list([])) == nil)
+    #expect(TaskListDisplay(item: command("k1")) == nil)
   }
 
   @Test(arguments: [TurnOutcome.completed, .cancelled, .failed])
@@ -99,13 +89,9 @@ import WorkspaceProtocol
     #expect(marks(in: dense(items, ended, open: ["t1"])) == [.done, .unfinished, .pending])
   }
 
-  @Test func aStepInProgressWhileReconcilingIsUnknown() {
+  @Test func anInProgressStepBecomesUnknownWhileReconciling() {
     let items = [user("u1"), list([.inProgress])]
     #expect(marks(in: dense(items, turn(.reconciling, nil), open: ["t1"])) == [.unknown])
-  }
-
-  @Test func aRunningTurnLeavesAStepInProgress() {
-    let items = [user("u1"), list([.inProgress])]
     #expect(marks(in: dense(items, turn(.running, nil), open: ["t1"])) == [.running])
   }
 
@@ -123,15 +109,5 @@ import WorkspaceProtocol
       display.steps.map(\.accessibilityLabel) == [
         "Step 1, done", "Step 2, done", "Step 3, in progress", "Step 4, not started",
       ])
-  }
-
-  @Test func settledStepsSayTheyAreUnfinishedOrUnknown() {
-    #expect(TaskStepMark.unfinished.spoken == "unfinished")
-    #expect(TaskStepMark.unknown.spoken == "unknown")
-  }
-
-  @Test func nothingIsDrawnForAnEmptyListOrAnotherItem() {
-    #expect(TaskListDisplay(item: list([])) == nil)
-    #expect(TaskListDisplay(item: command("k1")) == nil)
   }
 }

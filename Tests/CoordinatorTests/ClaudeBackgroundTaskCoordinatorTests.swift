@@ -35,7 +35,7 @@ import WorkspaceProtocol
     #expect(opens.allSatisfy { $0 == 0 })
     #expect(await rig.openWorkSeries(first.id).isEmpty)
     // The row is still running, and the thread reads finished, not working.
-    let thread = try #require(try await rig.h.read(rig.thread).thread)
+    let thread = try await rig.h.read(rig.thread).thread
     #expect(thread.activity?.openWork == 0)
     #expect(thread.activity?.runningTasks == 1)
     #expect(Attention.state(of: thread) == .finished)
@@ -94,30 +94,25 @@ import WorkspaceProtocol
   // A restart-needing send: a process that ignores the allow flag cannot switch into bypass live.
   private let ignoring = ["FAKE_CLAUDE_IGNORE_ALLOW_FLAG": "1"]
 
-  @Test func aRestartRefusalNamesTheRunningTasks() async throws {
+  @Test(arguments: [false, true]) func aRestartRefusalNamesTheRunningTasks(hasTask: Bool) async throws {
     let rig = try await Rig.start(environment: ignoring)
-    let first = try await rig.send("replay background-shell-wake.jsonl pause 19")
+    let first = try await rig.send(hasTask ? "replay background-shell-wake.jsonl pause 19" : "hello there")
     try await rig.finished(first)
-    try await eventually("the task row") { try await tasks(rig).first?.status == "running" }
+    if hasTask {
+      try await eventually("the task row") { try await tasks(rig).first?.status == "running" }
+    }
     let turnsBefore = try await rig.turns().count
     try await rig.setPermission("bypassPermissions")
     let refused = await #expect(throws: WorkspaceError.self) { _ = try await rig.send("again") }
     #expect(refused?.details?["reason"]?.stringValue == "restart_required")
-    #expect(refused?.details?["backgroundTasks"] == ["sleep 8; echo done"])
-    #expect(refused?.details?["commands"]?.numberValue == 1)
-    #expect(refused?.details?["openWork"]?.numberValue == 1)
+    if hasTask {
+      #expect(refused?.details?["backgroundTasks"] == ["sleep 8; echo done"])
+      #expect(refused?.details?["commands"]?.numberValue == 1)
+      #expect(refused?.details?["openWork"]?.numberValue == 1)
+    } else {
+      #expect(refused?.details?["backgroundTasks"] == [])
+    }
     #expect(try await rig.turns().count == turnsBefore)
-    await rig.h.stop()
-  }
-
-  @Test func aRestartRefusalWithNoTasksCarriesAnEmptyList() async throws {
-    let rig = try await Rig.start(environment: ignoring)
-    let first = try await rig.send("hello there")
-    try await rig.finished(first)
-    try await rig.setPermission("bypassPermissions")
-    let refused = await #expect(throws: WorkspaceError.self) { _ = try await rig.send("again") }
-    #expect(refused?.details?["reason"]?.stringValue == "restart_required")
-    #expect(refused?.details?["backgroundTasks"] == [])
     await rig.h.stop()
   }
 

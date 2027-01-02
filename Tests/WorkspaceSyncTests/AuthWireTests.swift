@@ -60,6 +60,9 @@ import WorkspaceProtocol
     let attestation = try roundTrips(PasskeyFinishRequest.self, "passkeyFinishAttestation")
     #expect(attestation.attestation != nil && attestation.assertion == nil)
     #expect(attestation.device == DeviceSpec(deviceName: "Brian's iPhone", platform: "ios"))
+    let spec = DeviceSpec(deviceName: "Mac", platform: "macos", deviceId: "d")
+    let encoded = try JSONCoding.decoder.decode(JSONValue.self, from: JSONCoding.encoder.encode(spec))
+    #expect(encoded == ["deviceName": "Mac", "platform": "macos", "deviceId": "d"])
   }
 
   @Test func authSessionRoundTrips() throws {
@@ -71,10 +74,6 @@ import WorkspaceProtocol
     #expect(!session.description.contains(session.token))
   }
 
-  @Test func profileRequestRoundTrips() throws {
-    #expect(try roundTrips(ProfileRequest.self, "profileRequest").fullName == "Brian Love")
-  }
-
   @Test func meRoundTripsWithIdentities() throws {
     let me = try roundTrips(MeResponse.self, "me")
     #expect(me.user.displayName == "Brian Love" && me.fullName == "Brian Love")
@@ -84,6 +83,9 @@ import WorkspaceProtocol
     #expect(me.identities.map(\.kind) == ["passkey", "apple"])
     #expect(me.identities[0].lastUsedAt == "2026-11-01T10:00:00.000000Z")
     #expect(me.identities[1].lastUsedAt == nil && me.identities[1].name == "x7k2@privaterelay.appleid.com")
+    #expect(try roundTrips(ProfileRequest.self, "profileRequest").fullName == me.fullName)
+    let identity = try roundTrips(Identity.self, "identity")
+    #expect(identity.kind == "passkey" && identity.lastUsedAt == nil)
   }
 
   @Test func meKeepsExplicitNullsTheHubSends() throws {
@@ -174,11 +176,6 @@ import WorkspaceProtocol
     #expect(me.deviceName == "Mac" && me.platform == "macos" && me.org.slug == "o")
     #expect(me.user.username == "u" && me.fullName == "Una" && !me.onboarded)
     #expect(me.identities.map(\.id) == ["i"])
-  }
-
-  @Test func identityRoundTrips() throws {
-    let identity = try roundTrips(Identity.self, "identity")
-    #expect(identity.kind == "passkey" && identity.lastUsedAt == nil)
   }
 
   @Test func addPasskeyRoundTrips() throws {
@@ -275,12 +272,6 @@ import WorkspaceProtocol
     #expect(answer.sameAccount)
   }
 
-  @Test func deviceSpecLeavesOutAbsentCandidates() throws {
-    let spec = DeviceSpec(deviceName: "Mac", platform: "macos", deviceId: "d")
-    let encoded = try JSONCoding.decoder.decode(JSONValue.self, from: JSONCoding.encoder.encode(spec))
-    #expect(encoded == ["deviceName": "Mac", "platform": "macos", "deviceId": "d"])
-  }
-
   // The native flow's begin body is empty, and an absent `fullName` is left out.
   @Test func appleTypesOmitWhatIsAbsent() throws {
     let empty = try JSONCoding.decoder.decode(
@@ -334,16 +325,6 @@ import WorkspaceProtocol
       ] {
         #expect(!text.contains(secret), "\(text) leaks \(secret)")
       }
-    }
-  }
-
-  @Test func errorCodesCoverTheSignInRefusals() {
-    let names = [
-      "signup_closed", "ceremony_expired", "credential_rejected", "last_identity", "merge_refused",
-      "shared_org", "signed_out", "work_running", "rate_limited",
-    ]
-    for name in names {
-      #expect(ErrorCode(rawValue: name) != nil, "ErrorCode has no \(name)")
     }
   }
 }

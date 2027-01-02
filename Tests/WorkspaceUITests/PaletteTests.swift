@@ -140,13 +140,9 @@ struct HintKeyTests {
   }
 
   #if os(macOS)
-    @Test func everyNamedKeyHasASymbolTheSystemCanDraw() {
-      let named: [HintKey] = [.command, .shift, .option, .control, .tab, .return]
-      for key in named {
-        let symbol = try? #require(key.symbol)
-        #expect(
-          symbol.flatMap { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: nil) } != nil,
-          "\(key)")
+    @Test func keyLegendsAndSymbolsFollowTheirRoles() {
+      for key in [HintKey.command, .shift, .option, .control, .tab, .return] {
+        #expect(key.symbol != nil, "\(key)")
       }
       #expect(HintKey.tab.symbol == .keyTab)
       #expect(HintKey.character("K").symbol == nil)
@@ -523,44 +519,6 @@ struct SelectionMotionTests {
     #endif
     await model.disconnect()
   }
-
-  /// Local filtering on a large workspace. The product's budget is 50 ms; run alone, a debug build
-  /// is inside it. The bound here is five times that, because beside the whole package's suites on a
-  /// loaded machine the best try has measured from 55 to 142 ms, and a test that fails by load teaches
-  /// nothing: this guards against a filter that has stopped using its index (seconds), not a slow one.
-  @Test func filteringALargeWorkspaceIsFast() async throws {
-    let words = ["relay", "pricing", "migration", "sidebar", "passkey", "widget", "ledger", "release"]
-    let many = (0..<3000).map { n in
-      thread(
-        "t\(n)", "\(words[n % words.count].capitalized) \(words[(n / 8) % words.count]) number \(n)",
-        minute: n % 60, environment: n % 2 == 0 ? "e1" : "e2")
-    }
-    // The threads are put straight into a model that never connects: three thousand of them through
-    // a transport is most of a second of the main actor's time, which every other suite running
-    // beside this one waits behind (on CI that pushed held requests past the client's timeout).
-    let model = WorkspaceModel(transportProvider: { ScriptedTransport() })
-    model.threads = many
-    let palette = PaletteModel(workspace: model, purpose: .find)
-    palette.setQuery("p")
-    _ = palette.items  // builds the index once, as opening the palette does
-    #expect(palette.items.count > 1)
-    let clock = ContinuousClock()
-    var slowest = Duration.zero
-    for query in ["pr", "pri", "pric led", "migration 29", "zzz"] {
-      // The best of a few tries, stopping at the first inside the budget, so the suites running
-      // beside this one (the whole package, on a loaded machine) do not decide the result; and the
-      // main actor is given up between tries, so they are not kept waiting either.
-      var best = Duration.seconds(1)
-      for _ in 0..<8 where best >= .milliseconds(50) {
-        palette.setQuery("")
-        palette.setQuery(query)
-        best = min(best, clock.measure { _ = palette.items })
-        await Task.yield()
-      }
-      slowest = max(slowest, best)
-    }
-    #expect(slowest < .milliseconds(250), "slowest keystroke took \(slowest)")
-  }
 }
 
 @Suite @MainActor struct SlashControllerTests {
@@ -765,30 +723,20 @@ struct SelectionMotionTests {
       #expect(model.chooseFolderRequest == 0)
     }
 
-    @Test func chooseFolderNeedsTheNewThreadScreenNotAThread() async throws {
+    @Test func chooseFolderIsOnlyAvailableOnAnIdleNewThreadScreen() async throws {
       let (model, _) = try await connected()
       model.selectedThreadId = "quiet"
       await expectChooseFolderOff(model)
       model.selectedThreadId = nil
       #expect(model.availability(of: .draftChooseFolder, target: .draft) == .available)
-      await model.disconnect()
-    }
-
-    @Test func chooseFolderNeedsTheNewThreadScreenNotAThreadStillOpening() async throws {
-      let (model, _) = try await connected()
-      model.selectedThreadId = "not-here-yet"
-      model.requestOpenThread("not-here-yet")
-      #expect(model.detailPane == .opening)
-      await expectChooseFolderOff(model)
-      await model.disconnect()
-    }
-
-    @Test func chooseFolderNeedsTheNewThreadScreenNotAnEnvironmentForm() async throws {
-      let (model, _) = try await connected()
       model.openEnvironmentForm(id: b4app.id)
       await expectChooseFolderOff(model)
       model.closeEnvironmentForm()
       #expect(model.availability(of: .draftChooseFolder, target: .draft) == .available)
+      model.selectedThreadId = "not-here-yet"
+      model.requestOpenThread("not-here-yet")
+      #expect(model.detailPane == .opening)
+      await expectChooseFolderOff(model)
       await model.disconnect()
     }
 

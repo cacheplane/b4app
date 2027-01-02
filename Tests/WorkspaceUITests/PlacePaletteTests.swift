@@ -26,6 +26,7 @@ import WorkspaceProtocol
   @Test func eachEnvironmentIsARowAndSeveralFoldersAreIndentedUnderIt() {
     let rows = PlacePalette.rows(Self.all, filter: "", place: .noFolder)
     #expect(rows.map(\.title) == ["b4app", "infra", "infra", "infra-modules"])
+    #expect(rows.map(\.environmentName) == ["b4app", "infra", "infra", "infra"])
     #expect(rows.map(\.indented) == [false, false, true, true])
     // An environment's own row starts in its first folder and shows that folder's path.
     #expect(rows[1].folder == "/Users/me/repos/infra")
@@ -104,13 +105,6 @@ import WorkspaceProtocol
     #expect(PlacePalette.highlight(3, keeping: modules.id, in: fewer) == 0)
     #expect(PlacePalette.highlight(1, keeping: nil, in: after) == 1)
     #expect(PlacePalette.highlight(2, keeping: modules.id, in: []) == 0)
-  }
-
-  /// A folder's row says which environment it is in, for a reader who cannot see the indent.
-  @Test func folderRowsNameTheirEnvironment() {
-    let rows = PlacePalette.rows(Self.all, filter: "", place: .noFolder)
-    #expect(rows.map(\.environmentName) == ["b4app", "infra", "infra", "infra"])
-    #expect(rows.map(\.indented) == [false, false, true, true])
   }
 
   /// With nothing to list, the line says why: no environments at all, or none that match.

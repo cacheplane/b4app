@@ -97,6 +97,20 @@ name_skipped() {
   python3 Scripts/ios_layout_results.py "$1" || true
 }
 
+# On a full parallel build the app Mac can take about 23 minutes of the layout
+# suite. Select and exclude the same classes so new classes run by default.
+case "${B4APP_LAYOUT_PART:-all}" in
+  all) ;;
+  apps|rest)
+    flag=-only-testing
+    if [ "$B4APP_LAYOUT_PART" = rest ]; then flag=-skip-testing; fi
+    for suite in BackgroundPageTests BannerLayoutTests DeviceLayoutTests GlassComposerTests TabSwipeTests; do
+      set -- "$flag:WorkspaceLayoutTests/$suite" "$@"
+    done
+    ;;
+  *) echo "Unknown layout part: $B4APP_LAYOUT_PART" >&2; exit 1 ;;
+esac
+
 results=${B4APP_LAYOUT_RESULTS:-"$PWD/.build/iOSLayout/Results-$(date -u +%Y%m%dT%H%M%S).xcresult"}
 if xcodebuild "$action" -quiet -project .build/iOSLayout/WorkspaceLayout.xcodeproj -scheme WorkspaceLayout \
   -destination "$destination" -parallel-testing-enabled NO \

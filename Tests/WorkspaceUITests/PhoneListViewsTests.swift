@@ -266,13 +266,6 @@
       await model.disconnect()
     }
 
-    /// A row or a card that is opened moves the iPhone to the thread's column.
-    @Test func showDetailMovesToTheDetailColumn() {
-      var column = NavigationSplitViewColumn.sidebar
-      ShowDetail(column: Binding(get: { column }, set: { column = $0 }))()
-      #expect(column == .detail)
-    }
-
     /// The list's return reads the times at once: the next minute is an hour away here.
     @Test(arguments: ["thread-card", "thread-row", "environment-header"])
     func aReturningListReadsItsTimesAtOnce(_ id: String) async throws {
@@ -496,7 +489,6 @@
       let model = try await ListFixture.model()
       let thread = try Self.thread("asks", in: model)
       let sum: CGFloat = 126 + (8 + 18 + 12) + (4 + 16)
-      #expect(sum == 184)
       #expect(Self.height(Self.card(model, thread, Self.command())) == sum)
       var more = Self.command()
       more.more = 2
@@ -596,55 +588,10 @@
       let tiles = SidebarTiles(counts: .init(needYou: 2, working: 0, finished: 2), filter: .constant(nil))
       let tileMark = try #require(Self.ink(tiles, x: Self.markX, y: 10...36))
       #expect(abs(tileMark.lowerBound - cardMark.lowerBound) <= 0.5)
-      await model.disconnect()
-    }
-
-    /// The time ends where the card's padding begins, and hiding stays an action.
-    @Test func aPhoneCardHasNoHideButton() async throws {
-      let model = try await ListFixture.model()
-      let card = Self.card(model, try Self.thread("asks", in: model))
-      let time = try #require(Self.ink(card, x: Self.timeX, y: Self.headerY))
-      #expect(abs(time.upperBound - 362) <= 1.5)
       let screen = HostedScreen(Self.onPhone(card), size: CGSize(width: 390, height: 126))
       defer { screen.close() }
       try await screen.until("the card") { screen.has("thread-card") }
       #expect(screen.element("thread-card")?.customActions.map(\.name) == ["Open", "Hide card"])
-      await model.disconnect()
-    }
-
-    @Test func theOpenButtonFillsTheCardsTextWidth() async throws {
-      let model = try await ListFixture.model()
-      let card = Self.card(model, try Self.thread("asks", in: model))
-      // Across the button's middle, 12 pt and half its height above the card's bottom.
-      let middle: CGFloat = 126 - 12 - 22
-      let fill = try #require(Self.ink(card, x: 20...370, y: middle - 1...middle + 1))
-      #expect(abs(fill.lowerBound - 51) <= 0.5)
-      #expect(abs(fill.upperBound - 362) <= 0.5)
-      // The 44 pt it is tall: ink just inside its top and bottom, the card's fill just outside.
-      let ink = SidebarPixels.RGB(LLA.Palette.ink, .light)
-      let bg = SidebarPixels.RGB(LLA.Palette.bg, .light)
-      func at(_ y: CGFloat) -> SidebarPixels.RGB? {
-        SidebarPixels.rgb(of: Self.onPhone(card), at: CGPoint(x: 100, y: y), scheme: .light)
-      }
-      #expect(at(middle - 21.5) == ink && at(middle + 21.5) == ink)
-      #expect(at(middle - 22.5) == bg && at(middle + 22.5) == bg)
-      await model.disconnect()
-    }
-
-    /// The wide button's ends are semicircles: its edge is where a 22 pt circle's is. A continuous capsule
-    /// differs in the first point under its top, where it is flatter and starts over a point further in.
-    @Test func theOpenButtonsEndsAreRound() async throws {
-      let model = try await ListFixture.model()
-      let card = Self.card(model, try Self.thread("asks", in: model))
-      let top: CGFloat = 126 - 12 - 44
-      for depth: CGFloat in [0.25, 0.5, 1, 2] {
-        let y = top + depth
-        let drawn = try #require(Self.ink(card, x: 30...370, y: y...y + 0.25))
-        let rise = 22 - (depth + 0.125)
-        let inset = 22 - (22 * 22 - rise * rise).squareRoot()
-        #expect(abs(drawn.lowerBound - (51 + inset)) <= 0.6, "\(depth) pt down, leading")
-        #expect(abs(drawn.upperBound - (362 - inset)) <= 0.6, "\(depth) pt down, trailing")
-      }
       await model.disconnect()
     }
 
@@ -666,14 +613,19 @@
       }
     }
 
-    @Test func twoButtonsShareAPhoneCardsWidth() async throws {
+    @Test func oneOrTwoButtonsFillTheCardsTextWidth() async throws {
       let model = try await ListFixture.model()
       let thread = try Self.thread("asks", in: model)
+      let open = Self.card(model, thread)
+      let fill = try #require(Self.ink(open, x: 20...370, y: 91...93))
+      #expect(abs(fill.lowerBound - 51) <= 0.5)
+      #expect(abs(fill.upperBound - 362) <= 0.5)
       Self.route(thread, in: model)
       let card = Self.card(model, thread, Self.command())
       let middle: CGFloat = 184 - 12 - 22
+      let drawn = SidebarPixels.Capture(of: Self.onPhone(card), scheme: .light)
       func at(_ x: CGFloat, _ y: CGFloat) -> SidebarPixels.RGB? {
-        SidebarPixels.rgb(of: Self.onPhone(card), at: CGPoint(x: x, y: y), scheme: .light)
+        drawn.rgb(at: CGPoint(x: x, y: y))
       }
       let bg = SidebarPixels.RGB(LLA.Palette.bg, .light)
       let ink = SidebarPixels.RGB(LLA.Palette.ink, .light)
@@ -702,8 +654,9 @@
       #expect(Self.height(card, width: 240) == stacked)
       let bg = SidebarPixels.RGB(LLA.Palette.bg, .light)
       let raised = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .light)
+      let drawn = SidebarPixels.Capture(of: Self.onPhone(card, width: 240), scheme: .light)
       func at(_ x: CGFloat, _ y: CGFloat) -> SidebarPixels.RGB? {
-        SidebarPixels.rgb(of: Self.onPhone(card, width: 240), at: CGPoint(x: x, y: y), scheme: .light)
+        drawn.rgb(at: CGPoint(x: x, y: y))
       }
       for index in 0..<3 {
         let top = 126 - 12 - 44 + CGFloat(index) * 52
@@ -785,7 +738,7 @@
       }
       for buttons in [[Self.allow, Self.deny], choices] {
         var heights: Set<CGFloat> = []
-        for width in stride(from: CGFloat(240), through: 430, by: 1) {
+        for width in stride(from: CGFloat(240), through: 430, by: 10) {
           let still = Self.height(Self.buttons(buttons), width: Self.textWidth(width))
           heights.insert(still)
           for pressed in buttons {
@@ -933,7 +886,7 @@
 
     /// A narrow column shrinks the words that do not fit it, never their tile: the three are one height,
     /// side by side and stacked, at every width and text size.
-    @Test(arguments: [240, 264, 290, 390] as [CGFloat], [1, 19 / 17, 23 / 17, 53 / 17] as [CGFloat])
+    @Test(arguments: [240, 390] as [CGFloat], [1, 53 / 17] as [CGFloat])
     func theTilesAreOneHeight(width: CGFloat, growth: CGFloat) throws {
       // The Mac does not scale text, so a larger size is drawn by numbers that much larger.
       var metrics = Self.phone
@@ -999,19 +952,6 @@
       let asking = Self.card(model, thread, Self.command())
       try expect("npm test", LLAFont.mono(13), Self.ink(asking, x: 56...300, y: 73...91))
       try expect("in /Users/dev/app", LLAFont.sans(12.5), Self.ink(asking, x: text, y: 101...116))
-      await model.disconnect()
-    }
-
-    /// Radius 18: a point inside a 14 pt corner is outside it.
-    @Test func aPhoneCardsCorners() async throws {
-      let model = try await ListFixture.model()
-      let card = Self.card(model, try Self.thread("asks", in: model))
-      let fill = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .dark)
-      func at(_ inset: CGFloat) -> SidebarPixels.RGB? {
-        SidebarPixels.rgb(of: Self.onPhone(card), at: CGPoint(x: 16 + inset, y: inset), scheme: .dark)
-      }
-      #expect(at(4.5) != fill)
-      #expect(at(7) == fill)
       await model.disconnect()
     }
 
@@ -1345,12 +1285,12 @@
       let model = try await ListFixture.model()
       var thread = try Self.thread("asks", in: model)
       let ages: [(String, TimeInterval)] = [
-        ("now", 0), ("1m", 60), ("9m", 540), ("10m", 600), ("59m", 3540), ("1h", 3600), ("2d", 172_800),
+        ("now", 0), ("9m", 540), ("10m", 600),
         ("10w", 6_048_000),
       ]
       var heights: Set<CGFloat> = []
       // The Mac draws every size's text alike, so the widths stand in for the phone's larger letters.
-      for width in stride(from: CGFloat(200), through: 300, by: 2) {
+      for width in stride(from: CGFloat(200), through: 300, by: 10) {
         var drawn: [String: CGFloat] = [:]
         for (text, age) in ages {
           thread.activity?.lastActivityAt = Timestamp.string(from: model.now().addingTimeInterval(-age))

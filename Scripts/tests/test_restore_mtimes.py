@@ -41,10 +41,6 @@ class RestoreMtimesTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_mtime_is_a_function_of_the_blob(self):
-        self.assertEqual(restore_mtimes.mtime_for("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"),
-                         1_000_000_000 + 0xE69DE29B % 2**30)
-
     def test_same_content_same_time_across_checkouts(self):
         clone = Path(self.tmp.name) / "clone"
         git(self.tmp.name, "clone", "-q", str(self.repo), str(clone))

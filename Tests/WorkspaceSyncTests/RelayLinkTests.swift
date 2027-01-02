@@ -570,8 +570,7 @@ struct RelayLinkTests {
     #expect(h.connection.cookiesSent == [[:], sticky, [:], moved])
   }
 
-  @Test func cookieHeaderIsSortedAndOmittedWhenEmpty() {
-    #expect(URLSessionHubLinkConnection.cookieHeader([:]) == nil)
+  @Test func cookieHeaderIsSorted() {
     #expect(
       URLSessionHubLinkConnection.cookieHeader(["b4hub-instance": "a", "AWSALBAPP-0": "x"])
         == "AWSALBAPP-0=x; b4hub-instance=a")

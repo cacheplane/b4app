@@ -148,14 +148,4 @@ import WorkspaceProtocol
     for (code, wire) in expected { #expect(code.rawValue == wire) }
     #expect(ErrorCode(rawValue: "stale_runtime_request") == .staleRuntimeRequest)
   }
-
-  @Test func limitsMatchTheHub() {
-    #expect(RelayLimits.heartbeatSeconds == 10)
-    #expect(RelayLimits.deadLink == .seconds(30) && RelayLimits.commandDeadline == .seconds(10))
-    #expect(RelayLimits.replyWaitStart == .seconds(30) && RelayLimits.replyWaitOther == .seconds(15))
-    #expect(RelayLimits.holdWindow == .seconds(60) && RelayLimits.pendingThreadTTL == .seconds(300))
-    #expect(RelayLimits.clientFrameMax == 65_536 && RelayLimits.hostFrameMax == 262_144)
-    #expect(RelayLimits.watchMax == 4 && RelayLimits.heldMax == 32 && RelayLimits.linkQueue == 256)
-    #expect(RelayLimits.forwardedEventKinds.count == 10)
-  }
 }

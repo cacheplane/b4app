@@ -117,6 +117,8 @@ struct ServerHarness {
     let server = try await h.add(path)
     #expect(server.name == "research-agent")
     #expect(server.projectPath == path)
+    let wire = try JSONValue(encoding: server)
+    #expect(wire["projectPath"]?.stringValue == path)
     #expect(server.cliVersion == "0.15.8")
     #expect(server.cliPath == path + "/node_modules/@b4run/cli/dist/index.js")
     #expect(server.nodePath == fakeNodePath())

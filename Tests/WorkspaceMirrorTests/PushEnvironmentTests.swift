@@ -19,27 +19,13 @@ private func profile(
 }
 
 struct PushEnvironmentTests {
-  @Test func deviceWithoutProfileIsProduction() {
-    #expect(PushEnvironment.resolve(isSimulator: false, profile: nil) == "production")
-  }
-
-  @Test func developmentProfileIsSandbox() {
-    let data = profile(entitlements: "<key>aps-environment</key><string>development</string>")
-    #expect(PushEnvironment.resolve(isSimulator: false, profile: data) == "sandbox")
-  }
-
-  @Test func productionProfileIsProduction() {
-    let data = profile(entitlements: "<key>aps-environment</key><string>production</string>")
-    #expect(PushEnvironment.resolve(isSimulator: false, profile: data) == "production")
-  }
-
   @Test func simulatorIsSandbox() {
     #expect(PushEnvironment.resolve(isSimulator: true, profile: nil) == "sandbox")
     let production = profile(entitlements: "<key>aps-environment</key><string>production</string>")
     #expect(PushEnvironment.resolve(isSimulator: true, profile: production) == "sandbox")
   }
 
-  @Test func garbledProfileIsProduction() {
+  @Test func onlyDeviceProfilesWithADevelopmentEntitlementUseSandbox() {
     let noEntitlement = profile(entitlements: "<key>get-task-allow</key><true/>")
     #expect(PushEnvironment.resolve(isSimulator: false, profile: noEntitlement) == "production")
     let noPlist = Data([0x30, 0x82, 0x01, 0x02, 0x03])
@@ -51,5 +37,10 @@ struct PushEnvironmentTests {
     #expect(PushEnvironment.resolve(isSimulator: false, profile: broken) == "production")
     let wrongType = profile(entitlements: "<key>aps-environment</key><integer>1</integer>")
     #expect(PushEnvironment.resolve(isSimulator: false, profile: wrongType) == "production")
+    #expect(PushEnvironment.resolve(isSimulator: false, profile: nil) == "production")
+    let development = profile(entitlements: "<key>aps-environment</key><string>development</string>")
+    #expect(PushEnvironment.resolve(isSimulator: false, profile: development) == "sandbox")
+    let production = profile(entitlements: "<key>aps-environment</key><string>production</string>")
+    #expect(PushEnvironment.resolve(isSimulator: false, profile: production) == "production")
   }
 }

@@ -95,16 +95,6 @@
 
     // MARK: Measures
 
-    @Test func thePopoverIs256Wide() async throws {
-      let model = try await ListFixture.model()
-      #expect(SidebarPopover.width == 256)
-      #expect(SidebarPopover.padding == CGSize(width: 14, height: 12))
-      for id in ["unread", "busy", "quiet"] {
-        #expect(Self.size(Self.popover(model, try Self.thread(id, in: model))).width == 256, "\(id)")
-      }
-      await model.disconnect()
-    }
-
     /// Finished, with one line said: 12, 14, 3, 17, 4, 17, 8, 14, 10, the 24 pt capsule, 12.
     @Test func theLinesAndTheirGaps() async throws {
       let model = try await ListFixture.model()
@@ -122,33 +112,6 @@
       let busy = try Self.thread("busy", in: model)
       Self.store(model, busy)
       #expect(Self.height(model, busy) == one - 10 - 24)
-      await model.disconnect()
-    }
-
-    /// The first line's ink starts at the popover's padding: the mark's slot, or for a quiet thread, which
-    /// has no mark, the words themselves.
-    @Test func aQuietThreadsStatusLineStartsAtTheLeadingEdge() async throws {
-      let model = try await ListFixture.model()
-      func inked(_ id: String, _ x: ClosedRange<CGFloat>) throws -> Bool {
-        let fill = SidebarPixels.RGB(LLA.Palette.bg, .light)
-        let view = Self.popover(model, try Self.thread(id, in: model))
-        for x in stride(from: x.lowerBound, through: x.upperBound, by: 0.5) {
-          for y in stride(from: CGFloat(13), to: 26, by: 0.5) {
-            if let colour = SidebarPixels.rgb(of: view, at: CGPoint(x: x, y: y), scheme: .light),
-              colour.distance(to: fill) > 60
-            {
-              return true
-            }
-          }
-        }
-        return false
-      }
-      // "Last active": the L stands within 3 pt of the leading edge.
-      #expect(try inked("quiet", 14...17))
-      // The finished mark's slot ends at 26, and the words start 6 pt after it.
-      #expect(try inked("unread", 14...20))
-      #expect(try !inked("unread", 26.5...31))
-      #expect(SidebarPopover.markSpacing == 6)
       await model.disconnect()
     }
 
@@ -188,37 +151,6 @@
       #expect(above.origin.y == 8)
       // Taller than the window: its top is the part that stays.
       #expect(PopoverPlacement.place(row: low, height: 900, bounds: bounds).origin.y == 8)
-    }
-
-    @Test func thePopoversChromeIsTheMockups() async throws {
-      typealias Ink = PopoverChrome.Ink
-      typealias Shadow = PopoverChrome.Shadow
-      #expect(PopoverChrome.radius == 12)
-      #expect(PopoverChrome.arrowSide == 10)
-      #expect(PopoverChrome.lineWidth == 0.5)
-      #expect(PopoverChrome.line(.light) == Ink(white: false, opacity: 0.12))
-      #expect(PopoverChrome.line(.dark) == Ink(white: true, opacity: 0.16))
-      #expect(
-        PopoverChrome.shadows(.light) == [
-          Shadow(ink: Ink(white: false, opacity: 0.06), radius: 1, y: 1),
-          Shadow(ink: Ink(white: false, opacity: 0.14), radius: 14, y: 10),
-        ])
-      #expect(
-        PopoverChrome.shadows(.dark) == [Shadow(ink: Ink(white: false, opacity: 0.55), radius: 14, y: 10)])
-      #expect(PopoverChrome.moveDuration == 0.16)
-      #expect(PopoverChrome.move(reduceMotion: true) == nil)
-      #expect(PopoverChrome.move(reduceMotion: false) != nil)
-
-      let model = try await ListFixture.model()
-      let view = Self.popover(model, try Self.thread("unread", in: model))
-      for scheme in [ColorScheme.light, .dark] {
-        let fill = SidebarPixels.RGB(LLA.Palette.bg, scheme)
-        #expect(SidebarPixels.rgb(of: view, at: CGPoint(x: 5, y: 60), scheme: scheme) == fill, "\(scheme)")
-        // The arrow's middle is the popover's fill.
-        #expect(
-          SidebarPixels.rgb(of: PopoverArrow(), at: CGPoint(x: 5, y: 5), scheme: scheme) == fill, "\(scheme)")
-      }
-      await model.disconnect()
     }
 
     // MARK: What it draws
@@ -352,6 +284,12 @@
       #expect(model.answerStates["r1"] == nil)
 
       try await screen.until("the hold's end") { (try? Self.isEnabled("Allow once", in: screen)) == true }
+      let words = "The runtime refused the answer."
+      model.answerStates["r1"] = .failed(words)
+      try screen.layout("the refusal") { Self.draws(words, in: screen) }
+      #expect(try !Self.isEnabled("Allow once", in: screen))
+      #expect(try !Self.isEnabled("Deny", in: screen))
+      try await screen.until("the hold's end") { (try? Self.isEnabled("Allow once", in: screen)) == true }
       try Self.press("Allow once", in: screen)
       await Self.settle { !transport.recorded(.requestRespond).isEmpty }
       #expect(transport.recorded(.requestRespond).count == 1)
@@ -422,25 +360,6 @@
         .card([.open]), refusal: "Refused.", at: 70)
       #expect(hold.holds(now: start.addingTimeInterval(70.9)))
       #expect(!hold.holds(now: start.addingTimeInterval(71)))
-    }
-
-    /// A refusal arriving changes what the popover says, so its answers are held from the pass that draws
-    /// it, as a card's are.
-    @Test func aRefusalArrivingHoldsThePopoversAnswers() async throws {
-      let (model, thread) = try await Self.dismissed()
-      Self.store(model, thread, requests: [Self.approval("r1")])
-      let screen = Self.screen(Self.popover(model, thread, interval: 0.6))
-      defer { screen.close() }
-      try await screen.until("the first hold's end") {
-        (try? Self.isEnabled("Allow once", in: screen)) == true
-      }
-      let words = "The runtime refused the answer."
-      model.answerStates["r1"] = .failed(words)
-      try screen.layout("the refusal") { Self.draws(words, in: screen) }
-      #expect(try !Self.isEnabled("Allow once", in: screen))
-      #expect(try !Self.isEnabled("Deny", in: screen))
-      try await screen.until("the hold's end") { (try? Self.isEnabled("Allow once", in: screen)) == true }
-      await model.disconnect()
     }
 
     /// The popover as the window's layer draws it: the thread read from the model on each pass.

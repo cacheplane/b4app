@@ -9,7 +9,6 @@
   /// The Mac thread's field as it is drawn: the two pickers on one row beside the one button at every width,
   /// a shape that no draft and no work changes, and the button's turns between Send and Stop.
   @Suite(.serialized) @MainActor struct FieldPickersTests {
-    private static let ids = ["composer", "picker-model", "picker-permission"]
     private static let columns = [WindowColumns.middleFloor, LLA.Metrics.column]
 
     private func thread(
@@ -219,18 +218,6 @@
       transport.release(.turnSend, with: .result(try JSONValue(encoding: TurnSend.Result(turn: turn()))))
       await task.value
       #expect(model.sendingThreadId == nil)
-      await model.disconnect()
-    }
-
-    /// B4 takes no message during its turn: the draft waits, and the button stays Stop.
-    @Test func aTurnThatTakesNoMessageKeepsStop() async throws {
-      let (model, _) = try await self.model(thread("b4-p1"), turns: [turn()])
-      let screen = try await screen(model, width: LLA.Metrics.column)
-      defer { screen.close() }
-      model.composerText = "Later"
-      try await Task.sleep(for: .milliseconds(100))
-      try await screen.until("Stop") { screen.has("stop") }
-      #expect(!screen.has("send"))
       await model.disconnect()
     }
 

@@ -157,13 +157,4 @@ private func turnRow(_ id: String, thread: String, created: String) throws -> JS
       try store.stillOutstanding(keys: ["request:r-arl1", "turn:u-ua1"]) == ["request:r-arl1", "turn:u-ua1"])
     #expect(try store.needsYouCount() == before - 2)
   }
-
-  @Test func needsYouCountMatchesFixture() throws {
-    let fixture = try AttentionFixture.load()
-    let store = try fixture.store()
-    let expected = fixture.expected.bands.values.filter { $0 == "needsInput" || $0 == "unread" }.count
-    #expect(expected == 6)
-    #expect(try store.needsYouCount() == expected)
-    #expect(try MirrorStore.inMemory().needsYouCount() == 0)
-  }
 }

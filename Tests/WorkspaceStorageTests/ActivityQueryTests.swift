@@ -190,11 +190,6 @@ private struct PlanCase: Decodable {
       Attention.ordered(threads).map(\.id) == stateOrder(fixture.expected.order, threads: threads))
     // A single thread reads the same activity as the list.
     for thread in threads { #expect(try db.thread(id: thread.id)?.activity == thread.activity) }
-  }
-
-  @Test func activityMatchesTheFixtureValueForValue() throws {
-    let fixture = try AttentionRows.load()
-    let db = try fixture.store()
     for thread in fixture.threads {
       let own = fixture.turns.filter { $0.threadId == thread.id }
       let latest = own.max { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }

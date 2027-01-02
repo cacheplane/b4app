@@ -7,10 +7,10 @@ import Testing
 
   @Test func paragraphsAreSplitByBlankLinesAndALineBreakInOneIsKept() {
     #expect(parsed("one\ntwo\n\nthree") == "p \"one\\ntwo\"\np \"three\"")
-  }
-  /// Numbers, an address, a verse: lines a reply sets apart with nothing but a line break.
-  @Test func linesSetApartByLineBreaksStayApart() {
     #expect(parsed("1\n2\n3") == "p \"1\\n2\\n3\"")
+    #expect(MarkdownParser.parse("") == .empty)
+    #expect(MarkdownParser.parse(" \n\n\t\n") == .empty)
+    #expect(MarkdownParser.parse("\n\nhi  \n\n") == MarkdownParser.parse("hi"))
   }
   @Test func aHardBreaksMarkerIsDroppedAndItsLineBreakKept() {
     #expect(parsed("one  \ntwo\\\nthree") == "p \"one\\ntwo\\nthree\"")
@@ -28,6 +28,7 @@ import Testing
     #expect(
       parsed("Run:\n\(fence)bash\n  ls -la\n\n# not a heading\n\(fence)\nDone.")
         == "p \"Run:\"\ncode bash closed \"  ls -la\\n\\n# not a heading\"\np \"Done.\"")
+    #expect(parsed("\(fence)swift\nlet a") == "code swift open \"let a\"")
   }
   @Test func tildeFencesAndLongerFencesHoldShorterOnes() {
     #expect(parsed("~~~\n\(fence)\n~~~") == "code - closed \"\(fence)\"")
@@ -36,16 +37,8 @@ import Testing
   @Test func aBacktickOpenerHoldingABacktickIsNotAFence() {
     #expect(parsed("\(fence)a`b") == "p \"\(fence)a`b\"")
   }
-  @Test func anUnclosedFenceStaysCodeMarkedOpenAfterFinish() {
-    #expect(parsed("\(fence)swift\nlet a") == "code swift open \"let a\"")
-  }
   @Test func indentedTextIsAParagraphNotCode() {
     #expect(parsed("    let v = 1") == "p \"let v = 1\"")
-  }
-  @Test func blankEdgesAndEmptyTextGiveNoBlocks() {
-    #expect(MarkdownParser.parse("") == .empty)
-    #expect(MarkdownParser.parse(" \n\n\t\n") == .empty)
-    #expect(MarkdownParser.parse("\n\nhi  \n\n") == MarkdownParser.parse("hi"))
   }
   @Test func crlfLineEndingsParseAsLf() {
     let text = "# A\r\n\r\n\(fence)\r\nx\r\n\(fence)\r\n"

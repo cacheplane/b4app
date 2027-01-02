@@ -276,6 +276,23 @@ async fn push_then_pull_over_http(pool: PgPool) {
 async fn pull_pages_and_long_polls(pool: PgPool) {
     let (admin, state) = migrated(&pool).await;
     let token = token_for(&admin, &state, "blove").await;
+
+    let started = Instant::now();
+    let (status, page) = send(
+        &state,
+        "GET",
+        "/v1/changes?after=0&wait=1",
+        Some(&token),
+        None,
+    )
+    .await;
+    let elapsed = started.elapsed();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page, json!({"changes": [], "next": 0, "more": false}));
+    assert!(
+        elapsed >= Duration::from_millis(900) && elapsed < Duration::from_secs(3),
+        "{elapsed:?}"
+    );
     let other = token_for(&admin, &state, "alice").await;
     let (status, _) = send(
         &state,
@@ -328,29 +345,6 @@ async fn pull_pages_and_long_polls(pool: PgPool) {
     assert_eq!(
         (theirs["next"].clone(), theirs["more"].clone()),
         (json!(18), json!(false))
-    );
-}
-
-#[sqlx::test(migrations = false)]
-async fn an_empty_long_poll_times_out_with_an_empty_page(pool: PgPool) {
-    let (admin, state) = migrated(&pool).await;
-    let token = token_for(&admin, &state, "blove").await;
-
-    let started = Instant::now();
-    let (status, page) = send(
-        &state,
-        "GET",
-        "/v1/changes?after=0&wait=1",
-        Some(&token),
-        None,
-    )
-    .await;
-    let elapsed = started.elapsed();
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(page, json!({"changes": [], "next": 0, "more": false}));
-    assert!(
-        elapsed >= Duration::from_millis(900) && elapsed < Duration::from_secs(3),
-        "{elapsed:?}"
     );
 }
 
@@ -752,8 +746,8 @@ async fn push_fixture(state: &AppState, token: &str) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn devices_and_snapshot_need_a_token(pool: PgPool) {
-    let (_admin, state) = migrated(&pool).await;
+async fn devices_lists_this_users_devices_over_http(pool: PgPool) {
+    let (admin, state) = migrated(&pool).await;
     for path in ["/v1/devices", "/v1/snapshot"] {
         for token in [None, Some("not-a-token")] {
             let (status, body) = send(&state, "GET", path, token, None).await;
@@ -761,11 +755,6 @@ async fn devices_and_snapshot_need_a_token(pool: PgPool) {
             assert_eq!(error_code(&body), "unauthorized");
         }
     }
-}
-
-#[sqlx::test(migrations = false)]
-async fn devices_lists_this_users_devices_over_http(pool: PgPool) {
-    let (admin, state) = migrated(&pool).await;
     let mac = token_for(&admin, &state, "blove").await;
     let other = token_for(&admin, &state, "alice").await;
 

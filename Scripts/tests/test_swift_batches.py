@@ -83,6 +83,7 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
                 batches('WorkspaceUITests.TranscriptScrollTests/reachingTheTopAsksForOneOlderPageAndKeepsTheReadersPlace()'),
                 [4])
             self.assertEqual(batches('WorkspaceSyncTests.PhonePreviewStatusTests/revokedGrantClearsCodeAndSummary(_:)'), [4])
+            self.assertEqual(batches('WorkspaceMirrorTests.MirrorRelayTests/oversizedTurnIsRefusedBeforeSending()'), [4])
             for adapter in ('Claude', 'Codex'):
                 suite = f'{adapter}AdapterTests.{adapter}InspectorTests'
                 self.assertEqual(batches(f'{suite}/aVersionThatDoesNotAnswerIsNotIncompatible()'), [4])

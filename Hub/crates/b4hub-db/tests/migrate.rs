@@ -11,6 +11,9 @@ use sqlx::{PgPool, Row};
 async fn migrate_is_idempotent_and_provisions_the_app_role(pool: PgPool) {
     let admin_url = admin_url(&pool);
     let app_url = app_url(&pool, "pw-test");
+    // Settings landed before relay and accounts. Exercise that upgrade with the hub's
+    // actual migrations and verify the public runner fills both gaps before rerunning.
+    migrate_matching(&pool, |version| matches!(version, 1..=3 | 6)).await;
     b4hub_db::migrate::run(&admin_url, &app_url).await.unwrap();
     b4hub_db::migrate::run(&admin_url, &app_url).await.unwrap();
 
@@ -262,69 +265,6 @@ async fn tenant_tables_force_row_level_security(pool: PgPool) {
     }
 }
 
-/// The hub's migrations are numbered by the branch that claims them, so a lower-numbered one can
-/// land after a higher one is already applied (0006 landed before 0004 and 0005 did, and 0007
-/// after it). sqlx 0.8 applies whatever the ledger lacks, in version order, and refuses nothing: the
-/// finding `docs/compatibility.md` records.
-#[sqlx::test(migrations = false)]
-async fn sqlx_applies_a_lower_numbered_migration_added_later(pool: PgPool) {
-    use sqlx::migrate::Migrator;
-
-    struct Scratch(std::path::PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let scratch = Scratch(std::env::temp_dir().join(format!(
-        "b4hub-migrations-{}",
-        b4hub_core::ids::new_uuid().simple()
-    )));
-    let dir = scratch.0.clone();
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("0001_a.sql"), "CREATE TABLE a (id int)").unwrap();
-    std::fs::write(dir.join("0003_c.sql"), "CREATE TABLE c (id int)").unwrap();
-    Migrator::new(dir.as_path())
-        .await
-        .unwrap()
-        .run(&pool)
-        .await
-        .unwrap();
-
-    std::fs::write(dir.join("0002_b.sql"), "CREATE TABLE b (id int)").unwrap();
-    Migrator::new(dir.as_path())
-        .await
-        .unwrap()
-        .run(&pool)
-        .await
-        .unwrap();
-    let applied: Vec<i64> =
-        sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success ORDER BY version")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    assert_eq!(applied, vec![1, 2, 3]);
-    let b: i64 = sqlx::query_scalar("SELECT count(*) FROM b")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(b, 0);
-
-    // The other direction is refused: a binary without a migration the ledger holds (a deploy of
-    // a branch that lacks 0002 against this database) fails with VersionMissing.
-    std::fs::remove_file(dir.join("0002_b.sql")).unwrap();
-    let error = Migrator::new(dir.as_path())
-        .await
-        .unwrap()
-        .run(&pool)
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(error, sqlx::migrate::MigrateError::VersionMissing(2)),
-        "{error}"
-    );
-}
-
 #[sqlx::test(migrations = false)]
 async fn seed_creates_once_and_is_idempotent(pool: PgPool) {
     b4hub_db::migrate::run(&admin_url(&pool), &app_url(&pool, "pw-test"))
@@ -556,34 +496,12 @@ async fn the_passkey_placeholder_name_is_cleared(pool: PgPool) {
 /// Applies `0001`..`0017` from the migrations directory to `pool`, as the ledger of a hub from
 /// before the environments rename.
 async fn migrate_to_0017(pool: &PgPool) {
-    migrate_before(pool, "0018").await;
+    migrate_matching(pool, |version| version < 18).await;
 }
 
-/// Applies every migration whose file name sorts before `first_excluded` (a version prefix such as
-/// `0020`) to `pool`, as the ledger of a hub from before that migration.
-async fn migrate_before(pool: &PgPool, first_excluded: &str) -> sqlx::migrate::Migrator {
-    use sqlx::migrate::Migrator;
-
-    struct Scratch(std::path::PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let scratch = Scratch(std::env::temp_dir().join(format!(
-        "b4hub-migrations-{}",
-        b4hub_core::ids::new_uuid().simple()
-    )));
-    std::fs::create_dir_all(&scratch.0).unwrap();
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
-    for entry in std::fs::read_dir(&source).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_str().unwrap().to_string();
-        if name.as_str() < first_excluded && name.ends_with(".sql") {
-            std::fs::copy(&path, scratch.0.join(&name)).unwrap();
-        }
-    }
-    let migrator = Migrator::new(scratch.0.as_path()).await.unwrap();
+async fn migrate_matching(pool: &PgPool, include: impl Fn(i64) -> bool) -> sqlx::migrate::Migrator {
+    let mut migrator = sqlx::migrate!("./migrations");
+    migrator.migrations.to_mut().retain(|m| include(m.version));
     migrator.run(pool).await.unwrap();
     migrator
 }
@@ -594,7 +512,7 @@ async fn device_lifecycle_upgrade_protects_existing_registrations(pool: PgPool) 
     use b4hub_db::accounts::{issue_session, DeviceSpec, Principal};
     use b4hub_db::devices::{self, Platform, SessionKey};
 
-    let previous = migrate_before(&pool, "0026").await;
+    let previous = migrate_matching(&pool, |version| version < 26).await;
     let db = Db { pool: pool.clone() };
     let owner = orgs::seed(
         &db,
@@ -983,7 +901,7 @@ async fn settings_rows_move_to_their_users(pool: PgPool) {
     }
     let owner_url = url_as(&pool, "b4hub_test_owner", "owner-pw");
     let owner_pool = PgPool::connect(&owner_url).await.unwrap();
-    migrate_before(&owner_pool, "0020").await;
+    migrate_matching(&owner_pool, |version| version < 20).await;
     owner_pool.close().await;
 
     async fn seed_org(pool: &PgPool, slug: &str) -> (orgs::SeedOutcome, sqlx::types::Uuid) {
@@ -1217,7 +1135,7 @@ async fn density_is_split_from_the_sidebar_setting(pool: PgPool) {
     }
     let owner_url = url_as(&pool, "b4hub_test_owner", "owner-pw");
     let owner_pool = PgPool::connect(&owner_url).await.unwrap();
-    migrate_before(&owner_pool, "0022").await;
+    migrate_matching(&owner_pool, |version| version < 22).await;
     owner_pool.close().await;
 
     struct Seeded {

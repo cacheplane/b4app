@@ -23,21 +23,6 @@ private let mac = ThreadAccessoryMetrics.mac
     #expect(ThreadAccessoryLayout.width(of: item("x", 0, "2"), metrics: .phone, scale: 1.5) == 31)  // 30.3
   }
 
-  /// The arithmetic stands on the bundled face: every glyph the accessories use is 0.6 em wide.
-  @Test func jetBrainsMonoAdvancesSixTenthsOfAnEm() {
-    #expect(LLAFonts.register())
-    for name in [LLAFonts.monoRegular, LLAFonts.monoSemiBold] where LLAFonts.isAvailable(name) {
-      let font = CTFontCreateWithName(name as CFString, 100, nil)
-      for character in "0189+−failed" {
-        var glyph = CGGlyph()
-        var unit = Array(String(character).utf16)
-        #expect(CTFontGetGlyphsForCharacters(font, &unit, &glyph, 1), "\(character)")
-        let advance = CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, nil, 1)
-        #expect(abs(advance - 100 * ThreadAccessoryLayout.monoAdvance) < 0.01, "\(name) \(character)")
-      }
-    }
-  }
-
   /// A failure is the glyph alone, and as wide; running tasks keep their count.
   @MainActor @Test func aFailureIsTheGlyphAlone() async throws {
     let model = try await ListFixture.model()

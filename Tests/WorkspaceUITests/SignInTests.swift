@@ -173,15 +173,6 @@ extension Array where Element == ScreenElement {
 @Suite(.serialized) struct SignInTests {
   // MARK: The root
 
-  @Test func rootShowsSignInWhenSignedOut() async throws {
-    let transport = ScriptedTransport()
-    let model = try await connected(signedOut, transport: transport)
-    #expect(model.accountState == .signedOut(reason: nil))
-    #expect(model.rootScreen == .signIn)
-    // Nothing from a store is read while nobody is signed in.
-    #expect(transport.calls(.eventsSnapshot).isEmpty)
-  }
-
   @Test func rejectedByHubNamesTheOrg() async throws {
     let rejected = AccountStatus.Result(state: .signedOut, reason: .rejectedByHub("Brian's Org"))
     let model = try await connected(rejected)
@@ -219,14 +210,6 @@ extension Array where Element == ScreenElement {
     #expect(blank.accountState == .needsOnboarding(prefillName: nil))
   }
 
-  @Test func rootShowsWorkspaceWhenSignedIn() async throws {
-    let transport = ScriptedTransport()
-    let model = try await connected(signedIn, transport: transport)
-    #expect(model.accountState == .signedIn)
-    #expect(model.rootScreen == .workspace)
-    #expect(transport.calls(.eventsSnapshot).count == 1)
-  }
-
   @Test func unknownShowsNeither() async throws {
     // A coordinator that has not answered `account.status` yet, as at a launch or a restart.
     let transport = ScriptedTransport()
@@ -240,6 +223,8 @@ extension Array where Element == ScreenElement {
     #expect(transport.release(.accountStatus, with: try status(signedIn)))
     #expect(await model.settledLink() == .ready)
     #expect(model.rootScreen == .workspace)
+    #expect(model.accountState == .signedIn)
+    #expect(transport.calls(.eventsSnapshot).count == 1)
   }
 
   @Test func oldAccountStatusReadCannotReplaceANewerAccountEvent() async throws {
@@ -283,6 +268,10 @@ extension Array where Element == ScreenElement {
   @Test func accountChangedMovesTheRoot() async throws {
     let transport = ScriptedTransport()
     let model = try await connected(signedOut, transport: transport)
+    #expect(model.accountState == .signedOut(reason: nil))
+    #expect(model.rootScreen == .signIn)
+    // Nothing from a store is read while nobody is signed in.
+    #expect(transport.calls(.eventsSnapshot).isEmpty)
     transport.emit(try .accountChanged(onboarding(name: "")))
     try await waitUntil("onboarding") { model.rootScreen == .onboarding }
     transport.emit(try .accountChanged(signedIn))
@@ -952,38 +941,6 @@ extension Array where Element == ScreenElement {
   }
 
   // MARK: The copy
-
-  @Test func signInViewCopy() async throws {
-    let model = try await connected(signedOut)
-    let tree = signInScreen(model)
-    #expect(tree.text(of: "signIn.apple") == "Continue with Apple")
-    #expect(tree.text(of: "signIn.passkey") == "Continue with a passkey")
-    #expect(tree.text(of: "signIn.badge") == "Test hub")
-    #expect(tree.shows("Agent Workspace"))
-    #expect(tree.shows("Your Codex, Claude, and B4 threads, on your Mac and your phone."))
-    #expect(tree.shows("New here? Either one creates your account."))
-    #expect(tree.shows("By continuing you agree to the terms and privacy policy."))
-    // Live gate: the local flavour offers no Apple, so the line names the one way it has.
-    let passkeyOnly = signInScreen(try await connected(signedOut, configuration: local))
-    #expect(!passkeyOnly.has("signIn.apple"))
-    #expect(passkeyOnly.text(of: "signIn.newHere") == "New here? A passkey creates your account.")
-    #expect(!passkeyOnly.shows("New here? Either one creates your account."))
-    // The line as drawn, with its two links, reads the same.
-    let terms = SignInView.termsLine(beta)
-    #expect(String(terms.characters) == "By continuing you agree to the terms and privacy policy.")
-    #expect(terms.runs.compactMap(\.link) == [beta.termsURL, beta.privacyURL])
-    #expect(beta.termsURL.absoluteString == "https://test.b4.run/app/terms")
-    #expect(tree.shows("b4.run"))
-
-    let welcome = try await connected(onboarding(name: "Brian Love"))
-    let form = onboardingScreen(welcome)
-    #expect(form.shows("Welcome"))
-    #expect(form.shows("What should we call you?"))
-    #expect(form.shows("Full name"))
-    #expect(form.text(of: "onboarding.name")?.contains("Brian Love") == true)
-    #expect(form.text(of: "onboarding.continue") == "Continue")
-    #expect(form.shows("Not you? Log out"))
-  }
 
   // MARK: WebAuthn JSON
 

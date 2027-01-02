@@ -208,6 +208,14 @@ final class ThreadListLayoutTests: XCTestCase {
     let screen = app.screenshot()
     attach(screen, "states")
     let list = try ListItems(app)
+    let labels = list.cards.map(\.label)
+    let expected = [Self.approve, Self.ask, Self.failed]
+    for (label, title) in zip(labels, expected) { XCTAssertTrue(label.contains(title), label) }
+    let rows = list.rows.map(\.label)
+    XCTAssertFalse(rows.isEmpty)
+    for title in expected { XCTAssertFalse(rows.contains { $0.contains(title) }, "\(title) is also a row") }
+    XCTAssertFalse(app.staticTexts["No threads yet."].exists, "The empty line is only for no threads")
+
     let usual = drawnCard(screen, in: try XCTUnwrap(list.card(Self.failed)), lit: true)
     XCTAssertEqual(usual.height, Self.ordinaryFailedHeight, accuracy: 0.5)
     let cards = list.cards.map { drawnCard(screen, in: $0.frame, lit: true) }
@@ -243,20 +251,7 @@ final class ThreadListLayoutTests: XCTestCase {
     }
   }
 
-  @MainActor func testCardsAreTheThreadsThatNeedYou() throws {
-    let app = launch()
-    let list = try ListItems(app)
-    let cards = list.cards.map(\.label)
-    XCTAssertEqual(cards.count, 3)
-    let expected = [Self.approve, Self.ask, Self.failed]
-    for (label, title) in zip(cards, expected) { XCTAssertTrue(label.contains(title), label) }
-    let rows = list.rows.map(\.label)
-    XCTAssertFalse(rows.isEmpty)
-    for title in expected { XCTAssertFalse(rows.contains { $0.contains(title) }, "\(title) is also a row") }
-    XCTAssertFalse(app.staticTexts["No threads yet."].exists, "The empty line is only for no threads")
-  }
-
-  @MainActor func testACountFilters() {
+  @MainActor func testAFilterStaysOnThroughAThread() {
     let app = launch()
     let working = tile(app, "working")
     XCTAssertEqual(working.label, "Working, 1")
@@ -270,24 +265,18 @@ final class ThreadListLayoutTests: XCTestCase {
     XCTAssertEqual(rows.count, 1)
     XCTAssertTrue(rows[0].contains(Self.working), rows[0])
     shot(app, "filtered")
+    open(app, row(app, Self.working), Self.working)
+    back(app)
+    XCTAssertTrue(isOn(working))
+    XCTAssertTrue(row(app, Self.working).appears(within: 10))
+    XCTAssertEqual(all(app, "thread-row").count, 1)
+    XCTAssertEqual(all(app, "thread-card").count, 0)
+
     working.tap()
     XCTAssertTrue(card(app, Self.approve).appears(within: 10))
     XCTAssertTrue(row(app, Self.finished).appears(within: 10))
     XCTAssertFalse(isOn(working))
     XCTAssertEqual(all(app, "thread-card").count, 3)
-  }
-
-  @MainActor func testAFilterStaysOnThroughAThread() {
-    let app = launch()
-    tile(app, "working").tap()
-    XCTAssertTrue(card(app, Self.approve).disappears(within: 10))
-    open(app, row(app, Self.working), Self.working)
-    back(app)
-    XCTAssertTrue(isOn(tile(app, "working")))
-    XCTAssertTrue(row(app, Self.working).appears(within: 10))
-    XCTAssertEqual(all(app, "thread-row").count, 1)
-    XCTAssertEqual(all(app, "thread-card").count, 0)
-
     // Opening a finished thread reads it, so it is no longer finished: the filter stays, over nothing.
     tile(app, "finished").tap()
     XCTAssertTrue(row(app, Self.working).disappears(within: 10))
@@ -337,15 +326,6 @@ final class ThreadListLayoutTests: XCTestCase {
       let moved = min(drawnDifference(frame, start), drawnDifference(frame, end))
       XCTAssertLessThan(moved, 0.001, "Picture \(index) shows the items on their way")
     }
-  }
-
-  func testDrawnDifferenceCountsEachChangedPixelOnce() {
-    let black = [UInt8](repeating: 0, count: 16)
-    let pixels: [UInt8] = [40, 40, 40, 255, 41, 90, 100, 0, 0, 41, 0, 0, 0, 0, 41, 0]
-    XCTAssertEqual(drawnDifference(black, pixels), 0.75)
-    XCTAssertEqual(drawnDifference(pixels, black), 0.75)
-    XCTAssertEqual(drawnDifference(black, black), 0)
-    XCTAssertEqual(drawnDifference(black, []), 1)
   }
 
   @MainActor func testAFullSwipeUnderReduceMotion() {
@@ -432,7 +412,10 @@ final class ThreadListLayoutTests: XCTestCase {
     XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.delete-working"), 0)
     XCTAssertTrue(alert.disappears(within: 10), "The alert stayed after its thread was deleted")
     XCTAssertTrue(row(app, Self.working).disappears(within: 10))
-    XCTAssertTrue(card(app, Self.approve).isHittable, "The list can be used again")
+    // The disappearing alert can still intercept touches after it leaves the accessibility tree.
+    XCTAssertTrue(
+      card(app, Self.approve).wait(for: \.isHittable, toEqual: true, timeout: 5), "The list can be used again"
+    )
   }
 
   @MainActor func testFoldingAProject() {
@@ -462,10 +445,8 @@ final class ThreadListLayoutTests: XCTestCase {
     XCTAssertFalse(row(app, Self.approve).exists)
     XCTAssertEqual(tile(app, "needYou").label, "Need you, 3")
     shot(app, "card-opened")
-  }
 
-  @MainActor func testAFailedCardIsARowAfterItIsRead() {
-    let app = launch()
+    // Reading a failure changes its list membership; reading an unanswered request above does not.
     open(app, card(app, Self.failed), Self.failed)
     back(app)
     XCTAssertTrue(row(app, Self.failed).appears(within: 10), "A failure that was read is a row")

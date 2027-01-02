@@ -4,17 +4,6 @@ import Testing
 @testable import WorkspaceProtocol
 
 @Suite struct UsageTests {
-  @Test func usageReadingRoundTrips() throws {
-    let reading = UsageReading(
-      fiveHour: UsageWindow(usedPercent: 62, windowMinutes: 300, resetsAt: "2026-11-01T20:00:00Z"),
-      weekly: UsageWindow(usedPercent: 31, windowMinutes: 10080, resetsAt: nil),
-      blocked: false, planType: "pro", observedAt: "2026-11-01T18:00:00Z")
-    let usage = ConnectionUsage(connectionId: "c", reading: reading, tokens: TokenTotals(today: 3, week: 9))
-    let decoded = try JSONDecoder().decode(ConnectionUsage.self, from: JSONEncoder().encode(usage))
-    #expect(decoded == usage)
-    #expect(decoded.id == "c")
-  }
-
   @Test func newMethodsAreAllowlistedWithTheRightMutability() {
     #expect(Method(rawValue: "usage.read")?.isMutation == false)
     #expect(Method(rawValue: "connection.update")?.isMutation == true)

@@ -18,9 +18,10 @@ private func seedThread(_ db: WorkspaceDatabase, _ id: String) throws {
 @Suite struct EnvironmentStoreTests {
   @Test func displayNameFallsBackToTheFolder() throws {
     let db = try WorkspaceDatabase.temporary()
-    let created = try db.insertEnvironment(WorkEnvironment(id: "p1", name: ""), folders: ["/x/b4app"])
+    let created = try db.insertEnvironment(
+      WorkEnvironment(id: "p1", name: ""), folders: ["/x/b4app", "/x/second"])
     #expect(created.displayName == "b4app")
-    #expect(created.folders.map(\.path) == ["/x/b4app"])
+    #expect(created.folders.map(\.path) == ["/x/b4app", "/x/second"])
     #expect(created.folders.allSatisfy { $0.environmentId == "p1" })
 
     #expect(try db.renameEnvironment(id: "p1", name: "Site")?.displayName == "Site")
@@ -30,15 +31,7 @@ private func seedThread(_ db: WorkspaceDatabase, _ id: String) throws {
 
     let bare = try db.insertEnvironment(WorkEnvironment(id: "p2", name: ""), folders: [])
     #expect(bare.displayName == "Untitled environment")
-  }
-
-  @Test func theOldestFolderNamesAnUnnamedEnvironment() throws {
-    let db = try WorkspaceDatabase.temporary()
-    _ = try db.insertEnvironment(WorkEnvironment(id: "p1"), folders: ["/x/first", "/x/second"])
-    let environment = try #require(try db.environment(id: "p1"))
-    #expect(environment.folders.map(\.path) == ["/x/first", "/x/second"])
-    #expect(environment.displayName == "first")
-    try db.removeFolder(path: "/x/first")
+    try db.removeFolder(path: "/x/b4app")
     #expect(try db.environment(id: "p1")?.displayName == "second")
   }
 

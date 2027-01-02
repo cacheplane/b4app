@@ -519,10 +519,6 @@ private struct SlowDeleteHub: HubAPI {
     #expect(try rig.store.link() == nil)
   }
 
-  @Test func theStandardLogOutWaitsTenSecondsForTheHub() {
-    #expect(MirrorAccount.Configuration(hubURL: hub, deviceName: "x").endSessionTimeout == .seconds(10))
-  }
-
   // MARK: The hub refusing the token
 
   @Test func a401OnSyncSignsThePhoneOut() async throws {

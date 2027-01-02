@@ -52,9 +52,6 @@ import WorkspaceProtocol
     ])
     #expect(all.map(\.title) == ["Marketing site", "b4app", "Docs"])
     #expect(all.map(\.needs) == [.reply, nil, nil])
-  }
-
-  @Test func noFolderIsLastAmongItsKind() {
     let working = Self.of([Self.working("l", nil), Self.working("m", ListFixture.marketing)])
     #expect(working.map(\.title) == ["Marketing site", "No folder"])
     let asking = Self.of([Self.asking("l", nil), Self.working("m", ListFixture.marketing)])

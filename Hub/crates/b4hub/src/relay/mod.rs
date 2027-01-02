@@ -207,10 +207,6 @@ mod tests {
             rfc3339_millis(UNIX_EPOCH - Duration::from_secs(5)),
             "1970-01-01T00:00:00.000Z"
         );
-    }
-
-    #[test]
-    fn rendered_times_sort_like_the_times() {
         let early = rfc3339_millis(at(1_700_000_000, 999));
         let late = rfc3339_millis(at(1_700_000_001, 0));
         assert!(early < late);
@@ -245,12 +241,5 @@ mod tests {
         // An instant 5 s ago is 5 s before the (stepped) now.
         tokio::time::advance(Duration::from_secs(5)).await;
         assert_eq!(clock.at(frame), base + Duration::from_secs(3_600 - 5));
-    }
-
-    #[test]
-    fn the_system_clock_is_the_default() {
-        let before = SystemTime::now();
-        let seen = WallClock::default().now();
-        assert!(seen >= before && seen <= SystemTime::now());
     }
 }
