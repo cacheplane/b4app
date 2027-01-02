@@ -226,7 +226,7 @@ func change(
     #expect(connection.kind == .agentProtocol && connection.peerProfile == .b4)
     #expect(connection.agentId == "/chat#agent" && connection.authReference == nil)
     let item = try #require(try store.items(threadId: "thread-1").first)
-    #expect(item.payload == ["text": "partial 7", "partial": true])
+    #expect(item.payload == ["text": "partial 7", "partial": true, "live": true])
     let request = try #require(try store.requests(threadId: "thread-1").first)
     #expect(request.kind == .toolPermission && request.state == .pending)
     #expect(

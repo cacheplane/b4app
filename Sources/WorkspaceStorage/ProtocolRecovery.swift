@@ -263,6 +263,19 @@ extension WorkspaceDatabase {
     }
   }
 
+  /// Takes the live flag (`DisplayItem.liveKey`) back from the B4 replies that hold it, in one thread or in
+  /// all, and answers how many rows changed. Nothing else of a reply changes, `partial` included.
+  package func clearLiveReplies(threadId: String? = nil) throws -> Int {
+    try write { c in
+      try c.execute(
+        """
+        UPDATE public."displayItems" SET payload=payload-$1::text
+        WHERE id LIKE 'protocol.v1.%' AND payload ? $1::text AND ($2::text IS NULL OR "threadId"=$2::text)
+        """, [DisplayItem.liveKey, threadId]
+      ).affected
+    }
+  }
+
   private func refuseGrantEchoes(
     _ c: PostgresConnection, _ owner: ProtocolProjectionOwner, _ page: ProtocolHistoryPage,
     _ prompts: [ProtocolPrompt]
