@@ -56,7 +56,7 @@ nonisolated struct InUseReport: Codable, Equatable, Sendable {
   mutating func add(gathered: Gathered, to id: BuildIdentity, day: Int) {
     var used = build(id) ?? Build(id: id, firstDay: day, faults: Faults())
     used.faults.add(gathered.faults)
-    for stall in gathered.stalls { used.add(stall) }
+    for stall in gathered.stalls { used.stalls.add(stall) }
     used.opens = Array((used.opens + gathered.opens).suffix(Self.maximumRecords))
     used.turns = Array((used.turns + gathered.turns).suffix(Self.maximumRecords))
     felt = Array((felt + gathered.felt).suffix(Self.maximumMoments))
@@ -106,17 +106,6 @@ nonisolated struct InUseReport: Codable, Equatable, Sendable {
     /// Oldest first, as are the turns.
     var opens: [OpenRecord] = []
     var turns: [TurnRecord] = []
-
-    /// Adds to the summary of the same phase and size, or as a new one.
-    mutating func add(_ stall: StallSummary) {
-      guard let index = stalls.firstIndex(where: { $0.phase == stall.phase && $0.size == stall.size })
-      else {
-        stalls.append(stall)
-        return
-      }
-      stalls[index].wall.add(stall.wall)
-      stalls[index].cpu.add(stall.cpu)
-    }
   }
 
   /// What one build counted and has not yet stored. Never stored itself.

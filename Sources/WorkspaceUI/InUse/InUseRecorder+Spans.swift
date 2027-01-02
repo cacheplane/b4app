@@ -72,7 +72,7 @@ extension InUseRecorder {
   }
 
   /// What runs now has lost time that was no wait of the owner's, or may never end.
-  func interrupt() {
+  public func interrupt() {
     runningOpen?.record.interrupted = true
     interruptTurns()
   }
@@ -82,13 +82,14 @@ extension InUseRecorder {
     runningOpen = nil
     record.outcome = outcome
     gather { $0.opens.append(record) }
+    remember(SlowMoment.Entry(kind: .open, before: 0, open: record))
   }
 
   private func sincePress(of running: RunningOpen) -> Int {
     Self.microseconds(elapsed() - running.pressed)
   }
 
-  static func microseconds(_ duration: Duration) -> Int {
+  nonisolated static func microseconds(_ duration: Duration) -> Int {
     let parts = duration.components
     return Int(parts.seconds) * 1_000_000 + Int(parts.attoseconds / 1_000_000_000_000)
   }
@@ -232,6 +233,7 @@ extension InUseRecorder {
       record.text = .reread
     }
     gather { $0.turns.append(record) }
+    remember(SlowMoment.Entry(kind: .turn, before: 0, turn: record))
   }
 }
 

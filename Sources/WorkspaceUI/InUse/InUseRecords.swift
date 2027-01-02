@@ -94,6 +94,28 @@ nonisolated struct StallSummary: Codable, Equatable, Sendable {
   var cpu = Spread()
 }
 
+/// One summary for each phase and size.
+nonisolated extension [StallSummary] {
+  mutating func add(_ stall: StallSummary) {
+    let index = place(phase: stall.phase, size: stall.size)
+    self[index].wall.add(stall.wall)
+    self[index].cpu.add(stall.cpu)
+  }
+
+  /// One span, in microseconds.
+  mutating func addSpan(wall: Int, cpu: Int, phase: StallPhase, size: SizeBand) {
+    let index = place(phase: phase, size: size)
+    self[index].wall.add(wall)
+    self[index].cpu.add(cpu)
+  }
+
+  private mutating func place(phase: StallPhase, size: SizeBand) -> Int {
+    if let index = firstIndex(where: { $0.phase == phase && $0.size == size }) { return index }
+    append(StallSummary(phase: phase, size: size))
+    return count - 1
+  }
+}
+
 // MARK: - Spans
 
 /// One press that opened a thread. Each stage's time is since the press.

@@ -517,6 +517,21 @@ public final class WorkspaceModel {
   }
   /// What goes wrong while the app is used, counted and kept in `preferences`.
   public let inUse: InUseRecorder
+
+  /// Measures from now how long the main thread is held. Each app calls it once, and a test's model never
+  /// does, since other tests' work would land in it. The context is read at every wait of the main loop.
+  public func startStallMeter() {
+    inUse.startMeter { [weak self] in
+      guard let self else { return StallContext(phase: .other, size: .upTo12) }
+      let turn = self.selectedThreadId.flatMap { self.activeTurns[$0] }
+      return StallContext(
+        phase: StallPhase.of(
+          isOpening: self.inUse.isOpening, isStreaming: turn?.status == .running,
+          sinceTurnEnded: self.inUse.sinceTurnEnded),
+        size: SizeBand.of(self.detail?.items.count ?? 0))
+    }
+  }
+
   /// Set after `connection.login`; the view opens it in the system browser and clears it.
   public var pendingLoginURL: URL?
 
