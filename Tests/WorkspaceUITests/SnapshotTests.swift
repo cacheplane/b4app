@@ -248,8 +248,11 @@ final class BackgroundWindow: NSWindow, WindowPressState {
   var scale: CGFloat?
   // Motion tests model an unobscured window even though the fixture sits below the desktop.
   var simulatesVisibleWindow = false
+  /// Nobody can see the window, whatever else is set.
+  var simulatesCoveredWindow = false
   override var occlusionState: NSWindow.OcclusionState {
-    simulatesVisibleWindow ? [.visible] : super.occlusionState
+    if simulatesCoveredWindow { return [] }
+    return simulatesVisibleWindow ? [.visible] : super.occlusionState
   }
   override var backingScaleFactor: CGFloat { scale ?? super.backingScaleFactor }
   override var canBecomeKey: Bool { false }

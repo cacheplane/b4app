@@ -252,7 +252,6 @@ struct TranscriptView: View {
   /// gives no request that was answered (`WorkspaceModel.unansweredReveal`).
   @State private var taken: TranscriptReveal?
   @Environment(\.threadOrders) private var orders
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   init(
     detail: ThreadDetail, streams: MessageStreamStore, pending: PendingSend? = nil,
@@ -307,8 +306,6 @@ struct TranscriptView: View {
           // A mounted page can trade its preview store for the live one.
           // Transfer pacing ownership without replacing the scroll view.
           StreamFollower(streams: streams) { follow(proxy) }
-            .onAppear { streams.transcriptAppeared(reduceMotion: reduceMotion) }
-            .onDisappear { streams.transcriptDisappeared() }
             .id(ObjectIdentifier(streams))
         }
         .environment(\.holdTranscript) { [folds] in folds.hold() }
@@ -366,9 +363,6 @@ struct TranscriptView: View {
       .onChange(of: folds.shown) { _, _ in
         if let kept = folds.kept { proxy.scrollTo(kept, anchor: .top) }
       }
-      // A reply is revealed at a reading pace while the thread is on screen; with Reduce Motion on, or
-      // off screen, everything received is shown at once.
-      .onChange(of: reduceMotion) { _, now in streams.setReduceMotion(now) }
       // Replacing a bounded preview with its full history adds earlier
       // rows. A matching tail is already pinned by the size-change anchor.
       .onChange(of: progress) { old, new in
@@ -479,15 +473,47 @@ struct TranscriptView: View {
 }
 
 /// Follows a growing reply: a zero-size leaf that alone reads the streams' revision, so a reveal
-/// re-evaluates it and not the transcript around it.
+/// re-evaluates it and not the transcript around it. It is also the transcript's `StreamViewer`: a reply
+/// is revealed at a reading pace while its window can be seen and Reduce Motion is off, and otherwise
+/// shown as it arrives.
 private struct StreamFollower: View {
   let streams: MessageStreamStore
   let follow: () -> Void
+  /// This transcript's own among the store's viewers.
+  @State private var id = UUID()
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  #if os(macOS)
+    /// Seen until its window says otherwise.
+    @State private var visible = true
+  #else
+    @Environment(\.scenePhase) private var scenePhase
+  #endif
+
+  init(streams: MessageStreamStore, follow: @escaping () -> Void) {
+    self.streams = streams
+    self.follow = follow
+  }
+
+  private var viewer: StreamViewer {
+    #if os(macOS)
+      StreamViewer(isSeen: visible, reduceMotion: reduceMotion)
+    #else
+      StreamViewer(isSeen: StreamViewer.isSeen(in: scenePhase), reduceMotion: reduceMotion)
+    #endif
+  }
 
   var body: some View {
     Color.clear.frame(width: 0, height: 0)
       .accessibilityHidden(true)
       .onChange(of: streams.revision) { _, _ in follow() }
+      .onAppear { streams.transcriptAppeared(id, as: viewer) }
+      .onChange(of: viewer) { _, now in streams.transcriptChanged(id, to: now) }
+      .onDisappear { streams.transcriptDisappeared(id) }
+      #if os(macOS)
+        .background {
+          WindowVisibility(visible: $visible).frame(width: 0, height: 0).accessibilityHidden(true)
+        }
+      #endif
   }
 }
 

@@ -690,9 +690,12 @@
       var outcomes: [RevealOutcome] = []
       /// Who else is told, as the model is in the app.
       @ObservationIgnored var answer: (TranscriptReveal, RevealOutcome) -> Void = { _, _ in }
+      /// A ticker was given: the view then keeps Reduce Motion off, whatever the machine's setting.
+      let isPaced: Bool
       /// Immediate reveal unless a ticker is given: then the reveal is paced and the test fires it.
       init(_ detail: ThreadDetail, ticker: ManualTicker? = nil) {
         self.detail = detail
+        isPaced = ticker != nil
         streams =
           ticker.map { ticker in MessageStreamStore(pacing: .paced, makeTicker: { ticker }) }
           ?? MessageStreamStore(pacing: .immediate, makeTicker: { ManualTicker() })
@@ -719,6 +722,8 @@
             }, older: host.older, folds: folds, card: host.card)
           Color.clear.frame(height: host.dock)
         }
+        // GitHub's Macs have Reduce Motion on, which would reveal at once.
+        .transformEnvironment(\._accessibilityReduceMotion) { if host.isPaced { $0 = false } }
       }
     }
 
@@ -741,7 +746,7 @@
         folds = TranscriptFolds(initialRows: initialRows)
         let snapshot = SnapshotWindow(
           rootView: HostView(host: host, folds: folds).frame(width: 720, height: 480),
-          untitled: true, size: CGSize(width: 720, height: 480))
+          untitled: true, size: CGSize(width: 720, height: 480), simulatesVisibleWindow: true)
         root = snapshot.host
         window = snapshot.window
         root.layoutSubtreeIfNeeded()
@@ -758,6 +763,17 @@
       }
 
       func close() { window.close() }
+
+      /// Covers the window, or uncovers it, and has AppKit's notification say so.
+      func cover(_ covered: Bool) {
+        guard let background = window as? BackgroundWindow else {
+          Issue.record("the window cannot be covered")
+          return
+        }
+        background.simulatesCoveredWindow = covered
+        NotificationCenter.default.post(
+          name: NSWindow.didChangeOcclusionStateNotification, object: background)
+      }
 
       var origin: CGFloat { scroll.contentView.bounds.origin.y }
       var documentHeight: CGFloat { scroll.documentView?.frame.height ?? 0 }
@@ -1742,13 +1758,31 @@
 
     // MARK: a paced reveal
 
-    /// Waits for the transcript to tell the store it is on screen, and paces the reveal whatever the
-    /// machine's Reduce Motion setting is: a runner with it on reveals at once, and no tick is asked for.
+    /// Waits for the transcript to register with the store as one that is seen. The view settles first: a
+    /// store starts with the pacing it was made with, so before its transcript has registered `.paced` says
+    /// nothing.
     private func paced(_ view: Hosted) async throws {
-      try await view.until("the reveal is paced") {
-        view.host.streams.setReduceMotion(false)
-        return view.host.streams.pacing == .paced
-      }
+      try await view.settle()
+      try await view.until("the reveal is paced") { view.host.streams.pacing == .paced }
+    }
+
+    /// Nobody reads a covered window: its reply is shown whole and its timer stops. Seen again, only what
+    /// comes after is paced.
+    @Test func aCoveredWindowIsNotPaced() async throws {
+      let ticker = ManualTicker()
+      let view = try Hosted(twelveAndARunningTurn(), ticker: ticker)
+      defer { view.close() }
+      try await paced(view)
+      let first = lines(40)
+      view.host.streams.append(first, to: "n13")
+      #expect(ticker.running)
+      view.cover(true)
+      try await view.until("the whole reply") { view.host.streams.stream(for: "n13")?.shown == first }
+      #expect(!ticker.running)
+      view.cover(false)
+      try await paced(view)
+      view.host.streams.append("\n\nAnd more.", to: "n13")
+      #expect(view.host.streams.stream(for: "n13")?.shown == first && ticker.running)
     }
 
     /// A reader at the end stays there while a reply taller than the window is revealed tick by tick.

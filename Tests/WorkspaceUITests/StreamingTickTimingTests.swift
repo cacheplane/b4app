@@ -24,7 +24,7 @@
       let size = CGSize(width: 720, height: 480)
       let window = SnapshotWindow(
         rootView: ThreadCardViewTests.Live(model: live.model).frame(width: size.width, height: size.height),
-        untitled: true, size: size)
+        untitled: true, size: size, simulatesVisibleWindow: true)
       defer { window.close() }
       let root = window.host
       let deadline = ContinuousClock.now + .seconds(30)
@@ -36,6 +36,7 @@
 
       // Every block kind three times over, arriving 24 characters a tick, as a fast stream would.
       let streams = live.model.streams
+      #expect(streams.pacing == .paced)
       let native = "n-a\(turns)"
       let reply = Array(repeating: TranscriptWorkload.everyKind, count: 3).joined(separator: "\n\n")
       var rest = Substring(reply)

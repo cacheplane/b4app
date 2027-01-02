@@ -1,3 +1,5 @@
+import Foundation
+import SwiftUI
 import Testing
 import WorkspaceProtocol
 
@@ -128,25 +130,70 @@ import WorkspaceProtocol
     #expect(store.stream(for: "m1")?.shown.count == 500)
   }
 
-  /// Reduce Motion, or no transcript on screen, shows everything at once; a transcript on screen
+  /// Reduce Motion, or no transcript on screen, shows everything at once; a transcript that is seen
   /// without it brings the store's own pacing back. An immediate store stays immediate.
   @Test func theRevealFollowsReduceMotionAndTheScreen() {
     let ticker = ManualTicker()
     let paced = MessageStreamStore(pacing: .paced, makeTicker: { ticker })
-    paced.transcriptAppeared(reduceMotion: true)
+    let (one, two) = (UUID(), UUID())
+    let seen = StreamViewer(isSeen: true, reduceMotion: false)
+    paced.transcriptAppeared(one, as: StreamViewer(isSeen: true, reduceMotion: true))
     #expect(paced.pacing == .immediate)
-    paced.setReduceMotion(false)
+    paced.transcriptChanged(one, to: seen)
     #expect(paced.pacing == .paced)
     // The next thread's transcript appears before the last one goes: still on screen.
-    paced.transcriptAppeared(reduceMotion: false)
-    paced.transcriptDisappeared()
+    paced.transcriptAppeared(two, as: seen)
+    paced.transcriptDisappeared(one)
     #expect(paced.pacing == .paced)
     paced.append(String(repeating: "a", count: 500), to: "m1")
     #expect(paced.stream(for: "m1")?.shown.isEmpty == true)
-    paced.transcriptDisappeared()
+    paced.transcriptDisappeared(two)
     #expect(paced.stream(for: "m1")?.shown.count == 500 && !ticker.running)
-    store.transcriptAppeared(reduceMotion: false)
+    store.transcriptAppeared(UUID(), as: seen)
     #expect(store.pacing == .immediate)
+  }
+
+  @Test func aStoreIsPacedWhileAnyoneSeesIt() {
+    let ticker = ManualTicker()
+    let store = MessageStreamStore(pacing: .paced, makeTicker: { ticker })
+    let (one, two) = (UUID(), UUID())
+    let seen = StreamViewer(isSeen: true, reduceMotion: false)
+    let unseen = StreamViewer(isSeen: false, reduceMotion: false)
+    store.transcriptAppeared(one, as: seen)
+    store.transcriptAppeared(two, as: unseen)
+    store.append(String(repeating: "a", count: 500), to: "m1")
+    #expect(store.pacing == .paced && store.stream(for: "m1")?.shown.isEmpty == true)
+    store.transcriptChanged(one, to: unseen)
+    #expect(store.stream(for: "m1")?.shown.count == 500 && !ticker.running)
+    store.transcriptChanged(two, to: seen)
+    store.append("more", to: "m1")
+    #expect(store.stream(for: "m1")?.shown.count == 500 && ticker.running)
+  }
+
+  /// One window that is seen asks for no motion, and the other cannot be seen: nothing is paced.
+  @Test func aViewerIsJudgedWhole() {
+    let still = StreamViewer(isSeen: true, reduceMotion: true)
+    let unseen = StreamViewer(isSeen: false, reduceMotion: false)
+    #expect(StreamViewer.pacing(for: [still, unseen], preferred: .paced) == .immediate)
+    #expect(StreamViewer.pacing(for: [], preferred: .paced) == .immediate)
+    let seen = StreamViewer(isSeen: true, reduceMotion: false)
+    #expect(StreamViewer.pacing(for: [still, seen], preferred: .paced) == .paced)
+    #expect(StreamViewer.pacing(for: [seen], preferred: .immediate) == .immediate)
+  }
+
+  @Test func aTranscriptThatLeftStaysGone() {
+    let store = MessageStreamStore(pacing: .paced, makeTicker: { ManualTicker() })
+    let id = UUID()
+    let seen = StreamViewer(isSeen: true, reduceMotion: false)
+    store.transcriptAppeared(id, as: seen)
+    store.transcriptDisappeared(id)
+    store.transcriptChanged(id, to: seen)
+    #expect(store.pacing == .immediate)
+  }
+
+  @Test func onlyTheBackgroundIsUnseenOnAPhone() {
+    #expect(StreamViewer.isSeen(in: .active) && StreamViewer.isSeen(in: .inactive))
+    #expect(!StreamViewer.isSeen(in: .background))
   }
 
   @Test func revisionBumpsOnEachReveal() {

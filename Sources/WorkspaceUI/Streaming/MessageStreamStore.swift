@@ -24,7 +24,8 @@ import WorkspaceProtocol
   }
 
   /// The pacing the store was made with: paced in the app, immediate for a test that drives no
-  /// ticker. The reader gets it while the transcript is on screen and Reduce Motion is off.
+  /// ticker. The store keeps it until a transcript registers; from then on it applies while any viewer
+  /// sees the text without Reduce Motion (`StreamViewer.pacing`).
   @ObservationIgnored private let preferredPacing: RevealPacing
 
   @ObservationIgnored private let makeTicker: @MainActor () -> any RevealTicker
@@ -52,31 +53,32 @@ import WorkspaceProtocol
     self.makeTicker = makeTicker
   }
 
-  /// How many transcripts draw this store: a thread's new transcript can appear before the last one
-  /// has gone, so a count rather than a flag.
-  @ObservationIgnored private var transcripts = 0
-  @ObservationIgnored private var reduceMotion = false
+  /// The transcripts that draw this store, by an id each makes for itself: two windows can show one
+  /// thread, and a thread's new transcript can appear before the last one has gone.
+  @ObservationIgnored private var viewers: [UUID: StreamViewer] = [:]
 
-  /// With Reduce Motion on, or no transcript on screen, every stream shows what it has received at
-  /// once; otherwise the store's own pacing applies.
-  func transcriptAppeared(reduceMotion: Bool) {
-    transcripts += 1
-    self.reduceMotion = reduceMotion
+  /// While no viewer sees the text without Reduce Motion, every stream shows what it has received at
+  /// once and no ticker runs; otherwise the store's own pacing applies.
+  func transcriptAppeared(_ id: UUID, as viewer: StreamViewer) {
+    viewers[id] = viewer
     updatePacing()
   }
 
-  func transcriptDisappeared() {
-    transcripts = max(transcripts - 1, 0)
+  /// Does nothing for an id that is not registered: a transcript that has left can still be told that
+  /// its window changed, and must not come back as a viewer.
+  func transcriptChanged(_ id: UUID, to viewer: StreamViewer) {
+    guard viewers[id] != nil else { return }
+    viewers[id] = viewer
     updatePacing()
   }
 
-  func setReduceMotion(_ on: Bool) {
-    reduceMotion = on
+  func transcriptDisappeared(_ id: UUID) {
+    guard viewers.removeValue(forKey: id) != nil else { return }
     updatePacing()
   }
 
   private func updatePacing() {
-    pacing = transcripts > 0 && !reduceMotion ? preferredPacing : .immediate
+    pacing = StreamViewer.pacing(for: viewers.values, preferred: preferredPacing)
   }
 
   func append(_ delta: String, to nativeItemId: String) {

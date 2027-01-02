@@ -155,9 +155,11 @@
         let ticker = ManualTicker()
         let streams = MessageStreamStore(pacing: .paced, makeTicker: { ticker })
         let window = SnapshotWindow(
-          rootView: TranscriptView(detail: detail, streams: streams).frame(
-            width: 720, height: 480),
-          untitled: true, size: CGSize(width: 720, height: 480))
+          // GitHub's Macs have Reduce Motion on, which would reveal at once, with no tick.
+          rootView: TranscriptView(detail: detail, streams: streams)
+            .environment(\._accessibilityReduceMotion, false)
+            .frame(width: 720, height: 480),
+          untitled: true, size: CGSize(width: 720, height: 480), simulatesVisibleWindow: true)
         defer { window.window.close() }
         func pass() async {
           window.host.layoutSubtreeIfNeeded()
@@ -168,6 +170,7 @@
         streams.append("Streaming ", to: "n-live")
         ticker.fire()
         for _ in 0..<10 { await pass() }
+        #expect(streams.pacing == .paced)
         let before = RenderWork.counts(of: thread)
         #expect(before[.projections, default: 0] > 0, "the transcript was never drawn")
 
