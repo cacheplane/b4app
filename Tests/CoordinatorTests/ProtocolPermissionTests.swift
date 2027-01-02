@@ -582,6 +582,8 @@ enum ProtocolPermissionTests {
     let replies = items.filter { $0.role == .assistant }
     #expect(replies.map { $0.payload["text"]?.stringValue } == ["older", "partial 7"])
     #expect(replies.last?.payload["partial"]?.boolValue == true)
+    // The restart took this back: no observer has said since that the reply still grows.
+    #expect(replies.last?.payload["live"] == nil)
     #expect(replies.last?.payload["effectsUncertain"] == nil)
     #expect(items.filter { $0.role == .system && $0.type == "protocolEffects" }.count == 1)
     let old = try db.pendingRuntimeRequests(threadId: "recover")

@@ -169,12 +169,16 @@ extension SessionService {
           conversation.close()
           if protocolConversations[key]?.owner === conversation { protocolConversations[key] = nil }
         }
-        guard !Task.isCancelled else { return }
-        let refresh = Task { await refreshQuietTurns(conversation, thread: thread, coverage: coverage) }
-        defer { refresh.cancel() }
-        try? await observeStagedProtocolThread(
-          connectionId: connection.id, threadId: thread.id, coverage: coverage, via: conversation.link,
-          conversation: conversation, reconcileOnOpen: reconcileOnOpen)
+        if !Task.isCancelled {
+          // Cancelled before the flag is taken back, or a reread still waiting could put it there again.
+          let refresh = Task { await refreshQuietTurns(conversation, thread: thread, coverage: coverage) }
+          defer { refresh.cancel() }
+          try? await observeStagedProtocolThread(
+            connectionId: connection.id, threadId: thread.id, coverage: coverage, via: conversation.link,
+            conversation: conversation, reconcileOnOpen: reconcileOnOpen)
+        }
+        // Also for a task cancelled before it began: the conversation it replaced left the flag to it.
+        await endLiveReplies(threadId: thread.id, of: conversation)
       }
       protocolConversations[key] = (conversation, task)
     }
@@ -186,6 +190,22 @@ extension SessionService {
     else { throw Self.recoveryRefusal }
     try state.admission.requireAccount()
     return owner
+  }
+
+  /// The observer of `conversation` ended for good, so this Mac no longer knows that the thread's reply grows:
+  /// the live flag goes, and the open clients read the thread again. Another conversation that has taken its
+  /// place answers for the flag itself, and a closing session leaves it to the next start-up.
+  func endLiveReplies(threadId: String, of conversation: ProtocolConversation) async {
+    if closing { return }
+    if let held = protocolConversations[Data(threadId.utf8)], held.owner !== conversation { return }
+    do {
+      guard try db.clearLiveReplies(threadId: threadId) > 0, let thread = try db.thread(id: threadId) else {
+        return
+      }
+      await publishVisibleEvent(try AdapterEvent.threadUpdated(thread))
+    } catch {
+      logger.error("taking back a live reply failed: \(String(describing: error), privacy: .public)")
+    }
   }
 
   func sendProtocolMessage(

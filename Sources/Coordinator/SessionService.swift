@@ -152,8 +152,15 @@ public actor SessionService {
   }
 
   /// Coordinator start: process-bound harness requests expire and non-terminal harness turns become
-  /// reconciling. Historical B4 facts stay unchanged; protocol recovery owns its own revalidation.
+  /// reconciling. Historical B4 facts stay unchanged, except that no reply is live until an observer says so
+  /// again; protocol recovery owns its own revalidation.
   public func start() {
+    // Before anything that can open an observer, whose first image puts the flag back if the run goes on.
+    do {
+      _ = try db.clearLiveReplies()
+    } catch {
+      logger.error("startup live reply clear failed: \(String(describing: error), privacy: .public)")
+    }
     if let servers = context.servers {
       pumps["managed-servers"] = Task { [weak self] in
         for await event in servers.events() {

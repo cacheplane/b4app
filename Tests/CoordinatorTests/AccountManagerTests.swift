@@ -702,6 +702,21 @@ private let acme = AuthSession(
     try await ProtocolOperationTests.verifyQuietReads(in: rig.accounts.scope(), refusal)
   }
 
+  /// Nobody watches the run any more, so nothing would say when its reply is done. By the run's own stream, as
+  /// the app observes, and by the thread's.
+  @Test(arguments: [false, true])
+  func aProtocolReplyIsNotLiveOnceItsObserverEnds(runs: Bool) async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    try await ProtocolOperationTests.verifyEndedObserver(in: rig.accounts.scope(), runs: runs)
+  }
+
+  @Test func aProtocolReplyIsNotLiveAfterARestart() async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    try await ProtocolOperationTests.verifyLiveReplyAtStartUp(in: rig.accounts.scope())
+  }
+
   @Test func protocolApprovalResumesWithOneStreamingReply() async throws {
     let rig = try await Self.protocolRig()
     defer { Task { await rig.close() } }

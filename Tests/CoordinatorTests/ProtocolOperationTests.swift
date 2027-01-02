@@ -311,6 +311,121 @@ enum ProtocolOperationTests {
     #expect(await peer.cancelled.isEmpty)
   }
 
+  /// A thread whose run another client started: an open reply and no local turn.
+  private struct LiveReplyHarness {
+    let peer = OperationPeer()
+    let db: WorkspaceDatabase
+    let context: SessionService.Context
+    let sessions: SessionService
+    let thread: ConversationThread
+    let runs: Bool
+
+    /// `runs`: the observer follows the run's own stream, as the app does; else the thread's.
+    init(_ scope: AccountScope, runs: Bool) async throws {
+      self.runs = runs
+      let peer = self.peer
+      let transport: any ProtocolRecoveryTransport = runs ? RunPeer(peer: peer) : peer
+      await peer.allowObservation()
+      await peer.showReply("growing")
+      var context = await scope.sessions.context
+      context.protocolTransport = { _ in transport }
+      // The scope's own session reads the servers' one event stream, which a second reader's end would close.
+      context.servers = nil
+      self.context = context
+      db = scope.database
+      sessions = SessionService(context: context)
+      let profile = ProtocolPermissionTests.profile
+      thread = try db.insertThread(
+        ConversationThread(
+          id: "live", connectionId: profile.id, nativeThreadId: UUID().uuidString.lowercased(),
+          nativeScope: try #require(profile.nativeScope)))
+    }
+
+    func reply() throws -> DisplayItem {
+      try #require(try db.displayItems(threadId: thread.id).last { $0.role == .assistant })
+    }
+
+    /// What this thread's clients were told after `sequence`. The scope shares the log for its own events.
+    func told(since sequence: Int) async throws -> [EventKind] {
+      let log = context.eventLog
+      return try #require(await log.replay(epoch: log.epoch, afterSequence: sequence))
+        .filter { $0.event.threadId == thread.id }.map(\.event.kind)
+    }
+
+    /// An ordinary read opens the observer. `observeRuns` shows its image before its reader has opened the
+    /// run's stream, so this waits for that too: a `disconnect` before it would find no stream to end.
+    func open(
+      _ service: SessionService? = nil
+    ) async throws -> (owner: ProtocolConversation, task: Task<Void, Never>) {
+      let service = service ?? sessions
+      let follows = await peer.follows
+      _ = try await service.threadRead(.init(threadId: thread.id))
+      let deadline = ContinuousClock.now + .seconds(20)
+      while runs, await peer.follows == follows, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      if runs { try #require(await peer.follows > follows) }
+      let held = await service.protocolConversations[Data(thread.id.utf8)]
+      let owner = try #require(held?.owner)
+      let task = try #require(held?.task)
+      return (owner, task)
+    }
+  }
+
+  static func verifyEndedObserver(in scope: AccountScope, runs: Bool) async throws {
+    let h = try await LiveReplyHarness(scope, runs: runs)
+    defer { Task { await h.sessions.shutdown() } }
+    let log = h.context.eventLog
+    let first = try await h.open()
+    #expect(try h.db.turns(threadId: h.thread.id).isEmpty)
+    #expect(try h.reply().isLiveReply)
+
+    // The end of an observer that another has replaced says nothing about the run.
+    let peer = h.peer
+    let replaced = ProtocolConversation { _ in peer }
+    await h.sessions.endLiveReplies(threadId: h.thread.id, of: replaced)
+    #expect(try h.reply().isLiveReply)
+
+    // A refusal ends the observer for good.
+    let before = await log.sequence
+    await peer.disconnect(owner: first.owner, refuseRead: .http(status: 403))
+    await first.task.value
+    let left = try h.reply()
+    #expect(!left.isLiveReply)
+    #expect(left.payload["partial"] == true)
+    #expect(left.payload["text"] == "growing")
+    #expect(try await h.told(since: before) == [.threadUpdated])
+
+    // With nothing to take back, nothing is published, so no client reads and reopens for it.
+    let quiet = await log.sequence
+    await h.sessions.endLiveReplies(threadId: h.thread.id, of: replaced)
+    #expect(try await h.told(since: quiet).isEmpty)
+
+    // The next ordinary read finds the run still going; closing the conversation ends it again.
+    let second = try await h.open()
+    #expect(try h.reply().isLiveReply)
+    await h.sessions.closeProtocolConversation(Data(h.thread.id.utf8))
+    await second.task.value
+    #expect(try !h.reply().isLiveReply)
+  }
+
+  static func verifyLiveReplyAtStartUp(in scope: AccountScope) async throws {
+    let h = try await LiveReplyHarness(scope, runs: true)
+    let observer = try await h.open()
+    await h.sessions.shutdown()
+    await observer.task.value
+    // A closing session writes nothing: its database is about to close.
+    #expect(try h.reply().isLiveReply)
+
+    let next = SessionService(context: h.context)
+    defer { Task { await next.shutdown() } }
+    await next.start()
+    #expect(try !h.reply().isLiveReply)
+    #expect(try h.reply().payload["partial"] == true)
+    _ = try await h.open(next)
+    #expect(try h.reply().isLiveReply)
+  }
+
   static func verifyBusyStarts(in scope: AccountScope) async throws {
     let peer = OperationPeer()
     let db = scope.database
@@ -668,6 +783,19 @@ private actor OperationPeer: ProtocolRecoveryTransport {
     return AgentProtocolClient.Observation(events: pair.stream, cancel: { pair.continuation.finish() })
   }
 
+  /// How often the run's own stream was opened (`RunPeer`).
+  private(set) var follows = 0
+
+  /// The run's stream: open until `disconnect`, which loses it.
+  func follow() async throws {
+    let ended = AsyncStream<Void>.makeStream()
+    disconnectStream = { ended.continuation.finish() }
+    follows += 1
+    for await _ in ended.stream {}
+    guard !Task.isCancelled else { return }
+    throw AgentProtocolTransportError.unavailable(code: nil)
+  }
+
   func history(thread: UUID, before: String) async throws -> [AgentProtocol.B4ThreadState] {
     throw AgentProtocolTransportError.invalidResponse
   }
@@ -678,6 +806,14 @@ private actor OperationPeer: ProtocolRecoveryTransport {
   var stopReads = 0
 
   func setHead(_ head: Head) { self.head = head }
+
+  private var growing: String?
+
+  /// The run goes on and its reply reads `text`, in a record that is still open.
+  func showReply(_ text: String) {
+    head = .running
+    growing = text
+  }
 
   private var limitFinalReads = false
   private(set) var finalSnapshots = 0
@@ -876,17 +1012,60 @@ private actor OperationPeer: ProtocolRecoveryTransport {
     let status = head == .interrupted ? "interrupted" : (head == .busy ? "busy" : "idle")
     let recovered = observations > 1 && (endedUnannounced || !cancelled.isEmpty) && id == creations.first
     let seq = recovered ? 2 : 1
+    let text = recovered ? "complete reply" : growing
     let reply =
-      recovered ? #""messages":[{"id":"reply","role":"assistant","content":"complete reply"}],"# : ""
+      text.map { #""messages":[{"id":"reply","role":"assistant","content":"\#($0)"}],"# } ?? ""
+    let activity =
+      growing == nil
+      ? ""
+      : """
+      {"id":"reply","namespace":[],"runId":"\(current)","turnId":"\(runID)","type":"message",
+       "payload":{"messageId":"reply"},"state":"open","sourceSeq":1,"effectsUncertain":false}
+      """
     let body = """
       {"thread_id":"\(id.uuidString.lowercased())","status":"\(status)",
        "created_at":"2026-11-05T12:00:00Z","updated_at":"2026-11-05T12:00:00Z",
        \(reply)"metadata":{"b4":{"v":1,"generation":"\(generation)","throughSeq":\(seq),
-       "eventId":"b4e1.\(generation).\(seq)","revision":"r\(seq)","maintenance":null,"pending":[],"activity":[],
+       "eventId":"b4e1.\(generation).\(seq)","revision":"r\(seq)","maintenance":null,"pending":[],"activity":[\(activity)],
        "history":{"anchor":"a","complete":true,"nextBefore":null},
        "retention":{"replaySeconds":1,"replayBytes":1,"oldestSeq":1,"latestSeq":\(seq),
        "receiptSecondsAfterSettlement":604800},\(summary)}}}
       """
     return try JSONDecoder().decode(AgentProtocol.Thread.self, from: Data(body.utf8))
   }
+}
+
+/// The same peer on the path the app takes: its observer follows the run's stream (D-430).
+private struct RunPeer: ProtocolRecoveryTransport, ProtocolRunTransport {
+  let peer: OperationPeer
+
+  // ProtocolRunTransport
+  func submitRun(_ submission: AgentProtocol.RunSubmission) async throws -> AgentProtocol.B4Run {
+    Issue.record("Nothing here sends")
+    throw AgentProtocolTransportError.invalidResponse
+  }
+  func followRun(_ run: UUID, changed: @Sendable () -> Void) async throws { try await peer.follow() }
+
+  // ProtocolRecoveryTransport
+  func history(thread: UUID, before: String) async throws -> [AgentProtocol.B4ThreadState] {
+    try await peer.history(thread: thread, before: before)
+  }
+  func observe(threadID: String, body: AgentProtocol.Value) async throws -> AgentProtocolClient.Observation {
+    try await peer.observe(threadID: threadID, body: body)
+  }
+
+  // ProtocolOperationTransport
+  func agent(id: String) async throws -> AgentProtocol.Agent { try await peer.agent(id: id) }
+  func createThread(_ request: AgentProtocol.ThreadCreateRequest) async throws -> AgentProtocol.Thread {
+    try await peer.createThread(request)
+  }
+  func thread(id: UUID) async throws -> AgentProtocol.Thread { try await peer.thread(id: id) }
+  func run(id: UUID) async throws -> AgentProtocol.Run { try await peer.run(id: id) }
+  func lookupOperation(_ query: AgentProtocol.OperationLookupRequest) async throws -> [AgentProtocol.B4Run] {
+    try await peer.lookupOperation(query)
+  }
+  func command(threadID: String, command: AgentProtocol.Command) async throws -> AgentProtocolFrame {
+    try await peer.command(threadID: threadID, command: command)
+  }
+  func cancelRun(id: UUID, wait: Bool) async throws { try await peer.cancelRun(id: id, wait: wait) }
 }
