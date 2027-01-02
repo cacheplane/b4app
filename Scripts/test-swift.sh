@@ -24,7 +24,7 @@ discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)
 # 239 s in the larger batch and 52 s here, one test at a time.
 motion='^WorkspaceUITests\.(ThreadCardViewTests|TranscriptWorkTests)/'
 # These turn motion on for their whole process (SystemMotion.on), so they have one of their own.
-movement='^WorkspaceUITests\.(CalloutEdgeWindowTests|LayerMotionTests|NewThreadHorizonTests|ProjectCapsulesViewTests)/'
+movement='^WorkspaceUITests\.(CalloutEdgeWindowTests|ColumnSlideTests|LayerMotionTests|NewThreadHorizonTests|ProjectCapsulesViewTests)/'
 # These fixtures need prompt main actor turns for network replies and layout.
 # Keep them away from the sidebar press loop and the larger UI batch.
 deadlines='^WorkspaceSyncTests\.PhonePreviewStatusTests/|^WorkspaceUITests\.(PhoneListViewsTests/|TranscriptScrollTests/(openingAStepLeavesItsRowWhereItWas|reachingTheTopAsksForOneOlderPageAndKeepsTheReadersPlace))'
