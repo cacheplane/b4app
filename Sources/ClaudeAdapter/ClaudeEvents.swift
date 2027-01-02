@@ -938,13 +938,12 @@ public struct ClaudeTurnTracker: Sendable {
     }
     heldInit = nil
     wakeUpBegun = false
+    // Only this thread's process ended, so nothing is said of the connection's status or sign-in.
     events.append(
       AdapterEvent(
         kind: .connectionChanged, connectionId: connectionId, nativeIds: ["threadId": sessionId],
         adapterGeneration: generation,
         payload: [
-          "status": .string(ConnectionStatus.ready.rawValue),
-          "authStatus": .string(AuthStatus.unknown.rawValue),
           "transport": .string(TransportStatus.disconnected.rawValue),
           "message": .string("claude exited (\(status)) for thread \(sessionId)."),
         ]))
